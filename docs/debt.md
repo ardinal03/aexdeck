@@ -1,227 +1,35 @@
-# Technical Debt Audit
-
-Audit date: 2026-12-02
-
-## Scope
-
-This report audits the implementation against:
-
-- `docs/startup-spec.md`
-- `docs/connection-management-spec.md`
-- Repository tests and actual source code
-
-Validation performed:
-
-- `go test ./...` — passes all existing package tests.
-- Source review of application lifecycle, desktop UI, discovery, transports, authentication, identity, and Debian packaging.
-
-## Executive Summary
-
-The repository has a solid implementation foundation: host/device Ed25519 identity, trusted-device storage, challenge-based pairing, loopback/TCP incoming connections, GTK/AppIndicator lifecycle, single-instance protection, mDNS announcement, and UDP fallback responder.
-
-The major debt is in the parts required for a complete connection system: no discovery client or complete outbound connection manager, no LAN-specific selection, no transport failover/recovery, no real macro execution, and incomplete package upgrade lifecycle. Bluetooth is explicitly out of project scope. Consequently, most startup acceptance criteria are partially implemented, while the central connection-management acceptance criteria are mostly not implemented end to end.
-
-## Priority Findings
-
-### P0 — Blocks acceptance criteria
-
-#### 1. No discovery client or outbound connection implementation
-
-- The discovery package only announces/responds:
-  - `internal/discovery/mdns.go` announces `_ubuntu-control._tcp.local`.
-  - `internal/discovery/fallback.go` provides a UDP responder only.
-- There is no mDNS browser or UDP discovery requester.
-- `internal/connmanager/manager.go` starts accept loops but has no dial, outbound session, or endpoint update logic.
-- No transport switching or host discovery API is exposed to the UI.
-
-Impact: Users/Android clients cannot discover Ubuntu through a repository-hosted discovery client, and the Ubuntu UI cannot initiate connections.
-
-#### 2. Connection recovery and transport failover are missing
-
-- `sessionLoop` detects read failures and closes only the current session in `internal/connmanager/manager.go`.
-- It does not rediscover the host/device, dial an alternate endpoint, retry, or migrate the session.
-- No persistent device endpoint or transport preference list exists.
-- `DisconnectSession` closes a session but does not reconnect.
-
-Impact: Connection Recovery and Offline/return-to-Connected behavior are not implemented.
-
-#### 3. Wi-Fi and LAN priority are not implemented
-
-- Only `TransportWiFi` is registered for the IP listener in `internal/service/background.go`.
-- `TransportLAN` exists as an enum in `internal/transport/transport.go` but has no separate listener or transport selection policy.
-- There is no Wi-Fi > LAN selector.
-
-Impact: LAN and transport priority acceptance criteria cannot pass.
-
-#### 4. Macro engine is a stub
-
-- `OnMacroCommand` in `internal/service/background.go` only logs the command and reports success text.
-- No macro lookup, execution, process/job runner, or real Ubuntu action implementation exists.
-
-Impact: The macro-engine boundary is connected to authenticated sessions, but no real command execution exists.
-
-#### 5. Package lifecycle does not safely handle upgrades/removal
-
-- `packaging/root/DEBIAN/prerm` is a generated no-op (`scripts/package.sh`).
-- `postinst` only changes permissions and refreshes desktop database state.
-- No package hook stops the running application or coordinates restart after upgrade.
-- No package rollback, maintainer, or running-instance test exists.
-
-Impact: Package upgrade/removal safety is not demonstrated.
-
-### P1 — High-risk incomplete areas
-
-#### 6. Single tray label differs from spec
-
-- Spec requires `Open GUI`.
-- Implementation shows `Open Control Panel` in `internal/desktop/desktop.go`.
-- This is the only tray menu item label mismatch found; the menu itself has exactly two items.
-
-#### 7. `Connect` action is missing from Known Devices UI
-
-- Known Devices shows name, short ID, status, and transport.
-- It provides Refresh, Disconnect, and Remove Device in `internal/desktop/desktop.go`.
-- No outbound `Connect` button or dial/discovery operation exists.
-
-#### 8. Mutual host authentication is incomplete
-
-- Host/private identity is persistent and the host signs challenge/handshake payloads.
-- The inbound test client does not cryptographically verify the handshake response or challenge host signature.
-- No repository implementation supplies a complete Android-style host-verification flow or host public-key trust pinning.
-
-Impact: Device-to-host key proof exists, but mutual authentication is not fully implemented by a complete client path.
-
-#### 9. Challenge timestamps are not fully validated
-
-- Handshake request timestamps are checked against a ±5-minute window in `internal/connmanager/manager.go`.
-- Challenge `Timestamp` is signed in the host’s challenge payload but is not validated by `authenticateChallenge`.
-- Challenge replay protection relies on random 32-byte challenge values but lacks explicit nonce lifetime bookkeeping.
-
-#### 10. TLS certificate identity is weak
-
-- A persistent self-signed RSA certificate is created in `internal/service/background.go`.
-- Certificate SANs contain only `127.0.0.1`, `0.0.0.0`, and `localhost`.
-- No certificate pinning or automatic trust exchange against the host Ed25519 identity exists.
-- IP transport clients receive no reusable host trust procedure in this repository.
-
-Impact: TLS encryption is enabled, but transport trust is not tied consistently to cryptographic device identity.
-
-#### 11. Pending pairing lifecycle is not hardened
-
-- Pending pairings have no timeout or stale-entry cleanup.
-- A duplicate request closes the previous pending connection.
-- There is no explicit pending-request queue beyond one pending record per device ID.
-- Pairing dialog behavior should be tested with multiple simultaneous requests.
-
-### P2 — Quality and verification debt
-
-#### 12. Shutdown uses `os.Exit` from the shutdown callback
-
-- `main.go` calls `background.Shutdown()`, closes the instance, and immediately calls `os.Exit(0)`.
-- This prevents normal Go deferred cleanup and a fully ordinary GTK unwind.
-- Coordinated service and listener shutdown exists, but shutdown behavior is not directly unit-tested.
-
-#### 13. Single-instance startup race remains
-
-- The Unix socket server is created before `desktop.Run`, but `ReceiveOpen` can be started after the second-launch check.
-- `OpenCurrent` safely does nothing before `current` is assigned, but an early repeated launch may therefore be lost.
-
-#### 14. Desktop startup is not environment-tested
-
-- No repository test verifies Wayland, X11, AppIndicator availability, logout/login autostart, or tray behavior in a real desktop session.
-- GTK initialization and AppIndicator CGo integration are compile/runtime concerns in these environments.
-
-#### 15. Discovery fallback is only a responder
-
-- UDP fallback on port `8444` production / `18444` development exists.
-- There is no requester, broadcast/multicast policy, endpoint de-duplication, or transport switching consumer.
-- mDNS has announcement support but no browser/lookup implementation in this repository.
-
-#### 16. Credential storage is file-based
-
-- Private host key and stores use `0600` files where implemented.
-- Device public keys and trust records are JSON/file-based and are not protected by the OS keyring or hardware-backed storage.
-
-#### 17. Test coverage overstates transport coverage
-
-- Discovery tests only test UDP request/response to `127.0.0.1`.
-- Connection tests use loopback TCP, not TLS, dynamic IP, alternate transports, or real reconnect.
-- Desktop, packaging, GTK, Wayland, X11, and AppIndicator behavior have no automated tests.
-
-## Spec Acceptance Matrix
-
-### Phase 1: Startup and Desktop
-
-| Acceptance area | Status | Evidence/debt |
-|---|---|---|
-| Single standalone binary | Implemented | Go binary in `cmd/ubuntu-control-panel`, packaged at `/usr/bin/ubuntu-control-panel`. |
-| Silent background startup | Partial | Starts services before GTK/tray, but desktop runtime behavior is untested. |
-| System tray with two options | Partial | Exactly two items exist; label is `Open Control Panel` instead of `Open GUI`. |
-| Native GTK3 window | Implemented | `internal/desktop/desktop.go`. |
-| Window title | Implemented | Title is `Ubuntu Control Panel`. |
-| Hide-on-close | Implemented | Delete event hides window and returns true. |
-| Tray remains active after close | Implemented in code | Tray is not destroyed by the hide/delete path. |
-| Single-instance protection | Implemented | Unix socket/lock in `internal/singleinstance/singleinstance.go`; startup race remains. |
-| Graceful coordinated shutdown | Partial | Services close, but shutdown uses `os.Exit` and lacks a normal GTK unwind test. |
-| HTTPS server | Partial | Self-signed TLS listener exists; certificate trust/mutual pinning is incomplete. |
-| mDNS announcement | Partial | `_ubuntu-control._tcp` service is registered, but no browser exists. |
-| UDP discovery fallback | Partial | Responder exists, requester/consumer does not. |
-| Development isolation | Implemented | Separate runtime names, config/data directories, and ports. |
-| Debian package install | Partial | Package/development desktop files exist, but hooks and upgrades are weak. |
-| Autostart and launcher | Partial | Correct desktop entry locations/commands are generated, real login behavior is untested. |
-| Package upgrade/removal | Missing | `prerm` no-op; no controlled shutdown or restart. |
-| Wayland/X11 compatibility | Not evidenced | No desktop-session tests or runtime matrix. |
-
-### Connection Management
-
-| Acceptance area | Status | Evidence/debt |
-|---|---|---|
-| Wi-Fi/LAN local connection | Partial | IP listener exists and is labeled Wi-Fi; LAN is not distinguished. |
-| mDNS discovery | Partial | Announcement exists; discovery lookup is missing. |
-| Discovery fallback | Partial | UDP responder exists; requester is missing. |
-| PIN/QR-free first pairing | Implemented | User approves device through GTK dialog. |
-| First pairing requires approval | Implemented | Unknown devices become pending before approval. |
-| Cryptographic identity | Implemented | Persistent Ed25519 host identity and public-key-derived device IDs. |
-| Dynamic IP | Partial | IP is not used as device identity, but discovery/endpoints do not update dynamically. |
-| MAC randomization | Partial | MAC is not used in source identity; no MAC handling or Android integration required here. |
-| One identity across transports | Not evidenced | Protocol state is common, but cross-transport dialing/migration is absent. |
-| Trusted reconnect | Partial | Inbound challenge and trusted store work in tests. No discovery/outbound recovery path. |
-| Remove device | Implemented | Store removal and active/pending connection closure. |
-| Known Devices status/transport | Implemented | UI lists trusted devices and active sessions. |
-| Connect | Missing | No button or outbound connection operation. |
-| Disconnect | Implemented | Existing active session closure. |
-| Incoming pairing approval | Implemented | GTK pairing dialog invokes approve/reject. |
-| Macro authenticated dispatch | Partial | Only authenticated sessions can call the callback; no real macro execution. |
-| Transport priority Wi-Fi/LAN | Missing | No selector or alternate endpoints. |
-| Connection recovery | Missing | Session disconnect closes/clears state only. |
-| Mutual authentication | Partial | Device challenge proof is strong; host-side verification is incomplete end to end. |
-
-## Existing Strengths
-
-- Persistent host Ed25519 identity and SHA-256-derived host/device IDs.
-- Private-key and identity-store file permissions are restrictive where implemented.
-- Handshake protocol includes protocol version, identity binding, timestamp, and signature.
-- Trusted and untrusted device flows are separated.
-- Known Devices/Remove/Disconnect state is integrated with the connection manager.
-- Startup and development/production port/data isolation is explicit.
-- Existing unit tests pass.
-
-## Recommended Implementation Sequence
-
-1. Implement mDNS browsing and UDP discovery requester, returning host ID, address, and port.
-2. Implement connection manager dialing, active transport selection, redial, and Wi-Fi/LAN priority.
-3. Implement host public-key trust and complete mutual handshake validation in both host and Android client protocols.
-4. Add a real `Connect` UI action and dynamic Known Devices transport/status refresh.
-5. Implement real macro dispatch and explicit process/action allowlisting.
-6. Add pairing timeout, stale pending cleanup, and reconnect/session migration tests.
-7. Repair Debian `prerm/postinst` lifecycle, including controlled stop/restart and upgrade verification.
-8. Add Wayland/X11/AppIndicator integration tests and an Ubuntu desktop test matrix.
-9. Add hardware and cross-device integration coverage for supported transports.
-
-## Debt Metrics
-
-- P0 blocking findings: 5
-- P1 high-risk findings: 6
-- P2 quality/verification findings: 6
-- Existing unit test suite: passing
-- Real cross-device/end-to-end acceptance coverage: insufficient
+# Technical Debt & Status Tracker
+
+**Synced to:** `25363f1` (2026-12-02) | **Unit tests:** `go test ./...` passing | **Scope:** Local Wi-Fi/LAN only (Bluetooth removed)
+
+## Recently Resolved
+
+- mDNS browser + UDP broadcast requester (`internal/discovery/discovery.go`)
+- Outbound `ConnectDevice`, endpoint persistence, mutual outbound handshake, 3x outbound reconnect, UI `Connect` button (`internal/connmanager/manager.go`, `internal/desktop/desktop.go`, `internal/identity/store.go`)
+- Initial allowlisted macro execution (`lock_screen` in `internal/service/macro.go`)
+- Debian `prerm`/`postinst` lifecycle hooks (`scripts/package.sh`)
+
+## Active Debt
+
+| Pri | Area | Current Gap | Location |
+|---|---|---|---|
+| **P0** | Wi-Fi / LAN priority & failover | Only `TransportWiFi` listener/dialer registered; `TransportLAN` unused; no `Wi-Fi > LAN` selector or cross-transport failover. | `internal/service/background.go`, `internal/connmanager/manager.go` |
+| **P0** | Macro engine actions | Only `lock_screen` allowlisted; no broader Ubuntu action set or macro registry. | `internal/service/macro.go` |
+| **P0** | Connection recovery | `reconnectSession` retries 3x for outbound sessions only; no alternate-transport retry or reconnect tests. | `internal/connmanager/manager.go` |
+| **P1** | TLS cert identity | Self-signed RSA cert SANs limited to `127.0.0.1`/`0.0.0.0`/`localhost`; no Ed25519 pinning or reusable client trust flow. | `internal/service/background.go` |
+| **P1** | Auth hardening | Outbound `authenticateOutbound` allows empty `HostSignature`; inbound challenge lacks explicit nonce lifetime/replay tracking. | `internal/connmanager/manager.go` |
+| **P1** | Pending pairing cleanup | `pendingPairings` entries never expire or clean up stale connections. | `internal/connmanager/manager.go` |
+| **P1** | Tray menu label | Label is `Open Control Panel`; spec requires `Open GUI`. | `internal/desktop/desktop.go` |
+| **P1** | `.deb` upgrade runtime | `dist/*.deb` predates `25363f1`; `postinst` runs `nohup` as root (no user desktop/Wayland env); upgrade/removal untested. | `scripts/package.sh`, `dist/` |
+| **P2** | Shutdown unwind | `shutdown()` calls `os.Exit(0)` directly, bypassing Go defers and normal GTK teardown. | `cmd/ubuntu-control-panel/main.go` |
+| **P2** | Single-instance startup race | Repeat launch between `Acquire` and `desktop.Run` can be dropped before `current` is assigned. | `cmd/ubuntu-control-panel/main.go`, `internal/desktop/desktop.go` |
+| **P2** | Credential storage | Host key and trusted store use `0600` files instead of OS keyring. | `internal/identity/` |
+| **P2** | Verification coverage | Tests cover unit/loopback TCP only; missing TLS, reconnect, `.deb` upgrade, Wayland/X11, AppIndicator, and Android E2E tests. | `internal/*/*_test.go` |
+
+## Recommended Next Sequence
+
+1. Add `TransportLAN` support, `Wi-Fi > LAN` selection, and failover/reconnect tests.
+2. Harden auth: require non-empty `HostSignature`, add pending-pairing timeout, pin TLS cert or bind cert to host Ed25519 identity.
+3. Expand allowlisted macro actions and tests in `internal/service/macro.go`.
+4. Fix tray label (`Open GUI`), clean GTK shutdown (remove forced `os.Exit(0)`), and fix `postinst` user-session restart before rebuilding `.deb`.
+5. Run real Ubuntu GNOME (Wayland + X11) and Android ↔ Ubuntu E2E verification.

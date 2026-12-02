@@ -1,130 +1,65 @@
-# Android–Ubuntu Server Protocol (ucp-1)
+# Android–Ubuntu Wire Protocol (`ucp-1`)
 
-## Transport
+## Transport & Discovery
 
-- Wi-Fi/LAN: TLS TCP listener on configured HTTPS port.
-- Framing: 4-byte big-endian frame length, followed by JSON `Message` bytes.
-- Maximum frame size: 10 MiB.
-- Discovery service: `_ubuntu-control._tcp.local` via mDNS.
-- UDP fallback: port `8444` production or `18444` development.
+- **Channel:** TLS ≥1.2 over TCP on configured HTTPS port (`8443` prod / `18443` dev).
+- **Framing:** 4-byte big-endian uint32 length prefix + UTF-8 JSON `Message` bytes (max 10 MiB).
+- **mDNS service:** `_ubuntu-control._tcp.local` (TXT includes `host_id=<sha256-ed25519-pub>`).
+- **UDP fallback:** Port `8444` (prod) / `18444` (dev).
+  - Request: `{"type":"discover_req"}`
+  - Response: `{"type":"discover_resp","service":"ubuntu-control-panel","host_id":"<hex>","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"ucp-1"}`
 
-## Discovery Request
+## Envelope
 
-Send JSON to the UDP responder:
+`{"type":"<type>","payload":{...}}`
 
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`.
+
+## Handshake & Mutual Authentication
+
+Timestamps are Unix seconds and must be within **±5 minutes** of peer clock. `device_id` / `host_id` = hex SHA-256 of raw Ed25519 public key.
+
+### 1. `handshake_req` (Client → Host)
 ```json
-{"type":"discover_req"}
+{"protocol_version":"ucp-1","device_id":"<hex>","device_name":"<name>","public_key":"<b64>","timestamp":0,"signature":"<b64>"}
 ```
-
-Response:
-
-```json
-{
-  "type":"discover_resp",
-  "service":"ubuntu-control-panel",
-  "host_id":"<sha256-ed25519-public-key>",
-  "tcp_port":8443,
-  "protocol":"tcp_tls",
-  "protocol_version":"ucp-1"
-}
-```
-
-## Message Envelope
-
-```json
-{
-  "type":"<message-type>",
-  "payload":{"...":"..."}
-}
-```
-
-Supported types:
-
-- `handshake_req`
-- `handshake_resp`
-- `challenge_req`
-- `challenge_resp`
-- `ping`
-- `pong`
-- `macro_cmd`
-- `macro_resp`
-
-## Client Handshake
-
-```json
-{
-  "protocol_version":"ucp-1",
-  "device_id":"<sha256-ed25519-public-key>",
-  "device_name":"<name>",
-  "public_key":"<base64-ed25519-public-key>",
-  "timestamp":<unix-seconds>,
-  "signature":"<base64-ed25519-signature>"
-}
-```
-
-Sign this exact canonical text with the device private key:
-
+Canonical string signed by client private key (`\n`-separated):
 ```text
 ucp-1
 <device_id>
 <device_name>
-<base64-public-key>
-<unix-timestamp>
+<public_key>
+<timestamp>
 ```
 
-The timestamp must be within ±5 minutes of the Ubuntu server clock.
-
-## Handshake Responses
-
+### 2. `challenge_req` (Host → Client)
 ```json
-{
-  "protocol_version":"ucp-1",
-  "status":"pending_approval|approved|rejected|error",
-  "host_id":"<sha256-ed25519-public-key>",
-  "host_public_key":"<base64-ed25519-public-key>",
-  "timestamp":<unix-seconds>,
-  "signature":"<base64-ed25519-signature>",
-  "error":"<optional>"
-}
+{"protocol_version":"ucp-1","challenge_hex":"<32-random-bytes-hex>","timestamp":0,"host_signature":"<b64>"}
+```
+`host_signature` signs: `ucp-1\n<challenge_hex>\n<timestamp>`.
+
+### 3. `challenge_resp` (Client → Host)
+```json
+{"protocol_version":"ucp-1","signature_base64":"<b64-ed25519-sig-of-utf8-challenge_hex>"}
 ```
 
-Sign this exact canonical text with the host private key:
-
+### 4. `handshake_resp` (Host → Client)
+```json
+{"protocol_version":"ucp-1","status":"pending_approval|approved|rejected|error","host_id":"<hex>","host_public_key":"<b64>","timestamp":0,"signature":"<b64>","error":"<optional>"}
+```
+Canonical string signed by host private key:
 ```text
 ucp-1
 <status>
 <host_id>
-<base64-host-public-key>
-<unix-timestamp>
+<host_public_key>
+<timestamp>
 ```
 
-## Challenge
+## Session Messages (Authenticated Only)
 
-Server challenge:
-
-```json
-{
-  "protocol_version":"ucp-1",
-  "challenge_hex":"<32-random-bytes-as-hex>",
-  "timestamp":<unix-seconds>,
-  "host_signature":"<base64-ed25519-signature>"
-}
-```
-
-The host signature is over:
-
-```text
-ucp-1
-<challenge_hex>
-<unix-timestamp>
-```
-
-Device response:
-
-```json
-{
-  "protocol_version":"ucp-1",
-  "signature_base64":"<ed25519-signature-of-utf8-challenge-hex>"
-}
-```
-
+- **Heartbeat:** `ping` ↔ `pong` (empty or `{}` payload).
+- **`macro_cmd` (Client → Host):**
+  `{"macro_id":"<id>","action":"<allowlisted_action>","params":{...}}` (`params` optional; currently allowlisted: `lock_screen`).
+- **`macro_resp` (Host → Client):**
+  `{"success":true,"output":"<optional>","error":"<optional>"}`

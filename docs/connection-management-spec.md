@@ -1,296 +1,51 @@
-# CONNECTION_MANAGEMENT_SPEC.md
+# Connection Management Specification
 
-## 1. Overview
+**Design Principle:** *One Device Identity, Network Discovery, One Connection Manager.*
 
-Ubuntu Control Panel menyediakan sistem manajemen koneksi agar Huawei Android Client dapat terhubung ke Ubuntu dan mengirimkan perintah macro.
+Manages local, transport-agnostic connections between Ubuntu Control Panel and Android (Huawei) clients for executing allowlisted macros. Local network (Wi-Fi/LAN) only — no cloud, internet relay, or Bluetooth.
 
-Sistem dirancang agar tidak bergantung pada satu jenis transport koneksi tertentu.
+## Core Architecture
 
-**Prinsip utama:**
-- Tidak mengunci koneksi pada satu jenis transport jaringan.
-- Tidak membutuhkan PIN atau QR Code.
-- Mendukung koneksi dari Ubuntu maupun Huawei.
-- Perangkat tepercaya dapat terhubung kembali tanpa pairing ulang.
-- Identitas perangkat tetap sama meskipun IP Address atau MAC Address berubah.
+1. **Connection Manager (`internal/connmanager`):** Manages inbound/outbound sessions, transport selection, authentication, reconnect, and failover independently of device identity.
+2. **Cryptographic Identity (`internal/identity`):** Permanent Ed25519 keypair per device. `DeviceID = SHA-256(PublicKey)`. Private keys never leave their owner. IP and MAC addresses are ephemeral network metadata — dynamic IP changes and Android MAC randomization must never invalidate trust or trigger re-pairing.
+3. **Discovery (`internal/discovery`):** Primary mDNS (`_ubuntu-control._tcp.local`); fallback UDP local discovery (`8444` prod / `18444` dev) when mDNS is unavailable. Normal usage requires no manual IP entry.
+4. **Macro Engine (`internal/service/macro.go`):** Transport-independent execution of allowlisted actions strictly from authenticated sessions.
 
-## 2. Connection Architecture
+## Transport Priority
 
-Sistem menggunakan pendekatan **Transport-Agnostic Connection**.
+1. **Wi-Fi / Local Network** (primary)
+2. **LAN** (wired local network, same IP/TLS protocol)
 
-Komponen utama:
+Identities are shared across transports; switching transport must not require re-pairing.
 
-### 2.1 Connection Manager
-- Mengelola jalur komunikasi yang tersedia.
-- Mendeteksi koneksi masuk dan keluar.
-- Memilih jalur koneksi yang tersedia.
-- Menangani reconnect dan perpindahan transport.
-- Memisahkan mekanisme koneksi dari identitas perangkat.
+## Connection Flows
 
-### 2.2 Device Authentication
-- Mengenali perangkat yang sudah dipercaya.
-- Memvalidasi identitas perangkat menggunakan kriptografi.
-- Menyimpan informasi perangkat tepercaya.
-- Memungkinkan penghapusan perangkat.
+- **First Pairing (no PIN, no QR):** Discover → Client sends signed `handshake_req` → Host sends challenge (`challenge_req`) to prove private-key ownership → Host shows approval dialog → User approves → Host stores public key as trusted → Session active.
+- **Subsequent Connect (Inbound or Outbound):** Discover / use latest endpoint → Select available transport → Mutual Ed25519 handshake + challenge → Auto-approve trusted device without prompt.
+- **Recovery:** Detect drop → Attempt alternate transport / rediscovery → Re-authenticate and reconnect → Mark `Offline` if all paths fail.
+- **Remove Device:** Revoke trust in store, terminate active/pending connections, reject old credentials, require fresh pairing.
 
-### 2.3 Device Discovery
-- Menemukan Ubuntu Control Panel melalui jaringan lokal.
-- Mendukung mDNS sebagai mekanisme utama discovery Wi-Fi/LAN.
-- Menyediakan mekanisme alternatif ketika mDNS tidak tersedia.
+## Minimal UI Requirements (`internal/desktop`)
 
-### 2.4 Macro Engine
-- Menerima perintah dari perangkat yang terautentikasi.
-- Menjalankan macro di Ubuntu.
-- Tidak bergantung pada transport yang digunakan.
+- **Host Status:** `Running` | `Waiting for Connection` | `Active Connections: N`.
+- **Known Devices table:** `Device Name`, `Device ID`, `Status` (`Connected`/`Offline`), `Active Transport`.
+- **Device actions:** `Refresh`, `Connect`, `Disconnect`, `Remove Device`.
+- **Incoming Pairing dialog:** Approve / Reject prompt showing device name and ID.
 
-## 3. Supported Connection Transports
+## Security & Scope Exclusions
 
-### 3.1 Wi-Fi / Local Network
+- **Security:** All connections encrypted (TLS ≥1.2) with mutual cryptographic auth; restrictive file permissions (`0600`) for keys/stores; macros rejected from unauthenticated sessions; removed devices immediately lose access.
+- **Excluded:** Android client UI, macro editor/creation UI, system monitoring dashboards, cloud sync, remote internet access, multi-user management, advanced network config, Bluetooth.
 
-Menjadi jalur utama ketika Ubuntu dan Huawei berada pada jaringan lokal yang sama.
+## Acceptance Criteria (`[x]` done, `[~]` partial/unverified, `[ ]` todo)
 
-Karakteristik:
-- Komunikasi langsung melalui IP lokal.
-- Menggunakan mDNS untuk menemukan Ubuntu Control Panel.
-- Tidak membutuhkan koneksi internet.
-- Tidak membutuhkan server cloud.
-- Tidak membutuhkan input IP secara manual.
-- Mendukung perubahan IP Address secara dinamis.
-
-Contoh:
-- Ubuntu: `192.168.1.10`
-- Huawei: `192.168.1.11`
-
-### 3.2 LAN
-
-Mendukung koneksi melalui jaringan kabel selama Ubuntu dan Huawei dapat berkomunikasi pada jaringan lokal yang sama.
-
-LAN dan Wi-Fi menggunakan mekanisme komunikasi jaringan lokal yang sama.
-
-## 4. Device Identity Management
-
-### 4.1 Permanent Device Identity
-
-Sistem tidak boleh menggunakan IP Address atau MAC Address sebagai identitas permanen perangkat.
-
-Identitas perangkat harus menggunakan **Cryptographic Device Identity**.
-
-Setiap perangkat memiliki:
-- Device ID
-- Public Key
-- Private Key
-
-Private Key tidak boleh dikirim ke perangkat lain.
-
-Public Key digunakan untuk mengenali dan memverifikasi perangkat.
-
-### 4.2 Dynamic IP Address Handling
-
-IP Address merupakan alamat koneksi sementara, bukan identitas perangkat.
-
-Ketentuan:
-- Tidak menyimpan IP Address sebagai identitas permanen.
-- Tidak mengandalkan IP Address yang pernah digunakan sebelumnya.
-- Melakukan discovery ulang ketika alamat IP berubah.
-- Memperbarui endpoint koneksi berdasarkan hasil discovery terbaru.
-- Melakukan autentikasi ulang sebelum menerima koneksi.
-
-### 4.3 Dynamic MAC Address Handling
-
-Sistem harus mendukung MAC Address Randomization pada Android.
-
-Ketentuan:
-- MAC Address tidak boleh digunakan sebagai identitas perangkat.
-- MAC Address hanya boleh digunakan sebagai informasi jaringan opsional.
-- Perubahan MAC Address tidak boleh memicu pairing ulang.
-- Perubahan MAC Address tidak boleh menghapus status trusted device.
-
-### 4.4 Device Identity Consistency
-
-Identitas perangkat harus tetap konsisten pada seluruh transport.
-
-Contoh:
-- Huawei terhubung melalui Wi-Fi.
-- Huawei mendapatkan IP Address baru.
-- Huawei menggunakan MAC Address acak yang berbeda.
-
-Seluruh kondisi tersebut harus tetap dikenali sebagai perangkat Huawei yang sama.
-
-## 5. Device Discovery
-
-### 5.1 mDNS Discovery
-
-mDNS menjadi mekanisme utama untuk menemukan Ubuntu Control Panel melalui jaringan lokal.
-
-Contoh service:
-
-`_ubuntu-control._tcp.local`
-
-Ketentuan:
-- Ubuntu mengumumkan service yang tersedia.
-- Huawei mencari service tersebut.
-- Huawei memperoleh alamat dan port terbaru.
-- Huawei dapat terhubung tanpa mengetahui IP Address secara manual.
-
-### 5.2 Discovery Fallback
-
-Jika mDNS tidak tersedia atau diblokir oleh jaringan:
-
-- Connection Manager harus menyediakan mekanisme discovery alternatif.
-- Sistem dapat menggunakan mekanisme pencarian perangkat pada jaringan lokal.
-- Discovery alternatif tidak boleh mengubah identitas perangkat.
-- Pengguna tidak diwajibkan memasukkan IP Address secara manual sebagai mekanisme normal.
-
-## 6. Device Pairing and Trust
-
-### 6.1 Initial Pairing
-
-Pairing pertama kali dilakukan melalui persetujuan pengguna di Ubuntu Control Panel.
-
-Ketentuan:
-- Tidak menggunakan PIN.
-- Tidak menggunakan QR Code.
-- Tidak meminta input IP secara manual.
-- Pengguna cukup menyetujui perangkat yang meminta akses.
-- Perangkat membuat pasangan kunci kriptografi.
-- Public Key perangkat disimpan sebagai identitas tepercaya.
-- Private Key tetap berada pada perangkat pemiliknya.
-
-### 6.2 Trusted Device
-
-Setelah pairing pertama berhasil:
-- Perangkat masuk ke daftar Known Devices.
-- Koneksi berikutnya tidak membutuhkan persetujuan ulang.
-- Autentikasi dilakukan secara otomatis.
-- Perangkat dapat menggunakan transport berbeda tanpa pairing ulang.
-- Perubahan IP atau MAC Address tidak menghapus status kepercayaan.
-
-### 6.3 Device Removal
-
-Ubuntu Control Panel menyediakan aksi Remove Device.
-
-Ketika perangkat dihapus:
-- Status kepercayaan perangkat dicabut.
-- Kredensial perangkat tidak lagi diterima.
-- Perangkat harus melalui proses pairing kembali.
-
-## 7. Connection Flow
-
-### 7.1 First Connection
-
-1. Ubuntu Control Panel berjalan.
-2. Connection Manager mengaktifkan transport yang tersedia.
-3. Huawei menemukan Ubuntu Control Panel.
-4. Huawei meminta koneksi.
-5. Ubuntu menampilkan permintaan persetujuan.
-6. Pengguna menyetujui perangkat.
-7. Public Key perangkat disimpan.
-8. Koneksi terbentuk.
-
-### 7.2 Subsequent Connection
-
-1. Ubuntu dan Huawei menemukan satu sama lain.
-2. Huawei menekan Connect atau Ubuntu memulai koneksi.
-3. Connection Manager memilih transport yang tersedia.
-4. Device Authentication memvalidasi identitas perangkat.
-5. Koneksi diterima tanpa pairing ulang.
-
-### 7.3 Connection Recovery
-
-Jika jalur koneksi aktif terputus:
-
-1. Connection Manager mendeteksi koneksi terputus.
-2. Sistem mencari transport alternatif yang tersedia.
-3. Sistem melakukan discovery ulang jika diperlukan.
-4. Sistem memvalidasi identitas perangkat.
-5. Sistem mencoba membangun ulang koneksi.
-6. Jika tidak ada jalur yang tersedia, status perangkat menjadi Offline.
-
-## 8. Transport Selection
-
-Prioritas koneksi:
-
-1. Wi-Fi / Local Network
-2. LAN
-
-Ketentuan:
-- Wi-Fi menjadi jalur utama ketika kedua perangkat berada di jaringan lokal yang sama.
-- LAN dapat digunakan ketika tersedia.
-- Sistem tidak boleh mengunci identitas perangkat pada satu transport.
-- Perpindahan transport tidak membutuhkan pairing ulang.
-- Perubahan IP Address atau MAC Address tidak boleh memengaruhi autentikasi perangkat.
-
-## 9. Ubuntu Control Panel UI
-
-UI dibuat minimal dan berfokus pada manajemen koneksi.
-
-### 9.1 Host Status
-Menampilkan status Ubuntu Control Panel:
-- Running
-- Waiting for Connection
-- Connection Available
-
-### 9.2 Known Devices
-Menampilkan perangkat yang sudah dipercaya:
-- Device Name
-- Connection Status
-- Active Transport
-
-### 9.3 Device Actions
-- Connect
-- Disconnect
-- Remove Device
-
-### 9.4 Incoming Connection
-Menampilkan permintaan persetujuan ketika perangkat baru meminta akses.
-
-Tidak diperlukan dashboard monitoring sistem, grafik performa, atau halaman pengaturan yang kompleks.
-
-## 10. Security Requirements
-
-- Seluruh koneksi harus melalui autentikasi perangkat.
-- Gunakan identitas perangkat berbasis kriptografi.
-- Private Key tidak boleh dikirim melalui jaringan.
-- IP Address tidak boleh digunakan sebagai identitas perangkat.
-- MAC Address tidak boleh digunakan sebagai identitas perangkat.
-- Kredensial harus disimpan dengan aman.
-- Gunakan komunikasi terenkripsi dan autentikasi dua arah.
-- Perangkat yang sudah dihapus tidak boleh terhubung kembali menggunakan kredensial lama.
-- Perintah macro hanya boleh diterima dari perangkat yang terautentikasi.
-
-## 11. Scope Exclusions
-
-Tidak termasuk dalam spesifikasi ini:
-- Implementasi UI Android.
-- Implementasi macro editor.
-- Pembuatan macro.
-- Dashboard monitoring sistem Ubuntu.
-- Sinkronisasi melalui cloud.
-- Remote connection melalui internet.
-- Multi-user management.
-- Advanced network configuration.
-
-## 12. Acceptance Criteria
-
-- [ ] Ubuntu dapat menerima koneksi dari Huawei melalui Wi-Fi lokal.
-- [ ] Ubuntu dapat ditemukan tanpa input IP manual.
-- [ ] Pairing pertama tidak membutuhkan PIN atau QR Code.
-- [ ] Pairing pertama membutuhkan persetujuan pengguna.
-- [ ] Trusted device dapat terhubung kembali tanpa pairing ulang.
-- [ ] Identitas perangkat menggunakan Cryptographic Device Identity.
-- [ ] Perubahan IP Address tidak membutuhkan pairing ulang.
-- [ ] MAC Address Randomization tidak membutuhkan pairing ulang.
-- [ ] Identitas perangkat tetap sama pada transport berbeda.
-- [ ] mDNS dapat digunakan untuk discovery jaringan lokal.
-- [ ] Tersedia discovery fallback ketika mDNS tidak tersedia.
-- [ ] Wi-Fi menjadi transport utama pada jaringan lokal.
-- [ ] LAN dapat digunakan sebagai transport jaringan lokal.
-- [ ] Connection Manager dapat mendeteksi koneksi terputus.
-- [ ] Known Devices menampilkan status dan transport aktif.
-- [ ] Perangkat dapat dihapus dari daftar trusted devices.
-- [ ] Macro Engine tidak bergantung pada transport komunikasi.
-
----
-
-**Design Principle:**
-
-One Device Identity, Network Discovery, One Connection Manager.
+- [x] Cryptographic Ed25519 identity & trusted store (independent of IP/MAC)
+- [x] PIN/QR-free first pairing with user approval dialog
+- [x] Known Devices UI (`Name`, `ID`, `Status`, `Transport`) + `Refresh`, `Connect`, `Disconnect`, `Remove Device`
+- [x] mDNS announcer + browser and UDP fallback responder + requester
+- [x] Inbound trusted reconnect + outbound `ConnectDevice` with endpoint persistence & 3-attempt reconnect
+- [x] Transport-agnostic macro dispatch restricted to authenticated sessions
+- [~] Mutual auth & TLS trust *(Ed25519 mutual handshake implemented; TLS uses self-signed localhost cert without Ed25519 pinning)*
+- [~] Dynamic IP & MAC randomization *(identity decoupled; real cross-device dynamic-IP reconnect untested)*
+- [ ] Wi-Fi vs LAN transport distinction, priority selector (`Wi-Fi > LAN`), and automatic transport failover
+- [ ] End-to-end Huawei Android ↔ Ubuntu integration verification
