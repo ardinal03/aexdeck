@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"ubuntu-control-panel/internal/discovery"
 	"ubuntu-control-panel/internal/identity"
 	"ubuntu-control-panel/internal/transport"
 	"ubuntu-control-panel/internal/transport/ip"
@@ -770,5 +771,158 @@ func TestTransportPriorityAndFailover(t *testing.T) {
 	dev, ok := hostStore.Get(remoteIdent.ID)
 	if !ok || dev.ActiveTransport != string(transport.TransportLAN) {
 		t.Fatalf("expected persisted active transport %s, got %+v", transport.TransportLAN, dev)
+	}
+}
+
+func TestConnectDeviceViaUDPWake(t *testing.T) {
+	hostDir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(hostDir)
+	if err != nil {
+		t.Fatalf("host identity failed: %v", err)
+	}
+	hostStore, err := identity.NewStore(hostDir)
+	if err != nil {
+		t.Fatalf("host store failed: %v", err)
+	}
+
+	// Simulate an Android client-only identity (no TCP server, listens on UDP wake port).
+	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("client keypair failed: %v", err)
+	}
+	clientID := identity.DeviceID(clientPub)
+
+	// Bind Android simulated UDP wake listener on loopback.
+	wakeConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("wake UDP listen failed: %v", err)
+	}
+	defer wakeConn.Close()
+	wakePort := wakeConn.LocalAddr().(*net.UDPAddr).Port
+
+	// Store Android as trusted with LastIP=127.0.0.1 and NO EndpointPort (client-only).
+	if err := hostStore.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "HUAWEI DBR-W19",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		LastIP:          "127.0.0.1",
+	}); err != nil {
+		t.Fatalf("AddOrUpdate failed: %v", err)
+	}
+
+	hostMgr := NewManager(hostIdent, hostStore, Callbacks{})
+	defer hostMgr.Close()
+
+	tlsCfg := newSelfSignedTLSConfig(t)
+	listener, err := ip.Listen("127.0.0.1:0", tlsCfg, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("host TLS listen failed: %v", err)
+	}
+	hostMgr.AddListener(listener)
+	_, portStr, _ := net.SplitHostPort(listener.Addr())
+	tcpPort, _ := strconv.Atoi(portStr)
+
+	hostMgr.AddDiscovery(nil, wakePort)
+	hostMgr.SetTCPPort(tcpPort)
+
+	// Simulated Android client goroutine: wait for signed UDP connect_req, verify it, then dial Ubuntu TLS.
+	clientErrCh := make(chan error, 1)
+	go func() {
+		_ = wakeConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		buf := make([]byte, 2048)
+		n, _, readErr := wakeConn.ReadFromUDP(buf)
+		if readErr != nil {
+			clientErrCh <- readErr
+			return
+		}
+		var wakeReq discovery.ConnectRequest
+		if unmarshalErr := json.Unmarshal(buf[:n], &wakeReq); unmarshalErr != nil {
+			clientErrCh <- unmarshalErr
+			return
+		}
+		if wakeReq.Type != "connect_req" || wakeReq.TargetDeviceID != clientID || wakeReq.TCPPort != tcpPort {
+			clientErrCh <- errors.New("unexpected connect_req fields")
+			return
+		}
+		sigBytes, decErr := base64.StdEncoding.DecodeString(wakeReq.Signature)
+		if decErr != nil {
+			clientErrCh <- decErr
+			return
+		}
+		signPayload := discovery.ConnectRequestSigningPayload(wakeReq.ProtocolVersion, wakeReq.HostID, wakeReq.TargetDeviceID, wakeReq.TCPPort, wakeReq.Timestamp)
+		if !identity.Verify(hostIdent.PublicKey, signPayload, sigBytes) {
+			clientErrCh <- errors.New("invalid host signature on connect_req")
+			return
+		}
+
+		// Dial back to Ubuntu host via TLS and run normal ucp-1 trusted client handshake.
+		dialer := ip.NewDialer(tlsCfg, transport.TransportWiFi)
+		conn, dialErr := dialer.Dial("127.0.0.1:"+strconv.Itoa(wakeReq.TCPPort), 2*time.Second)
+		if dialErr != nil {
+			clientErrCh <- dialErr
+			return
+		}
+		defer conn.Close()
+
+		ts := time.Now().Unix()
+		hsReq := transport.HandshakeRequest{
+			ProtocolVersion: transport.ProtocolVersion,
+			DeviceID:        clientID,
+			DeviceName:      "HUAWEI DBR-W19",
+			PublicKeyBase64: identity.EncodePublicKey(clientPub),
+			Timestamp:       ts,
+		}
+		hsReq.Signature = base64.StdEncoding.EncodeToString(identity.Sign(clientPriv, handshakeRequestSigningPayload(hsReq)))
+		hsPayload, _ := json.Marshal(hsReq)
+		if err := conn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, hsPayload)); err != nil {
+			clientErrCh <- err
+			return
+		}
+
+		chRaw, err := conn.ReadMessage()
+		if err != nil {
+			clientErrCh <- err
+			return
+		}
+		var chMsg transport.Message
+		_ = json.Unmarshal(chRaw, &chMsg)
+		var chReq transport.AuthChallengeRequest
+		_ = json.Unmarshal(chMsg.Payload, &chReq)
+
+		chResp, _ := json.Marshal(transport.AuthChallengeResponse{
+			ProtocolVersion: transport.ProtocolVersion,
+			SignatureBase64: base64.StdEncoding.EncodeToString(identity.Sign(clientPriv, []byte(chReq.ChallengeHex))),
+		})
+		if err := conn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, chResp)); err != nil {
+			clientErrCh <- err
+			return
+		}
+
+		if _, err := conn.ReadMessage(); err != nil {
+			clientErrCh <- err
+			return
+		}
+		clientErrCh <- nil
+		// Hold connection open briefly until test finishes
+		time.Sleep(500 * time.Millisecond)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := hostMgr.ConnectDevice(ctx, clientID, 2*time.Second)
+	if err != nil {
+		t.Fatalf("ConnectDevice via UDP wake failed: %v", err)
+	}
+	if sess.DeviceID != clientID {
+		t.Fatalf("expected session for %s, got %s", clientID, sess.DeviceID)
+	}
+	if clientErr := <-clientErrCh; clientErr != nil {
+		t.Fatalf("simulated Android client failed: %v", clientErr)
+	}
+	dev, ok := hostStore.Get(clientID)
+	if !ok || dev.LastIP != "127.0.0.1" {
+		t.Fatalf("expected LastIP persisted as 127.0.0.1, got %+v", dev)
 	}
 }

@@ -203,6 +203,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}
 	b.discovery = discMgr
 	b.connManager.AddDiscovery(discMgr, udpPort)
+	b.connManager.SetTCPPort(httpsPort)
 
 	return b, nil
 }

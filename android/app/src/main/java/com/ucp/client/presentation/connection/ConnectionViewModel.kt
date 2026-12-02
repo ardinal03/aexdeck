@@ -9,10 +9,13 @@ import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.usecase.ConnectHostUseCase
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.DiscoverHostsUseCase
+import com.ucp.client.domain.usecase.HandleHostWakeUseCase
+import com.ucp.client.domain.usecase.ObserveHostWakeRequestsUseCase
 import com.ucp.client.domain.usecase.PingHostUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,7 +39,9 @@ data class ConnectionUiState(
 class ConnectionViewModel @Inject constructor(
   private val connectionRepository: ConnectionRepository,
   private val discoverHostsUseCase: DiscoverHostsUseCase,
+  private val observeHostWakeRequestsUseCase: ObserveHostWakeRequestsUseCase,
   private val connectHostUseCase: ConnectHostUseCase,
+  private val handleHostWakeUseCase: HandleHostWakeUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val pingHostUseCase: PingHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -46,10 +51,27 @@ class ConnectionViewModel @Inject constructor(
   )
   val uiState: StateFlow<ConnectionUiState> = _uiState.asStateFlow()
 
+  private var wakeListenerJob: Job? = null
+
   init {
     viewModelScope.launch {
       connectionRepository.connectionState.collect { state ->
         _uiState.update { it.copy(connectionState = state) }
+      }
+    }
+    startWakeListener(_uiState.value.udpDiscoveryPort)
+  }
+
+  private fun startWakeListener(udpPort: Int) {
+    wakeListenerJob?.cancel()
+    wakeListenerJob = viewModelScope.launch {
+      observeHostWakeRequestsUseCase(udpPort).collect { host ->
+        val initiated = handleHostWakeUseCase(host)
+        if (initiated) {
+          _uiState.update {
+            it.copy(lastMessage = "Host requested connection (${host.address}:${host.tcpPort})")
+          }
+        }
       }
     }
   }
@@ -61,6 +83,7 @@ class ConnectionViewModel @Inject constructor(
         lastMessage = if (enabled) "Switched to Dev ports (18443/18444)" else "Switched to Prod ports (8443/8444)",
       )
     }
+    startWakeListener(_uiState.value.udpDiscoveryPort)
   }
 
   fun updateManualAddress(value: String) {

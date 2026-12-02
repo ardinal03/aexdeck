@@ -36,9 +36,44 @@ class UcpTlsClient @Inject constructor(
   val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
   private val ioMutex = Mutex()
+  private val connectMutex = Mutex()
   @Volatile private var socket: SSLSocket? = null
+  @Volatile private var lastConnectedAtMs: Long = 0L
 
   suspend fun connect(host: DiscoveredHost) = withContext(Dispatchers.IO) {
+    connectMutex.withLock {
+      connectLocked(host)
+    }
+  }
+
+  suspend fun handleHostWake(host: DiscoveredHost): Boolean = withContext(Dispatchers.IO) {
+    when (val current = _state.value) {
+      is ConnectionState.Connecting, is ConnectionState.PendingApproval -> return@withContext false
+      is ConnectionState.Connected -> {
+        if (current.hostId != host.hostId) return@withContext false
+        if (System.currentTimeMillis() - lastConnectedAtMs < WAKE_COOLDOWN_MS) {
+          return@withContext false
+        }
+        // Probe existing socket: if host disconnected us, ping fails immediately and we reconnect.
+        if (ping().isSuccess) {
+          return@withContext false
+        }
+      }
+      ConnectionState.Disconnected, is ConnectionState.Error -> Unit
+    }
+
+    if (!connectMutex.tryLock()) {
+      return@withContext false
+    }
+    try {
+      connectLocked(host)
+      true
+    } finally {
+      connectMutex.unlock()
+    }
+  }
+
+  private fun connectLocked(host: DiscoveredHost) {
     disconnectInternal()
     _state.value = ConnectionState.Connecting(host)
 
@@ -101,6 +136,7 @@ class UcpTlsClient @Inject constructor(
         UcpProtocol.STATUS_APPROVED -> {
           identityManager.pinHostPublicKey(firstResp.hostId, firstResp.hostPublicKey)
           tlsSocket.soTimeout = SESSION_READ_TIMEOUT_MS
+          lastConnectedAtMs = System.currentTimeMillis()
           _state.value = ConnectionState.Connected(host, firstResp.hostId)
         }
         UcpProtocol.STATUS_PENDING_APPROVAL -> {
@@ -117,6 +153,7 @@ class UcpTlsClient @Inject constructor(
           }
           identityManager.pinHostPublicKey(finalResp.hostId, finalResp.hostPublicKey)
           tlsSocket.soTimeout = SESSION_READ_TIMEOUT_MS
+          lastConnectedAtMs = System.currentTimeMillis()
           _state.value = ConnectionState.Connected(host, finalResp.hostId)
         }
         else -> throw IOException(firstResp.error.ifBlank { "Handshake ${firstResp.status}" })
@@ -281,5 +318,6 @@ class UcpTlsClient @Inject constructor(
     const val HANDSHAKE_READ_TIMEOUT_MS = 15_000
     const val PENDING_APPROVAL_TIMEOUT_MS = 130_000
     const val SESSION_READ_TIMEOUT_MS = 15_000
+    const val WAKE_COOLDOWN_MS = 3_000L
   }
 }

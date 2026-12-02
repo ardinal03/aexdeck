@@ -17,6 +17,7 @@ type Device struct {
 	PublicKeyBase64 string    `json:"public_key"`
 	Trusted         bool      `json:"trusted"`
 	ActiveTransport string    `json:"active_transport,omitempty"`
+	LastIP          string    `json:"last_ip,omitempty"`
 	EndpointAddress string    `json:"endpoint_address,omitempty"`
 	EndpointPort    int       `json:"endpoint_port,omitempty"`
 	EndpointHostID  string    `json:"endpoint_host_id,omitempty"`
@@ -159,6 +160,9 @@ func (s *Store) AddOrUpdate(device Device) error {
 			device.EndpointPort = existing.EndpointPort
 			device.EndpointHostID = existing.EndpointHostID
 		}
+		if device.LastIP == "" {
+			device.LastIP = existing.LastIP
+		}
 		if device.ActiveTransport == "" {
 			device.ActiveTransport = existing.ActiveTransport
 		}
@@ -238,6 +242,25 @@ func (s *Store) UpdateEndpoint(id, address string, port int, transport, hostID s
 	d.EndpointPort = port
 	d.EndpointHostID = hostID
 	d.ActiveTransport = transport
+	d.LastSeen = time.Now()
+	s.devices[id] = d
+	return s.saveLocked()
+}
+
+// UpdateLastIP persists the latest observed IP address for a device (used for unicast UDP wake).
+func (s *Store) UpdateLastIP(id, ip string) error {
+	if ip == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[id]
+	if !ok {
+		return fmt.Errorf("device %s not found", id)
+	}
+
+	d.LastIP = ip
 	d.LastSeen = time.Now()
 	s.devices[id] = d
 	return s.saveLocked()

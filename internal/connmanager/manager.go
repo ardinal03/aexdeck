@@ -61,7 +61,9 @@ type Manager struct {
 	dialers           map[transport.TransportType]transport.Dialer
 	discovery         *discovery.Manager
 	udpDiscoveryPort  int
+	tcpPort           int
 	activeSessions    map[string]*Session        // key: DeviceID
+	sessionWaiters    map[string][]chan *Session // key: DeviceID
 	pendingPairings   map[string]*PendingPairing // key: DeviceID
 	activeChallenges  map[string]time.Time       // key: challengeHex -> expiresAt
 	challengeTTL      time.Duration
@@ -78,6 +80,7 @@ func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, call
 		store:             store,
 		dialers:           make(map[transport.TransportType]transport.Dialer),
 		activeSessions:    make(map[string]*Session),
+		sessionWaiters:    make(map[string][]chan *Session),
 		pendingPairings:   make(map[string]*PendingPairing),
 		activeChallenges:  make(map[string]time.Time),
 		challengeTTL:      defaultChallengeTTL,
@@ -219,6 +222,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			PublicKeyBase64: req.PublicKeyBase64,
 			Trusted:         true,
 			ActiveTransport: string(conn.TransportType()),
+			LastIP:          extractRemoteIP(conn.RemoteAddr()),
 			LastSeen:        time.Now(),
 		})
 
@@ -263,6 +267,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		PublicKeyBase64: req.PublicKeyBase64,
 		Trusted:         false,
 		ActiveTransport: string(conn.TransportType()),
+		LastIP:          extractRemoteIP(conn.RemoteAddr()),
 		LastSeen:        time.Now(),
 	})
 
@@ -426,11 +431,59 @@ func (m *Manager) registerSession(sess *Session) {
 		_ = existing.Conn.Close()
 	}
 	m.activeSessions[sess.DeviceID] = sess
+	waiters := m.sessionWaiters[sess.DeviceID]
+	delete(m.sessionWaiters, sess.DeviceID)
 	m.mu.Unlock()
+
+	for _, ch := range waiters {
+		select {
+		case ch <- sess:
+		default:
+		}
+	}
 
 	if m.callbacks.OnSessionStart != nil {
 		m.callbacks.OnSessionStart(sess)
 	}
+}
+
+func (m *Manager) addSessionWaiter(deviceID string) chan *Session {
+	ch := make(chan *Session, 1)
+	m.mu.Lock()
+	m.sessionWaiters[deviceID] = append(m.sessionWaiters[deviceID], ch)
+	m.mu.Unlock()
+	return ch
+}
+
+func (m *Manager) removeSessionWaiter(deviceID string, target chan *Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	waiters := m.sessionWaiters[deviceID]
+	for i, ch := range waiters {
+		if ch == target {
+			waiters = append(waiters[:i], waiters[i+1:]...)
+			break
+		}
+	}
+	if len(waiters) == 0 {
+		delete(m.sessionWaiters, deviceID)
+	} else {
+		m.sessionWaiters[deviceID] = waiters
+	}
+}
+
+func extractRemoteIP(remoteAddr string) string {
+	if remoteAddr == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil {
+		return host
+	}
+	if ip := net.ParseIP(remoteAddr); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func (m *Manager) runSessionLoop(sess *Session, async bool) {
@@ -540,11 +593,12 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 		return fmt.Errorf("no pending pairing for device %s", deviceID)
 	}
 
-	// Update store to trusted
+	// Update store to trusted and persist last observed IP
 	if err := m.store.SetTrusted(deviceID, true); err != nil {
 		_ = pending.Conn.Close()
 		return err
 	}
+	_ = m.store.UpdateLastIP(deviceID, extractRemoteIP(pending.RemoteAddr))
 
 	// Issue approval and register session
 	m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, "")
@@ -675,6 +729,13 @@ func (m *Manager) AddDiscovery(mgr *discovery.Manager, udpPort int) {
 	m.mu.Unlock()
 }
 
+// SetTCPPort records the local TLS listening port advertised in UDP wake connect_req packets.
+func (m *Manager) SetTCPPort(port int) {
+	m.mu.Lock()
+	m.tcpPort = port
+	m.mu.Unlock()
+}
+
 var transportPriority = []transport.TransportType{
 	transport.TransportWiFi,
 	transport.TransportLAN,
@@ -700,8 +761,19 @@ func (m *Manager) orderedDialTransports() []transport.TransportType {
 	return ordered
 }
 
-// ConnectDevice discovers, dials, mutually authenticates, and starts a session.
+// ConnectDevice discovers, dials, or wakes a trusted device (via signed UDP connect_req)
+// and returns the active authenticated session.
 func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout time.Duration) (*Session, error) {
+	m.mu.RLock()
+	if existing, ok := m.activeSessions[deviceID]; ok {
+		m.mu.RUnlock()
+		return existing, nil
+	}
+	disc := m.discovery
+	udpPort := m.udpDiscoveryPort
+	tcpPort := m.tcpPort
+	m.mu.RUnlock()
+
 	dev, found := m.store.Get(deviceID)
 	if !found {
 		return nil, fmt.Errorf("device %s not found", deviceID)
@@ -716,22 +788,150 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 	}
 
 	transports := m.orderedDialTransports()
-	if len(transports) == 0 {
+	canWake := udpPort > 0 && tcpPort > 0
+	canOutbound := len(transports) > 0 && ((dev.EndpointAddress != "" && dev.EndpointPort > 0) || disc != nil)
+
+	if !canWake && len(transports) == 0 {
 		return nil, fmt.Errorf("could not connect to device %s: no outbound dialers registered", deviceID)
 	}
 
+	waiterCh := m.addSessionWaiter(deviceID)
+	defer m.removeSessionWaiter(deviceID, waiterCh)
+
+	// Re-check activeSessions after registering waiter to avoid missing a concurrent inbound connect.
+	m.mu.RLock()
+	if existing, ok := m.activeSessions[deviceID]; ok {
+		m.mu.RUnlock()
+		return existing, nil
+	}
+	m.mu.RUnlock()
+
+	subCtx, cancelSub := context.WithCancel(ctx)
+	defer cancelSub()
+
+	if canWake {
+		go m.sendWakeLoop(subCtx, dev, udpPort, tcpPort)
+	}
+
+	type outboundResult struct {
+		sess *Session
+		err  error
+	}
+	outboundCh := make(chan outboundResult, 1)
+	if canOutbound {
+		go func() {
+			sess, outErr := m.tryOutboundConnect(subCtx, dev, remotePub, transports, disc, udpPort, timeout)
+			outboundCh <- outboundResult{sess: sess, err: outErr}
+		}()
+	} else if !canWake {
+		return nil, fmt.Errorf("could not connect to device %s: no discovered or persisted endpoints", deviceID)
+	}
+
+	var outboundErr error
+	outboundDone := !canOutbound
+
+	for {
+		select {
+		case sess := <-waiterCh:
+			cancelSub()
+			return sess, nil
+		case res := <-outboundCh:
+			outboundDone = true
+			if res.err == nil && res.sess != nil {
+				cancelSub()
+				return res.sess, nil
+			}
+			outboundErr = res.err
+			if !canWake {
+				return nil, outboundErr
+			}
+		case <-ctx.Done():
+			if canWake {
+				return nil, fmt.Errorf("device %s did not respond to connect request (ensure the app is open on the same Wi-Fi/LAN)", dev.Name)
+			}
+			if outboundErr != nil {
+				return nil, outboundErr
+			}
+			return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, ctx.Err())
+		case <-m.stopCh:
+			return nil, fmt.Errorf("connection manager closed")
+		}
+		if outboundDone && !canWake {
+			return nil, outboundErr
+		}
+	}
+}
+
+func (m *Manager) sendWakeLoop(ctx context.Context, dev identity.Device, udpPort, tcpPort int) {
+	sendOnce := func(sweepSubnet bool) {
+		ts := time.Now().Unix()
+		sig := identity.Sign(
+			m.hostIdentity.PrivateKey,
+			discovery.ConnectRequestSigningPayload(transport.ProtocolVersion, m.hostIdentity.ID, dev.ID, tcpPort, ts),
+		)
+		req := discovery.ConnectRequest{
+			Type:            "connect_req",
+			ProtocolVersion: transport.ProtocolVersion,
+			HostID:          m.hostIdentity.ID,
+			HostName:        "Ubuntu Control Panel",
+			TargetDeviceID:  dev.ID,
+			TCPPort:         tcpPort,
+			Timestamp:       ts,
+			Signature:       base64.StdEncoding.EncodeToString(sig),
+		}
+		unicast := []string{}
+		if dev.LastIP != "" {
+			unicast = append(unicast, dev.LastIP)
+		}
+		if err := discovery.SendConnectRequest(unicast, udpPort, req, sweepSubnet); err != nil {
+			log.Printf("UDP wake send failed for %s: %v", dev.Name, err)
+		}
+	}
+
+	attempt := 0
+	sendOnce(false)
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+			attempt++
+			// On second attempt (and if LastIP is unknown), sweep local /24 unicast to bypass
+			// Wi-Fi routers that drop UDP broadcast packets.
+			sendOnce(attempt == 1 || (attempt == 3 && dev.LastIP == ""))
+		}
+	}
+}
+
+func (m *Manager) tryOutboundConnect(
+	ctx context.Context,
+	dev identity.Device,
+	remotePub ed25519.PublicKey,
+	transports []transport.TransportType,
+	disc *discovery.Manager,
+	udpPort int,
+	timeout time.Duration,
+) (*Session, error) {
 	candidates := make([]discovery.Endpoint, 0)
 	if dev.EndpointAddress != "" && dev.EndpointPort > 0 {
 		candidates = append(candidates, discovery.Endpoint{HostID: dev.EndpointHostID, Address: dev.EndpointAddress, Port: dev.EndpointPort})
 	}
 
-	m.mu.RLock()
-	disc := m.discovery
-	udpPort := m.udpDiscoveryPort
-	m.mu.RUnlock()
 	if disc != nil {
 		if discovered, discoverErr := disc.Discover(ctx, udpPort); discoverErr == nil {
-			candidates = append(candidates, discovered...)
+			for _, ep := range discovered {
+				if ep.HostID == m.hostIdentity.ID {
+					continue
+				}
+				if ep.HostID != "" && ep.HostID != dev.ID {
+					continue
+				}
+				candidates = append(candidates, ep)
+			}
 		}
 	}
 
@@ -750,7 +950,7 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 	for _, ttype := range transports {
 		for _, endpoint := range uniqueEndpoints {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, ctx.Err())
+				return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, ctx.Err())
 			}
 			address := net.JoinHostPort(endpoint.Address, fmt.Sprintf("%d", endpoint.Port))
 
@@ -767,7 +967,7 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 				continue
 			}
 
-			_ = m.store.UpdateEndpoint(deviceID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
+			_ = m.store.UpdateEndpoint(dev.ID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
 			m.registerSession(sess)
 			m.runSessionLoop(sess, true)
 			return sess, nil
@@ -777,7 +977,7 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 	if lastErr == nil {
 		lastErr = errors.New("no discovered or persisted endpoints")
 	}
-	return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, lastErr)
+	return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, lastErr)
 }
 
 func (m *Manager) authenticateOutbound(conn transport.Conn, dev identity.Device, remotePub ed25519.PublicKey, endpoint discovery.Endpoint) (*Session, error) {

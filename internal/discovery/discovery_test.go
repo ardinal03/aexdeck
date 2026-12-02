@@ -62,3 +62,46 @@ func TestUDPFallbackDiscovery(t *testing.T) {
 		t.Fatalf("unexpected discovery response: %+v", resp)
 	}
 }
+
+func TestSendConnectRequestAndSigningPayload(t *testing.T) {
+	payload := ConnectRequestSigningPayload("ucp-1", "host-abc", "dev-xyz", 18443, 1700000000)
+	want := "ucp-1\nconnect_req\nhost-abc\ndev-xyz\n18443\n1700000000"
+	if string(payload) != want {
+		t.Fatalf("unexpected signing payload: got %q want %q", string(payload), want)
+	}
+
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("failed to bind loopback UDP listener: %v", err)
+	}
+	defer udpConn.Close()
+	udpPort := udpConn.LocalAddr().(*net.UDPAddr).Port
+
+	req := ConnectRequest{
+		Type:            "connect_req",
+		ProtocolVersion: "ucp-1",
+		HostID:          "host-abc",
+		HostName:        "Ubuntu Control Panel",
+		TargetDeviceID:  "dev-xyz",
+		TCPPort:         18443,
+		Timestamp:       1700000000,
+		Signature:       "c2ln",
+	}
+	if err := SendConnectRequest([]string{"127.0.0.1"}, udpPort, req); err != nil {
+		t.Fatalf("SendConnectRequest failed: %v", err)
+	}
+
+	_ = udpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 2048)
+	n, _, err := udpConn.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("failed to receive connect_req: %v", err)
+	}
+	var got ConnectRequest
+	if err := json.Unmarshal(buf[:n], &got); err != nil {
+		t.Fatalf("failed to unmarshal connect_req: %v", err)
+	}
+	if got.Type != "connect_req" || got.HostID != req.HostID || got.TargetDeviceID != req.TargetDeviceID || got.TCPPort != req.TCPPort {
+		t.Fatalf("unexpected connect_req received: %+v", got)
+	}
+}

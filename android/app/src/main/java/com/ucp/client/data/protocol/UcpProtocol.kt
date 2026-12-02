@@ -14,6 +14,7 @@ object UcpProtocol {
   const val TYPE_PONG = "pong"
   const val TYPE_MACRO_CMD = "macro_cmd"
   const val TYPE_MACRO_RESP = "macro_resp"
+  const val TYPE_CONNECT_REQ = "connect_req"
 
   const val STATUS_APPROVED = "approved"
   const val STATUS_PENDING_APPROVAL = "pending_approval"
@@ -41,6 +42,38 @@ object UcpProtocol {
     timestamp: Long,
   ): ByteArray = "$VERSION\n$challengeHex\n$timestamp"
     .toByteArray(Charsets.UTF_8)
+
+  fun connectRequestSigningPayload(
+    hostId: String,
+    targetDeviceId: String,
+    tcpPort: Int,
+    timestamp: Long,
+  ): ByteArray = "$VERSION\n$TYPE_CONNECT_REQ\n$hostId\n$targetDeviceId\n$tcpPort\n$timestamp"
+    .toByteArray(Charsets.UTF_8)
+
+  data class ConnectRequestPacket(
+    val protocolVersion: String,
+    val hostId: String,
+    val hostName: String,
+    val targetDeviceId: String,
+    val tcpPort: Int,
+    val timestamp: Long,
+    val signatureBase64: String,
+  )
+
+  fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {
+    val root = JSONObject(String(bytes, Charsets.UTF_8))
+    if (root.optString("type") != TYPE_CONNECT_REQ) return null
+    ConnectRequestPacket(
+      protocolVersion = root.optString("protocol_version"),
+      hostId = root.optString("host_id"),
+      hostName = root.optString("host_name"),
+      targetDeviceId = root.optString("target_device_id"),
+      tcpPort = root.optInt("tcp_port", 0),
+      timestamp = root.optLong("timestamp", 0L),
+      signatureBase64 = root.optString("signature"),
+    )
+  }.getOrNull()
 
   fun encodeEnvelope(type: String, payload: JSONObject? = null): ByteArray {
     val root = JSONObject().put("type", type)

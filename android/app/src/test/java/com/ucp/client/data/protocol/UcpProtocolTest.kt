@@ -52,4 +52,53 @@ class UcpProtocolTest {
     assertEquals("macro-1", payload.getString("macro_id"))
     assertEquals("lock_screen", payload.getString("action"))
   }
+
+  @Test
+  fun connectRequestParsingAndSignatureMatchUcp1() {
+    val hostSeed = Ed25519Crypto.generatePrivateKeySeed()
+    val hostPub = Ed25519Crypto.publicKeyFromSeed(hostSeed)
+    val hostId = Ed25519Crypto.deviceId(hostPub)
+    val targetDeviceId = "65947ff7ccdd4da3f5b1549cb9761c7c47597f7961043d807c3467011619d09e"
+    val ts = 1_700_000_000L
+
+    val signPayload = UcpProtocol.connectRequestSigningPayload(
+      hostId = hostId,
+      targetDeviceId = targetDeviceId,
+      tcpPort = 18443,
+      timestamp = ts,
+    )
+    assertEquals(
+      "ucp-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000",
+      String(signPayload, Charsets.UTF_8),
+    )
+
+    val sigB64 = Ed25519Crypto.encodeBase64(Ed25519Crypto.sign(hostSeed, signPayload))
+    val wireJson = """
+      {
+        "type": "connect_req",
+        "protocol_version": "ucp-1",
+        "host_id": "$hostId",
+        "host_name": "Ubuntu Control Panel",
+        "target_device_id": "$targetDeviceId",
+        "tcp_port": 18443,
+        "timestamp": $ts,
+        "signature": "$sigB64"
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+
+    val parsed = UcpProtocol.parseConnectRequest(wireJson)
+    assertTrue(parsed != null)
+    assertEquals("ucp-1", parsed!!.protocolVersion)
+    assertEquals(hostId, parsed.hostId)
+    assertEquals(targetDeviceId, parsed.targetDeviceId)
+    assertEquals(18443, parsed.tcpPort)
+    assertEquals(ts, parsed.timestamp)
+    assertTrue(
+      Ed25519Crypto.verify(
+        hostPub,
+        UcpProtocol.connectRequestSigningPayload(parsed.hostId, parsed.targetDeviceId, parsed.tcpPort, parsed.timestamp),
+        Ed25519Crypto.decodeBase64(parsed.signatureBase64),
+      ),
+    )
+  }
 }

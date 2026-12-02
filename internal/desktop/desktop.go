@@ -34,6 +34,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 	"unsafe"
@@ -48,12 +49,16 @@ import (
 type Desktop struct {
 	window        *gtk.Window
 	statusLabel   *gtk.Label
+	feedbackLabel *gtk.Label
+	connectBtn    *gtk.Button
 	listStore     *gtk.ListStore
 	treeView      *gtk.TreeView
 	connMgr       *connmanager.Manager
 	identityStore *identity.Store
 	onQuit        func()
 	once          sync.Once
+	connectMu     sync.Mutex
+	connectingID  string
 }
 
 var (
@@ -177,6 +182,7 @@ func (d *Desktop) createWindow() {
 
 	connectBtn, _ := gtk.ButtonNewWithLabel("Connect")
 	connectBtn.Connect("clicked", d.onConnectSelected)
+	d.connectBtn = connectBtn
 
 	disconnectBtn, _ := gtk.ButtonNewWithLabel("Disconnect")
 	disconnectBtn.Connect("clicked", d.onDisconnectSelected)
@@ -190,6 +196,12 @@ func (d *Desktop) createWindow() {
 	btnBox.PackEnd(connectBtn, false, false, 0)
 
 	devicesBox.PackStart(btnBox, false, false, 0)
+
+	d.feedbackLabel, _ = gtk.LabelNew("")
+	d.feedbackLabel.SetXAlign(0)
+	d.feedbackLabel.SetLineWrap(true)
+	devicesBox.PackStart(d.feedbackLabel, false, false, 0)
+
 	devicesFrame.Add(devicesBox)
 	mainBox.PackStart(devicesFrame, true, true, 0)
 }
@@ -224,6 +236,10 @@ func (d *Desktop) RefreshDevices() {
 			}
 		}
 
+		d.connectMu.Lock()
+		connectingID := d.connectingID
+		d.connectMu.Unlock()
+
 		for _, dev := range devices {
 			if !dev.Trusted {
 				continue
@@ -234,6 +250,8 @@ func (d *Desktop) RefreshDevices() {
 			if sess, ok := activeSessions[dev.ID]; ok {
 				status = "Connected"
 				transport = string(sess.ActiveTransport)
+			} else if dev.ID == connectingID {
+				status = "Connecting..."
 			} else if dev.ActiveTransport != "" && dev.ActiveTransport != "none" {
 				transport = dev.ActiveTransport
 			}
@@ -277,13 +295,22 @@ func (d *Desktop) getSelectedDeviceID() string {
 	return str
 }
 
+func (d *Desktop) setFeedback(msg string) {
+	if d.feedbackLabel == nil {
+		return
+	}
+	d.feedbackLabel.SetText(msg)
+}
+
 func (d *Desktop) onDisconnectSelected() {
 	id := d.getSelectedDeviceID()
 	if id == "" {
+		d.setFeedback("Select a device to disconnect.")
 		return
 	}
 	if d.connMgr != nil {
 		_ = d.connMgr.DisconnectSession(id)
+		d.setFeedback("Disconnected selected device.")
 		d.RefreshDevices()
 	}
 }
@@ -291,24 +318,73 @@ func (d *Desktop) onDisconnectSelected() {
 func (d *Desktop) onRemoveSelected() {
 	id := d.getSelectedDeviceID()
 	if id == "" {
+		d.setFeedback("Select a device to remove.")
 		return
 	}
 	if d.connMgr != nil {
 		_ = d.connMgr.RemoveDevice(id)
+		d.setFeedback("Removed selected device.")
 		d.RefreshDevices()
 	}
 }
 
 func (d *Desktop) onConnectSelected() {
 	id := d.getSelectedDeviceID()
-	if id == "" || d.connMgr == nil {
+	if id == "" {
+		d.setFeedback("Select a device to connect.")
 		return
 	}
+	if d.connMgr == nil {
+		return
+	}
+
+	deviceName := truncateID(id)
+	if d.identityStore != nil {
+		if dev, ok := d.identityStore.Get(id); ok && dev.Name != "" {
+			deviceName = dev.Name
+		}
+	}
+
+	d.connectMu.Lock()
+	if d.connectingID != "" {
+		d.connectMu.Unlock()
+		return
+	}
+	d.connectingID = id
+	d.connectMu.Unlock()
+
+	if d.connectBtn != nil {
+		d.connectBtn.SetSensitive(false)
+	}
+	d.setFeedback(fmt.Sprintf("Connecting to %s...", deviceName))
+	d.RefreshDevices()
+
+	log.Printf("Initiating connect to device %s (%s)", deviceName, truncateID(id))
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = d.connMgr.ConnectDevice(ctx, id, 3*time.Second)
+		sess, err := d.connMgr.ConnectDevice(ctx, id, 3*time.Second)
+
+		if err != nil {
+			log.Printf("Connect to device %s (%s) failed: %v", deviceName, truncateID(id), err)
+		} else if sess != nil {
+			log.Printf("Connect to device %s (%s) succeeded via %s", deviceName, truncateID(id), sess.ActiveTransport)
+		}
+
 		glib.IdleAdd(func() bool {
+			d.connectMu.Lock()
+			d.connectingID = ""
+			d.connectMu.Unlock()
+
+			if d.connectBtn != nil {
+				d.connectBtn.SetSensitive(true)
+			}
+			if err != nil {
+				d.setFeedback(fmt.Sprintf("Connect failed: %v", err))
+			} else if sess != nil {
+				d.setFeedback(fmt.Sprintf("Connected to %s (%s)", deviceName, sess.ActiveTransport))
+			}
 			d.RefreshDevices()
 			return false
 		})

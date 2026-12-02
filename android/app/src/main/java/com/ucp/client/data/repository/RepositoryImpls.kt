@@ -2,6 +2,7 @@ package com.ucp.client.data.repository
 
 import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.discovery.NsdDiscoveryDataSource
+import com.ucp.client.data.discovery.UdpConnectRequestListener
 import com.ucp.client.data.discovery.UdpDiscoveryDataSource
 import com.ucp.client.data.remote.UcpTlsClient
 import com.ucp.client.domain.model.ConnectionState
@@ -14,12 +15,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 @Singleton
 class DiscoveryRepositoryImpl @Inject constructor(
   private val nsdDataSource: NsdDiscoveryDataSource,
   private val udpDataSource: UdpDiscoveryDataSource,
+  private val udpConnectRequestListener: UdpConnectRequestListener,
 ) : DiscoveryRepository {
   override suspend fun discoverHosts(udpPort: Int, timeoutMs: Long): List<DiscoveredHost> =
     coroutineScope {
@@ -36,6 +39,9 @@ class DiscoveryRepositoryImpl @Inject constructor(
       }
       merged.values.toList()
     }
+
+  override fun observeHostWakeRequests(udpPort: Int): Flow<DiscoveredHost> =
+    udpConnectRequestListener.listen(udpPort)
 }
 
 @Singleton
@@ -48,6 +54,8 @@ class ConnectionRepositoryImpl @Inject constructor(
   override fun getDeviceIdentity(): DeviceIdentity = identityManager.getIdentity()
 
   override suspend fun connect(host: DiscoveredHost) = tlsClient.connect(host)
+
+  override suspend fun handleHostWake(host: DiscoveredHost): Boolean = tlsClient.handleHostWake(host)
 
   override suspend fun disconnect() = tlsClient.disconnect()
 

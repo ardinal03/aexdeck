@@ -5,6 +5,7 @@ import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
 import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
 
 class DiscoverHostsUseCase @Inject constructor(
   private val discoveryRepository: DiscoveryRepository,
@@ -13,11 +14,25 @@ class DiscoverHostsUseCase @Inject constructor(
     discoveryRepository.discoverHosts(udpPort = udpPort)
 }
 
+class ObserveHostWakeRequestsUseCase @Inject constructor(
+  private val discoveryRepository: DiscoveryRepository,
+) {
+  operator fun invoke(udpPort: Int): Flow<DiscoveredHost> =
+    discoveryRepository.observeHostWakeRequests(udpPort = udpPort)
+}
+
 class ConnectHostUseCase @Inject constructor(
   private val connectionRepository: ConnectionRepository,
 ) {
   suspend operator fun invoke(host: DiscoveredHost) =
     connectionRepository.connect(host)
+}
+
+class HandleHostWakeUseCase @Inject constructor(
+  private val connectionRepository: ConnectionRepository,
+) {
+  suspend operator fun invoke(host: DiscoveredHost): Boolean =
+    connectionRepository.handleHostWake(host)
 }
 
 class DisconnectHostUseCase @Inject constructor(
