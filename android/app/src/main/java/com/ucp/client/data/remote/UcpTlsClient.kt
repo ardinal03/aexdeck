@@ -8,6 +8,7 @@ import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
+import com.ucp.client.domain.model.VolumeState
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.security.SecureRandom
@@ -19,26 +20,43 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
+import timber.log.Timber
 
 @Singleton
 class UcpTlsClient @Inject constructor(
   private val identityManager: Ed25519IdentityManager,
 ) {
+  private val clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
   private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
   val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+  private val _volumeState = MutableStateFlow(VolumeState())
+  val volumeState: StateFlow<VolumeState> = _volumeState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
   @Volatile private var socket: SSLSocket? = null
+  @Volatile private var readerJob: Job? = null
   @Volatile private var lastConnectedAtMs: Long = 0L
+  @Volatile private var intentionalDisconnect: Boolean = false
+
+  @Volatile private var pendingPong: CompletableDeferred<Unit>? = null
+  @Volatile private var pendingMacro: CompletableDeferred<MacroResult>? = null
 
   suspend fun connect(host: DiscoveredHost) = withContext(Dispatchers.IO) {
     connectMutex.withLock {
@@ -54,7 +72,6 @@ class UcpTlsClient @Inject constructor(
         if (System.currentTimeMillis() - lastConnectedAtMs < WAKE_COOLDOWN_MS) {
           return@withContext false
         }
-        // Probe existing socket: if host disconnected us, ping fails immediately and we reconnect.
         if (ping().isSuccess) {
           return@withContext false
         }
@@ -74,8 +91,10 @@ class UcpTlsClient @Inject constructor(
   }
 
   private fun connectLocked(host: DiscoveredHost) {
-    disconnectInternal()
+    disconnectInternal(intentional = true)
+    intentionalDisconnect = false
     _state.value = ConnectionState.Connecting(host)
+    Timber.d("Connecting TLS to %s:%d (%s)", host.address, host.tcpPort, host.name)
 
     try {
       val tlsSocket = openTlsSocket(host.address, host.tcpPort)
@@ -102,110 +121,196 @@ class UcpTlsClient @Inject constructor(
       FrameCodec.writeFrame(tlsSocket.outputStream, handshakeReq)
 
       // 2. Read challenge_req
-      val (chType, chPayload) = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(tlsSocket.inputStream))
-      if (chType != UcpProtocol.TYPE_CHALLENGE_REQ) {
-        val err = chPayload.optString("error").ifBlank { "Expected challenge_req, got $chType" }
+      val chEnv = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(tlsSocket.inputStream))
+      val chDto = UcpProtocol.decodePayload<UcpProtocol.ChallengeRequestDto>(chEnv.payload)
+      if (chEnv.type != UcpProtocol.TYPE_CHALLENGE_REQ || chDto == null) {
+        val err = chDto?.error?.takeIf { it.isNotBlank() } ?: "Expected challenge_req, got ${chEnv.type}"
         throw IOException(err)
       }
-      if (chPayload.optString("protocol_version") != UcpProtocol.VERSION) {
+      if (chDto.protocolVersion != UcpProtocol.VERSION) {
         throw IOException("Unsupported challenge protocol version")
       }
-      val challengeHex = chPayload.optString("challenge_hex")
-      val challengeTs = chPayload.optLong("timestamp", 0L)
-      val challengeHostSig = chPayload.optString("host_signature")
-      if (challengeHex.isBlank() || challengeHostSig.isBlank()) {
+      if (chDto.challengeHex.isBlank() || chDto.hostSignature.isBlank()) {
         throw IOException("Missing challenge nonce or host signature")
       }
-      validateTimestamp(challengeTs, "challenge")
+      validateTimestamp(chDto.timestamp, "challenge")
 
       // 3. Send challenge_resp
       val challengeRespSig = Ed25519Crypto.encodeBase64(
-        identityManager.sign(challengeHex.toByteArray(Charsets.UTF_8)),
+        identityManager.sign(chDto.challengeHex.toByteArray(Charsets.UTF_8)),
       )
       FrameCodec.writeFrame(tlsSocket.outputStream, UcpProtocol.buildChallengeResponse(challengeRespSig))
 
       // 4. Read handshake_resp (may be pending_approval followed by approved/rejected/error)
       val firstResp = readAndVerifyHandshakeResponse(
         socket = tlsSocket,
-        challengeHex = challengeHex,
-        challengeTs = challengeTs,
-        challengeHostSig = challengeHostSig,
+        challengeHex = chDto.challengeHex,
+        challengeTs = chDto.timestamp,
+        challengeHostSig = chDto.hostSignature,
       )
 
       when (firstResp.status) {
         UcpProtocol.STATUS_APPROVED -> {
-          identityManager.pinHostPublicKey(firstResp.hostId, firstResp.hostPublicKey)
-          tlsSocket.soTimeout = SESSION_READ_TIMEOUT_MS
-          lastConnectedAtMs = System.currentTimeMillis()
-          _state.value = ConnectionState.Connected(host, firstResp.hostId)
+          completeAuthenticatedSession(tlsSocket, host, firstResp)
         }
         UcpProtocol.STATUS_PENDING_APPROVAL -> {
+          Timber.i("Pairing pending approval on host %s", firstResp.hostId.take(10))
           _state.value = ConnectionState.PendingApproval(host, firstResp.hostId)
           tlsSocket.soTimeout = PENDING_APPROVAL_TIMEOUT_MS
           val finalResp = readAndVerifyHandshakeResponse(
             socket = tlsSocket,
-            challengeHex = challengeHex,
-            challengeTs = challengeTs,
-            challengeHostSig = challengeHostSig,
+            challengeHex = chDto.challengeHex,
+            challengeTs = chDto.timestamp,
+            challengeHostSig = chDto.hostSignature,
           )
           if (finalResp.status != UcpProtocol.STATUS_APPROVED) {
             throw IOException(finalResp.error.ifBlank { "Pairing ${finalResp.status}" })
           }
-          identityManager.pinHostPublicKey(finalResp.hostId, finalResp.hostPublicKey)
-          tlsSocket.soTimeout = SESSION_READ_TIMEOUT_MS
-          lastConnectedAtMs = System.currentTimeMillis()
-          _state.value = ConnectionState.Connected(host, finalResp.hostId)
+          completeAuthenticatedSession(tlsSocket, host, finalResp)
         }
         else -> throw IOException(firstResp.error.ifBlank { "Handshake ${firstResp.status}" })
       }
     } catch (e: Exception) {
-      disconnectInternal()
-      _state.value = ConnectionState.Error(e.message ?: "Connection failed")
+      val wasIntentional = intentionalDisconnect
+      Timber.w(e, "TLS connect ended (intentional=%s)", wasIntentional)
+      disconnectInternal(intentional = wasIntentional)
+      _state.value = if (wasIntentional) {
+        ConnectionState.Disconnected
+      } else {
+        ConnectionState.Error(e.message ?: "Connection failed")
+      }
     }
   }
 
+  private fun completeAuthenticatedSession(
+    tlsSocket: SSLSocket,
+    host: DiscoveredHost,
+    resp: VerifiedHandshakeResponse,
+  ) {
+    identityManager.pinHostPublicKey(resp.hostId, resp.hostPublicKey)
+    tlsSocket.soTimeout = 0
+    tlsSocket.keepAlive = true
+    lastConnectedAtMs = System.currentTimeMillis()
+    _volumeState.value = VolumeState()
+    _state.value = ConnectionState.Connected(host, resp.hostId)
+    Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
+    startReaderLoop(tlsSocket)
+  }
+
+  private fun startReaderLoop(tlsSocket: SSLSocket) {
+    readerJob?.cancel()
+    readerJob = clientScope.launch {
+      try {
+        while (socket === tlsSocket && !tlsSocket.isClosed) {
+          val frame = FrameCodec.readFrame(tlsSocket.inputStream)
+          val env = UcpProtocol.decodeEnvelope(frame)
+          when (env.type) {
+            UcpProtocol.TYPE_PONG -> {
+              pendingPong?.complete(Unit)
+            }
+            UcpProtocol.TYPE_MACRO_RESP -> {
+              val dto = UcpProtocol.decodePayload<UcpProtocol.MacroCommandResponseDto>(env.payload)
+              val result = MacroResult(
+                success = dto?.success ?: false,
+                output = dto?.output.orEmpty(),
+                error = dto?.error.orEmpty(),
+              )
+              if (result.success && result.output.isNotBlank()) {
+                UcpProtocol.parseVolumeStateJson(result.output)?.let(::publishVolumeDto)
+              }
+              pendingMacro?.complete(result)
+            }
+            UcpProtocol.TYPE_VOLUME_STATE -> {
+              UcpProtocol.parseVolumeState(env.payload)?.let(::publishVolumeDto)
+            }
+          }
+        }
+      } catch (e: Exception) {
+        val wasActive = socket === tlsSocket
+        Timber.d(e, "Session reader loop exited (active=%s)", wasActive)
+        failPendingRequests(e)
+        if (wasActive) {
+          socket = null
+          runCatching { tlsSocket.close() }
+          if (_state.value is ConnectionState.Connected) {
+            _state.value = ConnectionState.Disconnected
+          }
+        }
+      }
+    }
+  }
+
+  private fun publishVolumeDto(dto: UcpProtocol.VolumeStateDto) {
+    _volumeState.value = VolumeState(
+      volume = dto.volume,
+      muted = dto.muted,
+      available = dto.available,
+      sinkName = dto.sinkName,
+      lastNonZeroVolume = dto.lastNonZeroVolume,
+      synced = true,
+    )
+  }
+
   suspend fun disconnect() = withContext(Dispatchers.IO) {
-    disconnectInternal()
+    disconnectInternal(intentional = true)
     _state.value = ConnectionState.Disconnected
   }
 
   suspend fun ping(): Result<Long> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       val s = socket ?: return@withLock Result.failure(IOException("Not connected"))
-      runCatching {
+      val deferred = CompletableDeferred<Unit>()
+      pendingPong = deferred
+      try {
         val startMs = System.currentTimeMillis()
         FrameCodec.writeFrame(s.outputStream, UcpProtocol.encodeEnvelope(UcpProtocol.TYPE_PING))
-        val (type, _) = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(s.inputStream))
-        if (type != UcpProtocol.TYPE_PONG) {
-          throw IOException("Expected pong, got $type")
+        withTimeout(COMMAND_TIMEOUT_MS) {
+          deferred.await()
         }
-        System.currentTimeMillis() - startMs
-      }.onFailure {
-        disconnectInternal()
-        _state.value = ConnectionState.Error(it.message ?: "Ping failed")
+        Result.success(System.currentTimeMillis() - startMs)
+      } catch (e: Exception) {
+        if (e is IOException) {
+          disconnectInternal(intentional = false)
+          _state.value = ConnectionState.Disconnected
+        }
+        Result.failure(e)
+      } finally {
+        if (pendingPong === deferred) {
+          pendingPong = null
+        }
       }
     }
   }
 
-  suspend fun sendMacro(macroId: String, action: String): MacroResult = withContext(Dispatchers.IO) {
+  suspend fun sendMacro(
+    macroId: String,
+    action: String,
+    params: JsonElement? = null,
+  ): MacroResult = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       val s = socket ?: return@withLock MacroResult(success = false, error = "Not connected")
+      val deferred = CompletableDeferred<MacroResult>()
+      pendingMacro = deferred
       try {
-        val req = UcpProtocol.buildMacroCommand(macroId = macroId, action = action)
-        FrameCodec.writeFrame(s.outputStream, req)
-        val (type, payload) = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(s.inputStream))
-        if (type != UcpProtocol.TYPE_MACRO_RESP) {
-          return@withLock MacroResult(success = false, error = "Unexpected response type: $type")
-        }
-        MacroResult(
-          success = payload.optBoolean("success", false),
-          output = payload.optString("output", ""),
-          error = payload.optString("error", ""),
+        val req = UcpProtocol.buildMacroCommand(
+          macroId = macroId,
+          action = action,
+          params = params,
         )
+        FrameCodec.writeFrame(s.outputStream, req)
+        withTimeout(COMMAND_TIMEOUT_MS) {
+          deferred.await()
+        }
       } catch (e: Exception) {
-        disconnectInternal()
-        _state.value = ConnectionState.Error(e.message ?: "Macro dispatch failed")
+        if (e is IOException) {
+          disconnectInternal(intentional = false)
+          _state.value = ConnectionState.Disconnected
+        }
         MacroResult(success = false, error = e.message ?: "Macro dispatch failed")
+      } finally {
+        if (pendingMacro === deferred) {
+          pendingMacro = null
+        }
       }
     }
   }
@@ -216,47 +321,38 @@ class UcpTlsClient @Inject constructor(
     challengeTs: Long,
     challengeHostSig: String,
   ): VerifiedHandshakeResponse {
-    val (type, payload) = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(socket.inputStream))
-    if (type != UcpProtocol.TYPE_HANDSHAKE_RESP) {
-      throw IOException("Expected handshake_resp, got $type")
+    val env = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(socket.inputStream))
+    val dto = UcpProtocol.decodePayload<UcpProtocol.HandshakeResponseDto>(env.payload)
+    if (env.type != UcpProtocol.TYPE_HANDSHAKE_RESP || dto == null) {
+      throw IOException("Expected handshake_resp, got ${env.type}")
     }
-    if (payload.optString("protocol_version") != UcpProtocol.VERSION) {
+    if (dto.protocolVersion != UcpProtocol.VERSION) {
       throw IOException("Unsupported handshake response protocol version")
     }
 
-    val status = payload.optString("status")
-    val hostId = payload.optString("host_id")
-    val hostPublicKeyB64 = payload.optString("host_public_key")
-    val timestamp = payload.optLong("timestamp", 0L)
-    val signatureB64 = payload.optString("signature")
-    val error = payload.optString("error")
+    validateTimestamp(dto.timestamp, "handshake_resp")
 
-    validateTimestamp(timestamp, "handshake_resp")
-
-    val hostPubKey = Ed25519Crypto.decodeBase64(hostPublicKeyB64)
-    if (Ed25519Crypto.deviceId(hostPubKey) != hostId) {
+    val hostPubKey = Ed25519Crypto.decodeBase64(dto.hostPublicKey)
+    if (Ed25519Crypto.deviceId(hostPubKey) != dto.hostId) {
       throw IOException("Host ID does not match host public key")
     }
 
-    // Verify pinned host key if previously trusted
-    val pinnedPubKey = identityManager.getPinnedHostPublicKey(hostId)
-    if (pinnedPubKey != null && pinnedPubKey != hostPublicKeyB64) {
+    val pinnedPubKey = identityManager.getPinnedHostPublicKey(dto.hostId)
+    if (pinnedPubKey != null && pinnedPubKey != dto.hostPublicKey) {
       throw IOException("Host public key changed from pinned identity")
     }
 
-    // Verify handshake_resp signature
     val respPayloadBytes = UcpProtocol.handshakeResponseSigningPayload(
-      status = status,
-      hostId = hostId,
-      hostPublicKeyBase64 = hostPublicKeyB64,
-      timestamp = timestamp,
+      status = dto.status,
+      hostId = dto.hostId,
+      hostPublicKeyBase64 = dto.hostPublicKey,
+      timestamp = dto.timestamp,
     )
-    val respSigBytes = Ed25519Crypto.decodeBase64(signatureB64)
+    val respSigBytes = Ed25519Crypto.decodeBase64(dto.signature)
     if (!Ed25519Crypto.verify(hostPubKey, respPayloadBytes, respSigBytes)) {
       throw IOException("Invalid host handshake signature")
     }
 
-    // Verify challenge host_signature against verified host public key
     val challengePayloadBytes = UcpProtocol.challengeSigningPayload(challengeHex, challengeTs)
     val challengeSigBytes = Ed25519Crypto.decodeBase64(challengeHostSig)
     if (!Ed25519Crypto.verify(hostPubKey, challengePayloadBytes, challengeSigBytes)) {
@@ -264,10 +360,10 @@ class UcpTlsClient @Inject constructor(
     }
 
     return VerifiedHandshakeResponse(
-      status = status,
-      hostId = hostId,
-      hostPublicKey = hostPublicKeyB64,
-      error = error,
+      status = dto.status,
+      hostId = dto.hostId,
+      hostPublicKey = dto.hostPublicKey,
+      error = dto.error,
     )
   }
 
@@ -280,7 +376,6 @@ class UcpTlsClient @Inject constructor(
 
   @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
   private fun openTlsSocket(address: String, port: Int): SSLSocket {
-    // Per ucp-1 trust model: TLS provides confidentiality; identity is enforced by Ed25519 pinning.
     val trustManagers = arrayOf<TrustManager>(
       object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -294,15 +389,29 @@ class UcpTlsClient @Inject constructor(
     tlsSocket.enabledProtocols = tlsSocket.supportedProtocols
       .filter { it == "TLSv1.2" || it == "TLSv1.3" }
       .toTypedArray()
+    tlsSocket.keepAlive = true
     tlsSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
     tlsSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
     tlsSocket.startHandshake()
     return tlsSocket
   }
 
-  private fun disconnectInternal() {
+  private fun failPendingRequests(cause: Throwable) {
+    pendingPong?.completeExceptionally(cause)
+    pendingPong = null
+    pendingMacro?.completeExceptionally(cause)
+    pendingMacro = null
+  }
+
+  private fun disconnectInternal(intentional: Boolean) {
+    if (intentional) {
+      intentionalDisconnect = true
+    }
     val active = socket
     socket = null
+    readerJob?.cancel()
+    readerJob = null
+    failPendingRequests(IOException("Disconnected"))
     runCatching { active?.close() }
   }
 
@@ -317,7 +426,7 @@ class UcpTlsClient @Inject constructor(
     const val CONNECT_TIMEOUT_MS = 5_000
     const val HANDSHAKE_READ_TIMEOUT_MS = 15_000
     const val PENDING_APPROVAL_TIMEOUT_MS = 130_000
-    const val SESSION_READ_TIMEOUT_MS = 15_000
+    const val COMMAND_TIMEOUT_MS = 10_000L
     const val WAKE_COOLDOWN_MS = 3_000L
   }
 }

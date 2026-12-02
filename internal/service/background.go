@@ -32,6 +32,8 @@ type Background struct {
 	connManager  *connmanager.Manager
 	hostIdentity *identity.HostIdentity
 	store        *identity.Store
+	volumeCtrl   *VolumeController
+	cancelBg     context.CancelFunc
 }
 
 func ensureCertificate(dir string) (string, string, error) {
@@ -123,6 +125,14 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 
+	bgCtx, cancelBg := context.WithCancel(context.Background())
+	b.cancelBg = cancelBg
+	b.volumeCtrl = NewVolumeController(NewPactlBackend(), func(state transport.VolumeStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeVolumeState, state)
+		}
+	})
+
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
 		OnPendingPairing: func(pending connmanager.PendingPairing) {
@@ -138,6 +148,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			log.Printf("Device connected: %s (%s) via %s", sess.DeviceName, sess.DeviceID[:8], sess.ActiveTransport)
 			desktop.RefreshCurrent()
 			desktop.OpenCurrent()
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, volumeCmdTimeout)
+				defer cancel()
+				state := b.volumeCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeVolumeState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -146,7 +162,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
-			output, err := executeMacro(cmd.Action, cmd.MacroID)
+			output, err := executeMacroWithVolume(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl)
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
 			}
@@ -155,6 +171,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}
 
 	b.connManager = connmanager.NewManager(hostIdent, store, callbacks)
+	b.volumeCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)
@@ -222,6 +239,9 @@ func (b *Background) GetStore() *identity.Store {
 }
 
 func (b *Background) Shutdown() {
+	if b.cancelBg != nil {
+		b.cancelBg()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if b.discovery != nil {

@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,10 +48,33 @@ class UcpProtocolTest {
     val decoded = FrameCodec.readFrame(ByteArrayInputStream(wire))
     assertArrayEquals(original, decoded)
 
-    val (type, payload) = UcpProtocol.decodeEnvelope(decoded)
-    assertEquals(UcpProtocol.TYPE_MACRO_CMD, type)
-    assertEquals("macro-1", payload.getString("macro_id"))
-    assertEquals("lock_screen", payload.getString("action"))
+    val env = UcpProtocol.decodeEnvelope(decoded)
+    assertEquals(UcpProtocol.TYPE_MACRO_CMD, env.type)
+    val req = UcpProtocol.decodePayload<UcpProtocol.MacroCommandRequestDto>(env.payload)
+    assertNotNull(req)
+    assertEquals("macro-1", req!!.macroId)
+    assertEquals("lock_screen", req.action)
+  }
+
+  @Test
+  fun volumeSetAndVolumeStateSerializationRoundTrip() {
+    val frame = UcpProtocol.buildVolumeSetCommand("vol-1", 125)
+    val env = UcpProtocol.decodeEnvelope(frame)
+    assertEquals(UcpProtocol.TYPE_MACRO_CMD, env.type)
+    val req = UcpProtocol.decodePayload<UcpProtocol.MacroCommandRequestDto>(env.payload)
+    assertEquals("volume_set", req?.action)
+    val params = UcpProtocol.decodePayload<UcpProtocol.VolumeSetParamsDto>(req?.params)
+    assertEquals(100, params?.volume)
+
+    val parsed = UcpProtocol.parseVolumeStateJson(
+      """{"volume":0,"muted":false,"available":true,"sink_name":"Headphones","last_non_zero_volume":65}""",
+    )
+    assertNotNull(parsed)
+    assertEquals(0, parsed!!.volume)
+    assertTrue("Volume 0 must force muted=true", parsed.muted)
+    assertTrue(parsed.available)
+    assertEquals("Headphones", parsed.sinkName)
+    assertEquals(65, parsed.lastNonZeroVolume)
   }
 
   @Test

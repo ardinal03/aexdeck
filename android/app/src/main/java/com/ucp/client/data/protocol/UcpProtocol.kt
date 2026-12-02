@@ -1,6 +1,12 @@
 package com.ucp.client.data.protocol
 
-import org.json.JSONObject
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 
 object UcpProtocol {
   const val VERSION = "ucp-1"
@@ -14,12 +20,116 @@ object UcpProtocol {
   const val TYPE_PONG = "pong"
   const val TYPE_MACRO_CMD = "macro_cmd"
   const val TYPE_MACRO_RESP = "macro_resp"
+  const val TYPE_VOLUME_STATE = "volume_state"
   const val TYPE_CONNECT_REQ = "connect_req"
+  const val TYPE_DISCOVER_REQ = "discover_req"
+  const val TYPE_DISCOVER_RESP = "discover_resp"
 
   const val STATUS_APPROVED = "approved"
   const val STATUS_PENDING_APPROVAL = "pending_approval"
   const val STATUS_REJECTED = "rejected"
   const val STATUS_ERROR = "error"
+
+  val json: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+  }
+
+  @Serializable
+  data class EnvelopeDto(
+    val type: String,
+    val payload: JsonElement? = null,
+  )
+
+  @Serializable
+  data class HandshakeRequestDto(
+    @SerialName("protocol_version") val protocolVersion: String = VERSION,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("public_key") val publicKeyBase64: String,
+    val timestamp: Long,
+    val signature: String,
+  )
+
+  @Serializable
+  data class ChallengeRequestDto(
+    @SerialName("protocol_version") val protocolVersion: String = "",
+    @SerialName("challenge_hex") val challengeHex: String = "",
+    val timestamp: Long = 0L,
+    @SerialName("host_signature") val hostSignature: String = "",
+    val error: String = "",
+  )
+
+  @Serializable
+  data class ChallengeResponseDto(
+    @SerialName("protocol_version") val protocolVersion: String = VERSION,
+    @SerialName("signature_base64") val signatureBase64: String,
+  )
+
+  @Serializable
+  data class HandshakeResponseDto(
+    @SerialName("protocol_version") val protocolVersion: String = "",
+    val status: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("host_public_key") val hostPublicKey: String = "",
+    val timestamp: Long = 0L,
+    val signature: String = "",
+    val error: String = "",
+  )
+
+  @Serializable
+  data class MacroCommandRequestDto(
+    @SerialName("macro_id") val macroId: String,
+    val action: String,
+    val params: JsonElement? = null,
+  )
+
+  @Serializable
+  data class MacroCommandResponseDto(
+    val success: Boolean = false,
+    val error: String = "",
+    val output: String = "",
+  )
+
+  @Serializable
+  data class VolumeSetParamsDto(
+    val volume: Int,
+  )
+
+  @Serializable
+  data class VolumeStateDto(
+    val volume: Int = 0,
+    val muted: Boolean = false,
+    val available: Boolean = true,
+    @SerialName("sink_name") val sinkName: String = "",
+    @SerialName("last_non_zero_volume") val lastNonZeroVolume: Int = 50,
+  )
+
+  @Serializable
+  data class ConnectRequestPacket(
+    val type: String = "",
+    @SerialName("protocol_version") val protocolVersion: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("host_name") val hostName: String = "",
+    @SerialName("target_device_id") val targetDeviceId: String = "",
+    @SerialName("tcp_port") val tcpPort: Int = 0,
+    val timestamp: Long = 0L,
+    @SerialName("signature") val signatureBase64: String = "",
+  )
+
+  @Serializable
+  data class DiscoverRequestDto(
+    val type: String = TYPE_DISCOVER_REQ,
+  )
+
+  @Serializable
+  data class DiscoverResponseDto(
+    val type: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("tcp_port") val tcpPort: Int = 0,
+    @SerialName("host_name") val hostName: String = "",
+  )
 
   fun handshakeRequestSigningPayload(
     deviceId: String,
@@ -51,44 +161,16 @@ object UcpProtocol {
   ): ByteArray = "$VERSION\n$TYPE_CONNECT_REQ\n$hostId\n$targetDeviceId\n$tcpPort\n$timestamp"
     .toByteArray(Charsets.UTF_8)
 
-  data class ConnectRequestPacket(
-    val protocolVersion: String,
-    val hostId: String,
-    val hostName: String,
-    val targetDeviceId: String,
-    val tcpPort: Int,
-    val timestamp: Long,
-    val signatureBase64: String,
-  )
+  fun encodeEnvelope(type: String, payload: JsonElement? = null): ByteArray =
+    json.encodeToString(EnvelopeDto(type = type, payload = payload)).toByteArray(Charsets.UTF_8)
 
-  fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {
-    val root = JSONObject(String(bytes, Charsets.UTF_8))
-    if (root.optString("type") != TYPE_CONNECT_REQ) return null
-    ConnectRequestPacket(
-      protocolVersion = root.optString("protocol_version"),
-      hostId = root.optString("host_id"),
-      hostName = root.optString("host_name"),
-      targetDeviceId = root.optString("target_device_id"),
-      tcpPort = root.optInt("tcp_port", 0),
-      timestamp = root.optLong("timestamp", 0L),
-      signatureBase64 = root.optString("signature"),
-    )
+  fun decodeEnvelope(bytes: ByteArray): EnvelopeDto =
+    json.decodeFromString(String(bytes, Charsets.UTF_8))
+
+  inline fun <reified T> decodePayload(payload: JsonElement?): T? = runCatching {
+    if (payload == null) return null
+    json.decodeFromJsonElement(kotlinx.serialization.serializer<T>(), payload)
   }.getOrNull()
-
-  fun encodeEnvelope(type: String, payload: JSONObject? = null): ByteArray {
-    val root = JSONObject().put("type", type)
-    if (payload != null) {
-      root.put("payload", payload)
-    }
-    return root.toString().toByteArray(Charsets.UTF_8)
-  }
-
-  fun decodeEnvelope(bytes: ByteArray): Pair<String, JSONObject> {
-    val root = JSONObject(String(bytes, Charsets.UTF_8))
-    val type = root.optString("type", "")
-    val payload = root.optJSONObject("payload") ?: JSONObject()
-    return type to payload
-  }
 
   fun buildHandshakeRequest(
     deviceId: String,
@@ -97,27 +179,74 @@ object UcpProtocol {
     timestamp: Long,
     signatureBase64: String,
   ): ByteArray {
-    val payload = JSONObject()
-      .put("protocol_version", VERSION)
-      .put("device_id", deviceId)
-      .put("device_name", deviceName)
-      .put("public_key", publicKeyBase64)
-      .put("timestamp", timestamp)
-      .put("signature", signatureBase64)
-    return encodeEnvelope(TYPE_HANDSHAKE_REQ, payload)
+    val dto = HandshakeRequestDto(
+      protocolVersion = VERSION,
+      deviceId = deviceId,
+      deviceName = deviceName,
+      publicKeyBase64 = publicKeyBase64,
+      timestamp = timestamp,
+      signature = signatureBase64,
+    )
+    return encodeEnvelope(TYPE_HANDSHAKE_REQ, json.encodeToJsonElement(dto))
   }
 
   fun buildChallengeResponse(signatureBase64: String): ByteArray {
-    val payload = JSONObject()
-      .put("protocol_version", VERSION)
-      .put("signature_base64", signatureBase64)
-    return encodeEnvelope(TYPE_CHALLENGE_RESP, payload)
+    val dto = ChallengeResponseDto(
+      protocolVersion = VERSION,
+      signatureBase64 = signatureBase64,
+    )
+    return encodeEnvelope(TYPE_CHALLENGE_RESP, json.encodeToJsonElement(dto))
   }
 
-  fun buildMacroCommand(macroId: String, action: String): ByteArray {
-    val payload = JSONObject()
-      .put("macro_id", macroId)
-      .put("action", action)
-    return encodeEnvelope(TYPE_MACRO_CMD, payload)
+  fun buildMacroCommand(
+    macroId: String,
+    action: String,
+    params: JsonElement? = null,
+  ): ByteArray {
+    val dto = MacroCommandRequestDto(
+      macroId = macroId,
+      action = action,
+      params = params,
+    )
+    return encodeEnvelope(TYPE_MACRO_CMD, json.encodeToJsonElement(dto))
   }
+
+  fun buildVolumeSetCommand(macroId: String, volume: Int): ByteArray =
+    buildMacroCommand(
+      macroId = macroId,
+      action = "volume_set",
+      params = json.encodeToJsonElement(VolumeSetParamsDto(volume.coerceIn(0, 100))),
+    )
+
+  fun parseVolumeState(payload: JsonElement?): VolumeStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("volume") && !payload.containsKey("available")) return null
+    return runCatching {
+      val raw = json.decodeFromJsonElement(VolumeStateDto.serializer(), payload)
+      val clamped = raw.volume.coerceIn(0, 100)
+      raw.copy(
+        volume = clamped,
+        muted = raw.muted || clamped == 0,
+        lastNonZeroVolume = raw.lastNonZeroVolume.coerceIn(0, 100),
+      )
+    }.getOrNull()
+  }
+
+  fun parseVolumeStateJson(raw: String): VolumeStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseVolumeState(el)
+  }.getOrNull()
+
+  fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {
+    val packet = json.decodeFromString(ConnectRequestPacket.serializer(), String(bytes, Charsets.UTF_8))
+    if (packet.type != TYPE_CONNECT_REQ) null else packet
+  }.getOrNull()
+
+  fun encodeDiscoverRequest(): ByteArray =
+    json.encodeToString(DiscoverRequestDto()).toByteArray(Charsets.UTF_8)
+
+  fun parseDiscoverResponse(bytes: ByteArray): DiscoverResponseDto? = runCatching {
+    val resp = json.decodeFromString(DiscoverResponseDto.serializer(), String(bytes, Charsets.UTF_8))
+    if (resp.type != TYPE_DISCOVER_RESP) null else resp
+  }.getOrNull()
 }

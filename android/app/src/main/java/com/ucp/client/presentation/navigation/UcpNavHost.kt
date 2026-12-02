@@ -1,0 +1,96 @@
+package com.ucp.client.presentation.navigation
+
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.presentation.dashboard.DashboardScreen
+import com.ucp.client.presentation.pairing.PairingScreen
+import com.ucp.client.presentation.session.AppSessionViewModel
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class PairingRoute(val manageMode: Boolean = false)
+
+@Serializable
+data object DashboardRoute
+
+@Composable
+fun UcpNavHost(
+  sessionViewModel: AppSessionViewModel,
+  windowWidthSizeClass: WindowWidthSizeClass,
+) {
+  val navController = rememberNavController()
+  val connectionState by sessionViewModel.connectionState.collectAsStateWithLifecycle()
+  val backStackEntry by navController.currentBackStackEntryAsState()
+
+  // Auto-return to PairingScreen whenever an active session disconnects or drops.
+  LaunchedEffect(connectionState) {
+    if (connectionState is ConnectionState.Disconnected) {
+      val onDashboard = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true
+      if (onDashboard) {
+        navController.navigate(PairingRoute(manageMode = false)) {
+          popUpTo(0) { inclusive = true }
+          launchSingleTop = true
+        }
+      }
+    }
+  }
+
+  val startDestination: Any = if (connectionState is ConnectionState.Connected) {
+    DashboardRoute
+  } else {
+    PairingRoute(manageMode = false)
+  }
+
+  NavHost(
+    navController = navController,
+    startDestination = startDestination,
+    enterTransition = { fadeIn() },
+    exitTransition = { fadeOut() },
+  ) {
+    composable<PairingRoute> { entry ->
+      val args = entry.toRoute<PairingRoute>()
+      PairingScreen(
+        manageMode = args.manageMode,
+        onNavigateToDashboard = {
+          navController.navigate(DashboardRoute) {
+            popUpTo(0) { inclusive = true }
+            launchSingleTop = true
+          }
+        },
+        onNavigateBack = {
+          if (!navController.popBackStack()) {
+            navController.navigate(DashboardRoute) {
+              popUpTo(0) { inclusive = true }
+              launchSingleTop = true
+            }
+          }
+        },
+        onManualDisconnect = sessionViewModel::markManualDisconnect,
+      )
+    }
+
+    composable<DashboardRoute> {
+      DashboardScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        onOpenPairingManage = {
+          navController.navigate(PairingRoute(manageMode = true)) {
+            launchSingleTop = true
+          }
+        },
+        onManualDisconnect = sessionViewModel::markManualDisconnect,
+      )
+    }
+  }
+}

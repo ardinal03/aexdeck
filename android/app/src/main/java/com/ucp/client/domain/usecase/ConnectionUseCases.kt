@@ -4,8 +4,10 @@ import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
+import com.ucp.client.domain.repository.MacroRepository
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.JsonElement
 
 class DiscoverHostsUseCase @Inject constructor(
   private val discoveryRepository: DiscoveryRepository,
@@ -50,8 +52,33 @@ class PingHostUseCase @Inject constructor(
 }
 
 class SendMacroUseCase @Inject constructor(
-  private val connectionRepository: ConnectionRepository,
+  private val macroRepository: MacroRepository,
 ) {
-  suspend operator fun invoke(macroId: String, action: String): MacroResult =
-    connectionRepository.sendMacro(macroId = macroId, action = action)
+  suspend operator fun invoke(
+    macroId: String,
+    action: String,
+    params: JsonElement? = null,
+  ): MacroResult = macroRepository.sendMacro(
+    macroId = macroId,
+    action = action,
+    params = params,
+  )
+}
+
+class RefreshVolumeUseCase @Inject constructor(
+  private val macroRepository: MacroRepository,
+) {
+  suspend operator fun invoke(): MacroResult = macroRepository.refreshVolume()
+}
+
+class SetVolumeUseCase @Inject constructor(
+  private val macroRepository: MacroRepository,
+) {
+  suspend operator fun invoke(volume: Int): MacroResult = macroRepository.setVolume(volume)
+}
+
+class ToggleMuteUseCase @Inject constructor(
+  private val macroRepository: MacroRepository,
+) {
+  suspend operator fun invoke(): MacroResult = macroRepository.toggleMute()
 }

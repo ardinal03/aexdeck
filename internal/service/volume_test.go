@@ -1,0 +1,172 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	"ubuntu-control-panel/internal/transport"
+)
+
+type fakeVolumeBackend struct {
+	mu             sync.Mutex
+	volume         int
+	muted          bool
+	sinkName       string
+	err            error
+	setVolumeCalls []int
+	setMuteCalls   []bool
+}
+
+func (f *fakeVolumeBackend) GetState(_ context.Context) (int, bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, true, "", f.err
+	}
+	return f.volume, f.muted, f.sinkName, nil
+}
+
+func (f *fakeVolumeBackend) SetVolume(_ context.Context, percent int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.volume = percent
+	f.setVolumeCalls = append(f.setVolumeCalls, percent)
+	return nil
+}
+
+func (f *fakeVolumeBackend) SetMute(_ context.Context, muted bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.muted = muted
+	f.setMuteCalls = append(f.setMuteCalls, muted)
+	return nil
+}
+
+func (f *fakeVolumeBackend) Subscribe(ctx context.Context, _ func()) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestParsePactlOutputs(t *testing.T) {
+	vol, err := parsePactlVolume("Volume: front-left: 7207 /  11% / -57.52 dB,   front-right: 7207 /  11% / -57.52 dB\n        balance 0.00\n")
+	if err != nil || vol != 11 {
+		t.Fatalf("expected 11, got vol=%d err=%v", vol, err)
+	}
+	over, err := parsePactlVolume("Volume: front-left: 98304 / 150% / 10.57 dB")
+	if err != nil || over != 100 {
+		t.Fatalf("expected clamped 100, got vol=%d err=%v", over, err)
+	}
+
+	muted, err := parsePactlMute("Mute: yes\n")
+	if err != nil || !muted {
+		t.Fatalf("expected muted=true, got %v err=%v", muted, err)
+	}
+	muted, err = parsePactlMute("Mute: no\n")
+	if err != nil || muted {
+		t.Fatalf("expected muted=false, got %v err=%v", muted, err)
+	}
+
+	desc := parseSinkDescription(
+		"alsa_output.usb-0c76",
+		"\tName: alsa_output.hdmi\n\tDescription: HDMI Out\n\tName: alsa_output.usb-0c76\n\tDescription: USB PnP Audio Device\n",
+	)
+	if desc != "USB PnP Audio Device" {
+		t.Fatalf("expected USB PnP Audio Device, got %q", desc)
+	}
+}
+
+func TestVolumeControllerRules(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeVolumeBackend{volume: 60, muted: false, sinkName: "Speakers"}
+	var broadcasts []transport.VolumeStatePayload
+	ctrl := NewVolumeController(fake, func(s transport.VolumeStatePayload) {
+		broadcasts = append(broadcasts, s)
+	})
+
+	// Setting volume to 0 must save 60 and activate mute.
+	s, err := ctrl.SetVolume(ctx, 0)
+	if err != nil {
+		t.Fatalf("SetVolume(0) error: %v", err)
+	}
+	if s.Volume != 0 || !s.Muted || s.LastNonZeroVolume != 60 {
+		t.Fatalf("unexpected state after SetVolume(0): %+v", s)
+	}
+
+	// Unmuting after volume 0 must restore 60 and deactivate mute.
+	s, err = ctrl.ToggleMute(ctx)
+	if err != nil {
+		t.Fatalf("ToggleMute() error: %v", err)
+	}
+	if s.Volume != 60 || s.Muted {
+		t.Fatalf("expected restore to 60 unmuted, got %+v", s)
+	}
+
+	// Setting same volume again must not issue redundant backend commands.
+	prevVolCalls := len(fake.setVolumeCalls)
+	prevMuteCalls := len(fake.setMuteCalls)
+	_, err = ctrl.SetVolume(ctx, 60)
+	if err != nil {
+		t.Fatalf("SetVolume(60) error: %v", err)
+	}
+	if len(fake.setVolumeCalls) != prevVolCalls || len(fake.setMuteCalls) != prevMuteCalls {
+		t.Fatalf("expected no redundant backend calls for unchanged volume")
+	}
+
+	// Explicit mute preserves hardware volume separately, then moving slider > 0 unmutes automatically.
+	s, err = ctrl.ToggleMute(ctx)
+	if err != nil || !s.Muted || s.Volume != 60 {
+		t.Fatalf("expected muted with preserved volume 60, got %+v err=%v", s, err)
+	}
+	s, err = ctrl.SetVolume(ctx, 35)
+	if err != nil || s.Muted || s.Volume != 35 {
+		t.Fatalf("expected auto-unmute at 35, got %+v err=%v", s, err)
+	}
+}
+
+func TestVolumeControllerFallbackAndUnavailable(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeVolumeBackend{volume: 0, muted: true, sinkName: "Headphones"}
+	ctrl := NewVolumeController(fake, nil)
+	ctrl.lastNonZeroVolume = 0
+
+	// Unmuting when previous volume was 0 must fall back to 50%.
+	s, err := ctrl.ToggleMute(ctx)
+	if err != nil {
+		t.Fatalf("ToggleMute() error: %v", err)
+	}
+	if s.Volume != 50 || s.Muted {
+		t.Fatalf("expected 50%% fallback unmuted, got %+v", s)
+	}
+
+	// Audio service unavailable must not crash and must return Available=false.
+	fake.err = errors.New("connection refused")
+	unavail := ctrl.GetState(ctx)
+	if unavail.Available {
+		t.Fatalf("expected Available=false when backend fails, got %+v", unavail)
+	}
+
+	// Macro execution route returns JSON state cleanly.
+	fake.err = nil
+	fake.volume = 42
+	fake.muted = false
+	out, err := executeMacroWithVolume("volume_get", "m1", nil, ctrl)
+	if err != nil {
+		t.Fatalf("volume_get macro failed: %v", err)
+	}
+	var decoded transport.VolumeStatePayload
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("invalid json output %q: %v", out, err)
+	}
+	if decoded.Volume != 42 || decoded.Muted || !decoded.Available || decoded.SinkName != "Headphones" {
+		t.Fatalf("unexpected decoded macro state: %+v", decoded)
+	}
+}

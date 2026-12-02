@@ -11,6 +11,7 @@ const (
 	TypePong          = "pong"
 	TypeMacroCmd      = "macro_cmd"
 	TypeMacroResp     = "macro_resp"
+	TypeVolumeState   = "volume_state"
 )
 
 const (
@@ -68,4 +69,12 @@ type MacroCommandResponse struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
 	Output  string `json:"output,omitempty"`
+}
+
+type VolumeStatePayload struct {
+	Volume            int    `json:"volume"`
+	Muted             bool   `json:"muted"`
+	Available         bool   `json:"available"`
+	SinkName          string `json:"sink_name,omitempty"`
+	LastNonZeroVolume int    `json:"last_non_zero_volume,omitempty"`
 }

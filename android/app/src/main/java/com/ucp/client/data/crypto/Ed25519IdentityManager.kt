@@ -1,7 +1,10 @@
 package com.ucp.client.data.crypto
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import com.ucp.client.domain.model.DeviceIdentity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.MessageDigest
@@ -12,6 +15,7 @@ import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.bouncycastle.util.encoders.Base64
+import timber.log.Timber
 
 object Ed25519Crypto {
   fun generatePrivateKeySeed(): ByteArray =
@@ -49,10 +53,10 @@ object Ed25519Crypto {
 
 @Singleton
 class Ed25519IdentityManager @Inject constructor(
-  @ApplicationContext context: Context,
+  @ApplicationContext private val context: Context,
 ) {
-  private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   private val lock = Any()
+  private val prefs: SharedPreferences by lazy { createEncryptedPrefsWithMigration() }
 
   private val privateKeySeed: ByteArray by lazy { loadOrCreateSeed() }
   private val publicKeyBytes: ByteArray by lazy { Ed25519Crypto.publicKeyFromSeed(privateKeySeed) }
@@ -71,6 +75,44 @@ class Ed25519IdentityManager @Inject constructor(
 
   fun pinHostPublicKey(hostId: String, publicKeyBase64: String) {
     prefs.edit().putString("$KEY_TRUSTED_HOST_PREFIX$hostId", publicKeyBase64).apply()
+  }
+
+  private fun createEncryptedPrefsWithMigration(): SharedPreferences {
+    val encrypted = runCatching {
+      val masterKey = MasterKey.Builder(context)
+        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+        .build()
+      EncryptedSharedPreferences.create(
+        context,
+        ENCRYPTED_PREFS_NAME,
+        masterKey,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+      )
+    }.onFailure { err ->
+      Timber.w(err, "EncryptedSharedPreferences unavailable; falling back to private prefs")
+    }.getOrNull()
+
+    if (encrypted == null) {
+      return context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    // One-time seamless migration from legacy plain SharedPreferences so existing paired devices stay trusted.
+    val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+    val legacyEntries = legacy.all
+    if (legacyEntries.isNotEmpty() && !encrypted.contains(KEY_PRIVATE_SEED)) {
+      val editor = encrypted.edit()
+      legacyEntries.forEach { (k, v) ->
+        if (v is String) {
+          editor.putString(k, v)
+        }
+      }
+      if (editor.commit()) {
+        legacy.edit().clear().apply()
+        Timber.i("Migrated Ed25519 identity and %d entries to EncryptedSharedPreferences", legacyEntries.size)
+      }
+    }
+    return encrypted
   }
 
   private fun loadOrCreateSeed(): ByteArray = synchronized(lock) {
@@ -95,7 +137,8 @@ class Ed25519IdentityManager @Inject constructor(
   }
 
   private companion object {
-    const val PREFS_NAME = "ucp_identity"
+    const val LEGACY_PREFS_NAME = "ucp_identity"
+    const val ENCRYPTED_PREFS_NAME = "ucp_identity_encrypted"
     const val KEY_PRIVATE_SEED = "ed25519_seed_b64"
     const val KEY_TRUSTED_HOST_PREFIX = "trusted_host_pub_"
   }

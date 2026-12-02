@@ -2,8 +2,14 @@ package com.ucp.client.di
 
 import com.ucp.client.data.repository.ConnectionRepositoryImpl
 import com.ucp.client.data.repository.DiscoveryRepositoryImpl
+import com.ucp.client.data.repository.MacroRepositoryImpl
+import com.ucp.client.data.repository.PreferencesRepositoryImpl
+import com.ucp.client.data.repository.SavedHostRepositoryImpl
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
+import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.PreferencesRepository
+import com.ucp.client.domain.repository.SavedHostRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -20,4 +26,16 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindConnectionRepository(impl: ConnectionRepositoryImpl): ConnectionRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindMacroRepository(impl: MacroRepositoryImpl): MacroRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindPreferencesRepository(impl: PreferencesRepositoryImpl): PreferencesRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindSavedHostRepository(impl: SavedHostRepositoryImpl): SavedHostRepository
 }

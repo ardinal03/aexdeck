@@ -236,8 +236,8 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			ConnectedAt:     time.Now(),
 		}
 
-		m.registerSession(sess)
 		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		m.registerSession(sess)
 		m.runSessionLoop(sess, false)
 		return
 	}
@@ -1128,6 +1128,63 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 	m.wg.Wait()
+}
+
+// SendMessage sends an unsolicited protocol message to a specific active session.
+func (m *Manager) SendMessage(deviceID string, msgType string, payload any) error {
+	m.mu.RLock()
+	sess, ok := m.activeSessions[deviceID]
+	m.mu.RUnlock()
+	if !ok || sess == nil || sess.Conn == nil {
+		return fmt.Errorf("no active session for device %s", deviceID)
+	}
+	return writeEnvelope(sess.Conn, msgType, payload)
+}
+
+// BroadcastMessage sends an unsolicited protocol message to all active authenticated sessions.
+func (m *Manager) BroadcastMessage(msgType string, payload any) {
+	m.mu.RLock()
+	sessions := make([]*Session, 0, len(m.activeSessions))
+	for _, s := range m.activeSessions {
+		if s != nil && s.Conn != nil {
+			sessions = append(sessions, s)
+		}
+	}
+	m.mu.RUnlock()
+
+	if len(sessions) == 0 {
+		return
+	}
+	data, err := marshalEnvelope(msgType, payload)
+	if err != nil {
+		return
+	}
+	for _, s := range sessions {
+		_ = s.Conn.WriteMessage(data)
+	}
+}
+
+func writeEnvelope(conn transport.Conn, msgType string, payload any) error {
+	data, err := marshalEnvelope(msgType, payload)
+	if err != nil {
+		return err
+	}
+	return conn.WriteMessage(data)
+}
+
+func marshalEnvelope(msgType string, payload any) ([]byte, error) {
+	var raw json.RawMessage
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		raw = b
+	}
+	return json.Marshal(transport.Message{
+		Type:    msgType,
+		Payload: raw,
+	})
 }
 
 func handshakeRequestSigningPayload(req transport.HandshakeRequest) []byte {

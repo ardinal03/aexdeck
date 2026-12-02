@@ -1,0 +1,253 @@
+package com.ucp.client.presentation.dashboard
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeMute
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
+import com.ucp.client.presentation.theme.UcpColors
+import kotlin.math.roundToInt
+
+/**
+ * Selects the volume icon matching docs/volume-control-spec.md:
+ * - 0 (or muted) -> VolumeOff (Volume X)
+ * - 1..33        -> VolumeMute (Volume 1 / Low)
+ * - 34..66       -> VolumeDown (Volume 2 / Medium)
+ * - 67..100      -> VolumeUp (Volume High)
+ */
+fun volumeIconFor(displayVolume: Int, muted: Boolean): ImageVector {
+  val effective = if (muted) 0 else displayVolume.coerceIn(0, 100)
+  return when {
+    effective == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+    effective <= 33 -> Icons.AutoMirrored.Rounded.VolumeMute
+    effective <= 66 -> Icons.AutoMirrored.Rounded.VolumeDown
+    else -> Icons.AutoMirrored.Rounded.VolumeUp
+  }
+}
+
+@Composable
+fun VolumeControlCard(
+  volumeState: VolumeState,
+  onSliderChange: (Int) -> Unit,
+  onSliderChangeFinished: () -> Unit,
+  onToggleMute: () -> Unit,
+  onRetryUnavailable: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val haptics = LocalHapticFeedback.current
+  val effectiveLevel = volumeState.displayVolume
+  val isMuted = volumeState.muted || effectiveLevel == 0
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(22.dp))
+      .background(UcpColors.SlateSurface)
+      .border(
+        width = 1.dp,
+        color = if (!volumeState.available) {
+          UcpColors.RoseError.copy(alpha = 0.4f)
+        } else if (isMuted) {
+          UcpColors.SlateBorder
+        } else {
+          UcpColors.UbuntuOrange.copy(alpha = 0.35f)
+        },
+        shape = RoundedCornerShape(22.dp),
+      )
+      .padding(horizontal = 18.dp, vertical = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    // Header Row: Title + Output Sink + Percentage Badge
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "System Volume",
+          style = MaterialTheme.typography.titleMedium,
+          color = UcpColors.TextPrimary,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.SpeakerGroup,
+            contentDescription = null,
+            tint = UcpColors.TextMuted,
+            modifier = Modifier.size(13.dp),
+          )
+          Text(
+            text = when {
+              !volumeState.available -> "Audio service unavailable"
+              volumeState.sinkName.isNotBlank() -> volumeState.sinkName
+              else -> "Ubuntu Audio Output"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (volumeState.available) UcpColors.TextSecondary else UcpColors.RoseError,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      if (volumeState.available) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+              if (isMuted) UcpColors.SlateSurfaceHigh else UcpColors.UbuntuOrange.copy(alpha = 0.16f),
+            )
+            .border(
+              width = 1.dp,
+              color = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange.copy(alpha = 0.45f),
+              shape = RoundedCornerShape(10.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+          Text(
+            text = if (isMuted) "MUTED" else "$effectiveLevel%",
+            style = MaterialTheme.typography.labelLarge.copy(
+              fontFamily = UbuntuMonoFontFamily,
+              fontWeight = FontWeight.Bold,
+              letterSpacing = 0.5.sp,
+            ),
+            color = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuCoral,
+          )
+        }
+      } else {
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(UcpColors.SlateSurfaceHigh)
+            .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onRetryUnavailable)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = "Retry audio sync",
+            tint = UcpColors.TextPrimary,
+            modifier = Modifier.size(15.dp),
+          )
+          Text(
+            text = "Retry",
+            style = MaterialTheme.typography.labelMedium,
+            color = UcpColors.TextPrimary,
+          )
+        }
+      }
+    }
+
+    // Interactive Control Row: Mute Toggle Icon Button + Real-Time 0..100 Slider
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      val iconAccent = when {
+        !volumeState.available -> UcpColors.TextMuted
+        isMuted -> UcpColors.RoseError
+        else -> UcpColors.UbuntuCoral
+      }
+
+      Box(
+        modifier = Modifier
+          .size(48.dp)
+          .clip(CircleShape)
+          .background(
+            if (isMuted || !volumeState.available) {
+              UcpColors.SlateBg
+            } else {
+              UcpColors.UbuntuOrange.copy(alpha = 0.16f)
+            },
+          )
+          .border(
+            width = 1.dp,
+            color = if (isMuted || !volumeState.available) {
+              UcpColors.SlateBorder
+            } else {
+              UcpColors.UbuntuOrange.copy(alpha = 0.5f)
+            },
+            shape = CircleShape,
+          )
+          .clickable(enabled = volumeState.available) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleMute()
+          },
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = volumeIconFor(effectiveLevel, isMuted),
+          contentDescription = if (isMuted) "Unmute Ubuntu audio" else "Mute Ubuntu audio",
+          tint = iconAccent,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+
+      Slider(
+        value = effectiveLevel.toFloat(),
+        onValueChange = { raw -> onSliderChange(raw.roundToInt()) },
+        onValueChangeFinished = onSliderChangeFinished,
+        valueRange = 0f..100f,
+        enabled = volumeState.available,
+        modifier = Modifier.weight(1f),
+        colors = SliderDefaults.colors(
+          thumbColor = if (isMuted) UcpColors.TextSecondary else UcpColors.UbuntuCoral,
+          activeTrackColor = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange,
+          inactiveTrackColor = UcpColors.SlateSurfaceHigh,
+          disabledThumbColor = UcpColors.TextMuted,
+          disabledActiveTrackColor = UcpColors.SlateBorder,
+          disabledInactiveTrackColor = UcpColors.SlateBg,
+        ),
+      )
+    }
+
+    if (volumeState.available && isMuted && volumeState.lastNonZeroVolume > 0) {
+      Spacer(modifier = Modifier.height(0.dp))
+      Text(
+        text = "Tap the icon to restore ${volumeState.lastNonZeroVolume}%, or drag slider to unmute",
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.TextMuted,
+      )
+    }
+  }
+}

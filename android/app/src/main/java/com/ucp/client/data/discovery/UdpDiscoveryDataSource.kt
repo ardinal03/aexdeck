@@ -1,5 +1,6 @@
 package com.ucp.client.data.discovery
 
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.DiscoveredHost
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -11,14 +12,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 @Singleton
 class UdpDiscoveryDataSource @Inject constructor() {
   suspend fun discover(udpPort: Int, timeoutMs: Long): List<DiscoveredHost> =
     withContext(Dispatchers.IO) {
       val found = linkedMapOf<String, DiscoveredHost>()
-      val requestBytes = JSONObject().put("type", "discover_req").toString().toByteArray(Charsets.UTF_8)
+      val requestBytes = UcpProtocol.encodeDiscoverRequest()
 
       DatagramSocket().use { socket ->
         socket.broadcast = true
@@ -36,17 +36,15 @@ class UdpDiscoveryDataSource @Inject constructor() {
           val packet = DatagramPacket(buffer, buffer.size)
           try {
             socket.receive(packet)
-            val json = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
-            if (json.optString("type") != "discover_resp") continue
-            val hostId = json.optString("host_id")
-            val tcpPort = json.optInt("tcp_port", 0)
+            val resp = UcpProtocol.parseDiscoverResponse(packet.data.copyOf(packet.length)) ?: continue
             val address = packet.address?.hostAddress.orEmpty()
-            if (address.isNotEmpty() && tcpPort > 0) {
-              found["$address:$tcpPort"] = DiscoveredHost(
-                hostId = hostId,
+            if (address.isNotEmpty() && resp.tcpPort > 0) {
+              found["$address:${resp.tcpPort}"] = DiscoveredHost(
+                hostId = resp.hostId,
                 address = address,
-                tcpPort = tcpPort,
+                tcpPort = resp.tcpPort,
                 source = "udp",
+                name = resp.hostName.ifBlank { "Ubuntu Control Panel" },
               )
             }
           } catch (_: SocketTimeoutException) {

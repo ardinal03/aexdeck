@@ -1,0 +1,65 @@
+# VOLUME_CONTROL_SPEC.md
+
+## 1. Overview
+Implement a volume control component using a slider that allows users to adjust system audio volume, monitor the current volume level, and toggle mute/unmute directly.
+
+## 2. Volume Slider
+- Use a slider with a range of `0–100`.
+- Apply volume changes to the Ubuntu audio system in real time.
+- Display the current volume percentage.
+- Keep the slider synchronized with external system volume changes.
+
+## 3. Mute Behavior
+- Volume `0` → Mute automatically ACTIVE.
+- Volume above `0` → Mute automatically INACTIVE.
+- Users can toggle mute/unmute by clicking the volume icon.
+- When mute is activated, save the last non-zero volume level.
+- When mute is deactivated, restore the previously saved volume level.
+- If the user moves the slider above `0` while muted, automatically deactivate mute.
+
+## 4. Volume Icons
+Use icons based on the current volume level:
+
+| Volume Level | Icon | Description |
+|---|---|---|
+| 0 | Volume X | Muted |
+| 1–33 | Volume 1 | Low |
+| 34–66 | Volume 2 | Medium |
+| 67–100 | Volume 2 / High | High |
+
+The icon must update automatically whenever the volume level changes.
+
+The volume icon must also function as a mute toggle:
+- Click → Activate mute.
+- Click again → Deactivate mute and restore the previous volume.
+
+## 5. State Synchronization
+- Slider, percentage, icon, and mute state must always remain synchronized.
+- External volume changes (keyboard shortcuts, system tray, or other applications) must be reflected in the UI.
+- Prevent conflicts between slider interactions and system audio events.
+- Avoid sending redundant audio commands when the value has not changed.
+
+## 6. Edge Cases
+- If the previous volume was `0`, unmute should use a reasonable fallback volume, such as `50%`.
+- If the audio service is unavailable, display an unavailable state without crashing the application.
+- Preserve the previous volume when mute is activated.
+- Never exceed the system's supported volume limit unnecessarily.
+- Handle audio output device changes (speakers, headphones, HDMI, etc.).
+
+## 7. Acceptance Criteria
+- [ ] Slider adjusts system volume in real time.
+- [ ] Volume `0` automatically activates mute.
+- [ ] Volume above `0` automatically deactivates mute.
+- [ ] Icon changes according to the current volume level.
+- [ ] Clicking the icon toggles mute/unmute.
+- [ ] Unmuting restores the previous volume.
+- [ ] External volume changes are synchronized with the UI.
+- [ ] Audio output device changes are handled correctly.
+- [ ] No application crash when the audio service is unavailable.
+
+## 8. Implementation Notes
+Treat `volume level` and `mute state` as separate internal system properties.
+
+Although volume `0` should automatically activate mute, do not assume that setting the volume to `0` and explicitly enabling system mute are always identical operations.
+
+Ensure the implementation remains compatible with Ubuntu's audio stack (PipeWire/PulseAudio).
