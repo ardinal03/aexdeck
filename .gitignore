@@ -82,3 +82,4 @@ backend/ubuntu-control-panel
 known_devices.json
 host_identity.key
 agent.json
+/.agents/
