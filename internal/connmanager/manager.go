@@ -121,7 +121,14 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		return
 	}
 
+	if req.ProtocolVersion != transport.ProtocolVersion {
+		m.sendHandshakeResponse(conn, transport.StatusError, "unsupported protocol version")
+		_ = conn.Close()
+		return
+	}
+
 	// 2. Validate Device Identity
+
 	pubKey, err := identity.DecodePublicKey(req.PublicKeyBase64)
 	if err != nil {
 		m.sendHandshakeResponse(conn, transport.StatusError, "invalid public key")
@@ -239,12 +246,13 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 	}
 	challengeHex := hex.EncodeToString(challenge)
 	timestamp := time.Now().Unix()
-	hostSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(fmt.Sprintf("%s\n%d", challengeHex, timestamp)))
+	hostSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(fmt.Sprintf("%s\n%s\n%d", transport.ProtocolVersion, challengeHex, timestamp)))
 
 	reqPayload, _ := json.Marshal(transport.AuthChallengeRequest{
-		ChallengeHex:  challengeHex,
-		Timestamp:     timestamp,
-		HostSignature: base64.StdEncoding.EncodeToString(hostSignature),
+		ProtocolVersion: transport.ProtocolVersion,
+		ChallengeHex:    challengeHex,
+		Timestamp:       timestamp,
+		HostSignature:   base64.StdEncoding.EncodeToString(hostSignature),
 	})
 	msgData, _ := json.Marshal(transport.Message{
 		Type:    transport.TypeChallengeReq,
@@ -269,6 +277,9 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 	if err := json.Unmarshal(msg.Payload, &challengeResp); err != nil {
 		return errors.New("invalid challenge response payload")
 	}
+	if challengeResp.ProtocolVersion != transport.ProtocolVersion {
+		return errors.New("unsupported challenge protocol version")
+	}
 
 	sigBytes, err := base64.StdEncoding.DecodeString(challengeResp.SignatureBase64)
 	if err != nil {
@@ -284,11 +295,12 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 
 func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errMsg string) {
 	resp := transport.HandshakeResponse{
-		Status:        status,
-		HostID:        m.hostIdentity.ID,
-		HostPublicKey: identity.EncodePublicKey(m.hostIdentity.PublicKey),
-		Timestamp:     time.Now().Unix(),
-		Error:         errMsg,
+		ProtocolVersion: transport.ProtocolVersion,
+		Status:          status,
+		HostID:          m.hostIdentity.ID,
+		HostPublicKey:   identity.EncodePublicKey(m.hostIdentity.PublicKey),
+		Timestamp:       time.Now().Unix(),
+		Error:           errMsg,
 	}
 	responseSignature := identity.Sign(m.hostIdentity.PrivateKey, handshakeResponseSigningPayload(resp))
 	resp.Signature = base64.StdEncoding.EncodeToString(responseSignature)
@@ -497,9 +509,9 @@ func (m *Manager) Close() {
 }
 
 func handshakeRequestSigningPayload(req transport.HandshakeRequest) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d", req.DeviceID, req.DeviceName, req.PublicKeyBase64, req.Timestamp))
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%d", req.ProtocolVersion, req.DeviceID, req.DeviceName, req.PublicKeyBase64, req.Timestamp))
 }
 
 func handshakeResponseSigningPayload(resp transport.HandshakeResponse) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d", resp.Status, resp.HostID, resp.HostPublicKey, resp.Timestamp))
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%d", resp.ProtocolVersion, resp.Status, resp.HostID, resp.HostPublicKey, resp.Timestamp))
 }

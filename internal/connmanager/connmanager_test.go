@@ -70,6 +70,7 @@ func TestPairingAndTrustedReconnect(t *testing.T) {
 	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
 
 	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
 		DeviceID:        clientID,
 		DeviceName:      "Huawei P40 Pro",
 		PublicKeyBase64: clientPubBase64,
@@ -98,7 +99,7 @@ func TestPairingAndTrustedReconnect(t *testing.T) {
 	var firstChallengeReq transport.AuthChallengeRequest
 	_ = json.Unmarshal(firstChallengeMsg.Payload, &firstChallengeReq)
 	firstSig := identity.Sign(clientPriv, []byte(firstChallengeReq.ChallengeHex))
-	firstRespPayload, _ := json.Marshal(transport.AuthChallengeResponse{SignatureBase64: base64.StdEncoding.EncodeToString(firstSig)})
+	firstRespPayload, _ := json.Marshal(transport.AuthChallengeResponse{ProtocolVersion: transport.ProtocolVersion, SignatureBase64: base64.StdEncoding.EncodeToString(firstSig)})
 	firstRespMsg, _ := json.Marshal(transport.Message{Type: transport.TypeChallengeResp, Payload: firstRespPayload})
 	if err := clientConn.WriteMessage(firstRespMsg); err != nil {
 		t.Fatalf("client failed to answer first challenge: %v", err)
@@ -183,7 +184,7 @@ func TestPairingAndTrustedReconnect(t *testing.T) {
 	sig := identity.Sign(clientPriv, []byte(challengeReq.ChallengeHex))
 	sigBase64 := base64.StdEncoding.EncodeToString(sig)
 
-	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{SignatureBase64: sigBase64})
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{ProtocolVersion: transport.ProtocolVersion, SignatureBase64: sigBase64})
 	respMsgData, _ := json.Marshal(transport.Message{
 		Type:    transport.TypeChallengeResp,
 		Payload: respPayload,
@@ -259,6 +260,7 @@ func TestMacroCommandExecution(t *testing.T) {
 
 	// Handshake
 	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
 		DeviceID:        clientID,
 		DeviceName:      "Huawei Client",
 		PublicKeyBase64: identity.EncodePublicKey(clientPub),
@@ -277,7 +279,7 @@ func TestMacroCommandExecution(t *testing.T) {
 	_ = json.Unmarshal(cMsg.Payload, &cReq)
 
 	sig := identity.Sign(clientPriv, []byte(cReq.ChallengeHex))
-	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{SignatureBase64: base64.StdEncoding.EncodeToString(sig)})
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{ProtocolVersion: transport.ProtocolVersion, SignatureBase64: base64.StdEncoding.EncodeToString(sig)})
 	respMsgData, _ := json.Marshal(transport.Message{Type: transport.TypeChallengeResp, Payload: respPayload})
 	_ = clientConn.WriteMessage(respMsgData)
 

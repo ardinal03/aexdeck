@@ -13,11 +13,12 @@ type DiscoverRequest struct {
 }
 
 type DiscoverResponse struct {
-	Type     string `json:"type"`
-	Service  string `json:"service"`
-	HostID   string `json:"host_id"`
-	TCPPort  int    `json:"tcp_port"`
-	Protocol string `json:"protocol"`
+	Type            string `json:"type"`
+	Service         string `json:"service"`
+	HostID          string `json:"host_id"`
+	TCPPort         int    `json:"tcp_port"`
+	Protocol        string `json:"protocol"`
+	ProtocolVersion string `json:"protocol_version"`
 }
 
 type UDPResponder struct {
@@ -74,11 +75,12 @@ func (r *UDPResponder) listenLoop() {
 		}
 
 		resp := DiscoverResponse{
-			Type:     "discover_resp",
-			Service:  "ubuntu-control-panel",
-			HostID:   r.hostID,
-			TCPPort:  r.tcpPort,
-			Protocol: "tcp_tls",
+			Type:            "discover_resp",
+			Service:         "ubuntu-control-panel",
+			HostID:          r.hostID,
+			TCPPort:         r.tcpPort,
+			Protocol:        "tcp_tls",
+			ProtocolVersion: "ucp-1",
 		}
 
 		respData, err := json.Marshal(resp)

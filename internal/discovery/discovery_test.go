@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -10,7 +11,12 @@ import (
 func TestUDPFallbackDiscovery(t *testing.T) {
 	hostID := "test-host-12345"
 	tcpPort := 8443
-	udpPort := 18444
+	udpListener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("failed to reserve UDP port: %v", err)
+	}
+	udpPort := udpListener.LocalAddr().(*net.UDPAddr).Port
+	_ = udpListener.Close()
 
 	responder, err := StartUDPResponder("127.0.0.1", udpPort, hostID, tcpPort)
 	if err != nil {
@@ -29,7 +35,7 @@ func TestUDPFallbackDiscovery(t *testing.T) {
 	}
 	defer conn.Close()
 
-	serverUDPAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:18444")
+	serverUDPAddr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("127.0.0.1:%d", udpPort))
 	if err != nil {
 		t.Fatalf("failed to resolve server UDP addr: %v", err)
 	}

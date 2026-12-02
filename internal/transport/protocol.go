@@ -20,12 +20,15 @@ const (
 	StatusError           = "error"
 )
 
+const ProtocolVersion = "ucp-1"
+
 type Message struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
 type HandshakeRequest struct {
+	ProtocolVersion string `json:"protocol_version"`
 	DeviceID        string `json:"device_id"`
 	DeviceName      string `json:"device_name"`
 	PublicKeyBase64 string `json:"public_key"`
@@ -34,21 +37,24 @@ type HandshakeRequest struct {
 }
 
 type HandshakeResponse struct {
-	Status        string `json:"status"`
-	HostID        string `json:"host_id"`
-	HostPublicKey string `json:"host_public_key"`
-	Timestamp     int64  `json:"timestamp,omitempty"`
-	Signature     string `json:"signature,omitempty"`
-	Error         string `json:"error,omitempty"`
+	ProtocolVersion string `json:"protocol_version"`
+	Status          string `json:"status"`
+	HostID          string `json:"host_id"`
+	HostPublicKey   string `json:"host_public_key"`
+	Timestamp       int64  `json:"timestamp,omitempty"`
+	Signature       string `json:"signature,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
 type AuthChallengeRequest struct {
-	ChallengeHex  string `json:"challenge_hex"`
-	Timestamp     int64  `json:"timestamp,omitempty"`
-	HostSignature string `json:"host_signature,omitempty"`
+	ProtocolVersion string `json:"protocol_version"`
+	ChallengeHex    string `json:"challenge_hex"`
+	Timestamp       int64  `json:"timestamp,omitempty"`
+	HostSignature   string `json:"host_signature,omitempty"`
 }
 
 type AuthChallengeResponse struct {
+	ProtocolVersion string `json:"protocol_version"`
 	SignatureBase64 string `json:"signature_base64"`
 }
 
