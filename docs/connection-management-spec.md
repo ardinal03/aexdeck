@@ -47,5 +47,5 @@ Identities are shared across transports; switching transport must not require re
 - [x] Transport-agnostic macro dispatch restricted to authenticated sessions
 - [x] Mutual auth & TLS trust *(TLS ≥1.2 confidentiality + pinned Ed25519 mutual handshake verified over TLS in `TestOutboundConnectOverTLS`)*
 - [~] Dynamic IP & MAC randomization *(identity decoupled; real cross-device dynamic-IP reconnect untested)*
-- [~] Wi-Fi vs LAN transport priority & failover *(outbound `Wi-Fi > LAN` priority and automatic Wi-Fi → LAN reconnect failover implemented & tested; inbound listener still labels all IP connections `wifi`)*
+- [x] Wi-Fi vs LAN transport priority & failover *(outbound `Wi-Fi > LAN` priority + automatic Wi-Fi → LAN reconnect failover; inbound listener classifies `wifi` vs `lan` via Linux network interface)*
 - [ ] End-to-end Huawei Android ↔ Ubuntu integration verification

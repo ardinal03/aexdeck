@@ -12,13 +12,13 @@
 - Auth hardening (mandatory outbound `host_signature`, single-use challenge TTL `30s`) & pending pairing timeout (`2m`) with timer cleanup (`internal/connmanager/manager.go`, `internal/connmanager/connmanager_test.go`)
 - Outbound `Wi-Fi > LAN` transport priority, LAN dialer registration, and automatic Wi-Fi → LAN reconnect failover with tests (`internal/connmanager/manager.go`, `internal/service/background.go`, `internal/connmanager/connmanager_test.go`)
 - Tray label aligned to `Open GUI`, clean GTK main-loop shutdown via `QuitCurrent()` without forced `os.Exit(0)`, safe `postinst` (no root GUI launch), and rebuilt `.deb` (`internal/desktop/desktop.go`, `cmd/ubuntu-control-panel/main.go`, `scripts/package.sh`)
+- Inbound IP transport classification (`wifi` vs `lan`) via local interface + Linux sysfs (`internal/transport/ip/ip_transport.go`, `internal/transport/ip/ip_transport_test.go`)
 
 ## Active Debt
 
 | Pri | Area | Current Gap | Location |
 |---|---|---|---|
 | **P0** | Macro engine actions | Only `lock_screen` allowlisted; no broader Ubuntu action set or macro registry. | `internal/service/macro.go` |
-| **P1** | Inbound transport label | Single IP listener labels all incoming connections as `wifi` (no interface-based Wi-Fi vs LAN classification yet). | `internal/service/background.go` |
 | **P1** | `.deb` upgrade test | `prerm`/`postinst` hooks are safe and `.deb` is rebuilt, but real `apt install` upgrade/removal is untested on target Ubuntu. | `scripts/package.sh` |
 | **P2** | Single-instance startup race | Repeat launch between `Acquire` and `desktop.Run` can be dropped before `current` is assigned. | `cmd/ubuntu-control-panel/main.go`, `internal/desktop/desktop.go` |
 | **P2** | Credential storage | Host key and trusted store use `0600` files instead of OS keyring. | `internal/identity/` |
@@ -26,6 +26,6 @@
 
 ## Recommended Next Sequence
 
-1. Expand allowlisted macro actions and tests in `internal/service/macro.go`.
-2. Classify inbound IP transport (`wifi` vs `lan`) by local network interface in `internal/service/background.go`.
-3. Run real Ubuntu GNOME (Wayland + X11), `.deb` upgrade/removal, and Android ↔ Ubuntu E2E verification.
+1. Run real Android ↔ Ubuntu E2E verification (`ucp-1` discovery, pairing, macro, reconnect).
+2. Expand allowlisted macro actions and tests in `internal/service/macro.go`.
+3. Verify `.deb` install/upgrade/removal and GNOME Wayland/X11 autostart on target Ubuntu.

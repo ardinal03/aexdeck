@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 	"ubuntu-control-panel/internal/transport"
 )
@@ -42,7 +44,65 @@ func (l *IPListener) Accept() (transport.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return transport.NewFrameConn(conn, l.transportType), nil
+	ttype := detectTransportForLocalAddr(conn.LocalAddr(), l.transportType)
+	return transport.NewFrameConn(conn, ttype), nil
+}
+
+func detectTransportForLocalAddr(addr net.Addr, fallback transport.TransportType) transport.TransportType {
+	if addr == nil {
+		return fallback
+	}
+	var localIP net.IP
+	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
+		localIP = tcpAddr.IP
+	} else if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		localIP = net.ParseIP(host)
+	}
+	if localIP == nil || localIP.IsLoopback() || localIP.IsUnspecified() {
+		return fallback
+	}
+	ifaceName := findInterfaceByIP(localIP)
+	if ifaceName == "" {
+		return fallback
+	}
+	return classifyInterface(ifaceName, "/sys/class/net", fallback)
+}
+
+func findInterfaceByIP(target net.IP) string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			if ipNet.IP.Equal(target) {
+				return iface.Name
+			}
+		}
+	}
+	return ""
+}
+
+func classifyInterface(ifaceName, sysClassNetDir string, fallback transport.TransportType) transport.TransportType {
+	ifaceDir := filepath.Join(sysClassNetDir, ifaceName)
+	if _, err := os.Stat(ifaceDir); err != nil {
+		return fallback
+	}
+	if _, err := os.Stat(filepath.Join(ifaceDir, "wireless")); err == nil {
+		return transport.TransportWiFi
+	}
+	if _, err := os.Stat(filepath.Join(ifaceDir, "phy80211")); err == nil {
+		return transport.TransportWiFi
+	}
+	return transport.TransportLAN
 }
 
 func (l *IPListener) Addr() string {

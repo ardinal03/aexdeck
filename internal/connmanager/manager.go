@@ -68,6 +68,7 @@ type Manager struct {
 	pendingPairingTTL time.Duration
 	callbacks         Callbacks
 	stopCh            chan struct{}
+	closed            bool
 	wg                sync.WaitGroup
 }
 
@@ -212,7 +213,6 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			return
 		}
 
-		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
 		_ = m.store.AddOrUpdate(identity.Device{
 			ID:              req.DeviceID,
 			Name:            req.DeviceName,
@@ -233,7 +233,8 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		}
 
 		m.registerSession(sess)
-		m.sessionLoop(sess)
+		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		m.runSessionLoop(sess, false)
 		return
 	}
 
@@ -432,13 +433,37 @@ func (m *Manager) registerSession(sess *Session) {
 	}
 }
 
+func (m *Manager) runSessionLoop(sess *Session, async bool) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	if async {
+		go func() {
+			defer m.wg.Done()
+			m.sessionLoop(sess)
+		}()
+		return
+	}
+	defer m.wg.Done()
+	m.sessionLoop(sess)
+}
+
 func (m *Manager) sessionLoop(sess *Session) {
 	defer func() {
 		m.mu.Lock()
 		if current, ok := m.activeSessions[sess.DeviceID]; ok && current == sess {
 			delete(m.activeSessions, sess.DeviceID)
 		}
-		reconnectable := sess.Reconnectable
+		reconnectable := sess.Reconnectable && !m.closed
+		if reconnectable {
+			m.wg.Add(1)
+		}
 		m.mu.Unlock()
 
 		_ = sess.Conn.Close()
@@ -448,7 +473,10 @@ func (m *Manager) sessionLoop(sess *Session) {
 			m.callbacks.OnSessionEnd(sess.DeviceID)
 		}
 		if reconnectable {
-			go m.reconnectSession(sess.DeviceID)
+			go func() {
+				defer m.wg.Done()
+				m.reconnectSession(sess.DeviceID)
+			}()
 		}
 	}()
 
@@ -532,7 +560,7 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 	}
 
 	m.registerSession(sess)
-	go m.sessionLoop(sess)
+	m.runSessionLoop(sess, true)
 	return nil
 }
 
@@ -741,7 +769,7 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 
 			_ = m.store.UpdateEndpoint(deviceID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
 			m.registerSession(sess)
-			go m.sessionLoop(sess)
+			m.runSessionLoop(sess, true)
 			return sess, nil
 		}
 	}
@@ -877,12 +905,18 @@ func mustDecodeBase64(value string) []byte {
 }
 
 func (m *Manager) Close() {
-	close(m.stopCh)
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.closed = true
+	close(m.stopCh)
 	for _, l := range m.listeners {
 		_ = l.Close()
 	}
 	for _, s := range m.activeSessions {
+		s.Reconnectable = false
 		_ = s.Conn.Close()
 	}
 	for id, p := range m.pendingPairings {
