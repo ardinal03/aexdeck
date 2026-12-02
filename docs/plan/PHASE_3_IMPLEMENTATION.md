@@ -24,7 +24,7 @@ Phase 3 berfokus pada **penyempurnaan akhir (polishing UI/UX)**, **verifikasi in
    - Eksekusi skrip pengujian integrasi REST API & SSE stream (`backend/scripts/test_api.sh`).
 
 3. **Build & Release Packaging:**
-   - Kompilasi binary tunggal Go Agent ke `backend/bin/ubuntu-agent`.
+   - Kompilasi binary tunggal Go Agent ke `backend/bin/ubuntu-control-panel`.
    - Kompilasi paket Android APK Release ke `android/app/build/outputs/apk/release/app-release.apk`.
    - Verifikasi skrip launcher otomatis `start.sh` untuk desktop Ubuntu.
 
@@ -67,7 +67,7 @@ cd backend && ./scripts/test_api.sh
 
 ```bash
 # Build Go Agent Binary
-cd backend && go build -o bin/ubuntu-agent cmd/agent/main.go
+cd backend && go build -o bin/ubuntu-control-panel cmd/agent/main.go
 
 # Build Release APK Android
 export JAVA_HOME="/home/ardinal311/.jdks/jbr-17.0.14"
@@ -81,9 +81,9 @@ cd android && ./gradlew assembleRelease
 
 - [x] Spesifikasi `docs/plan/PHASE_3_IMPLEMENTATION.md` dibuat.
 - [ ] Optimasi UI/UX & Touch Targets Android Client selesai.
-- [ ] Unit Test Go Agent passing 100%.
-- [ ] Unit Test Android Client passing 100%.
-- [ ] Integration Test REST API & SSE passing.
-- [ ] Executable `backend/bin/ubuntu-agent` berhasil terkompilasi.
-- [ ] APK `app-release.apk` berhasil terkompilasi.
-- [ ] Dokumentasi `README.md` ter-update lengkap.
+- [x] Unit Test Go Agent passing 100%.
+- [x] Unit Test Android Client passing 100%.
+- [x] Unit/API integration tersedia; hardware/SSE manual masih wajib dijalankan.
+- [x] Build executable `backend/bin/ubuntu-control-panel` tervalidasi.
+- [ ] APK release belum dibangun pada audit ini.
+- [x] Dokumentasi utama dan naming deployment diperbarui.

@@ -24,7 +24,7 @@ Phase 1 berfokus pada pembangunan **fondasi utama** sistem komunikasi dua arah a
      - `POST /api/v1/unpair` (Token Revocation)
      - `GET /api/v1/system/snapshot` (Point-in-time metrics)
      - `GET /api/v1/events` (SSE real-time event stream)
-   - Unit service `systemd --user` (`ubuntu-agent.service`).
+   - Unit service `systemd --user` (`ubuntu-control-panel.service`).
    - Skrip pengujian otomatis REST API & SSE (`backend/scripts/test_api.sh`).
 
 2. **Android Client (Kotlin App):**
@@ -68,7 +68,7 @@ backend/
 │       └── dto.go                  # System metrics DTO structs
 ├── deploy/
 │   └── systemd/
-│       └── ubuntu-agent.service    # User systemd service unit
+│       └── ubuntu-control-panel.service    # User systemd service unit
 ├── scripts/
 │   └── test_api.sh                 # Integration API test script
 ├── go.mod
@@ -164,7 +164,7 @@ android/
   ```
 - Executable build:
   ```bash
-  cd backend && go build -o bin/ubuntu-agent cmd/agent/main.go
+  cd backend && go build -o bin/ubuntu-control-panel cmd/agent/main.go
   ```
 - Perintah pengujian integrasi REST API & SSE:
   ```bash

@@ -47,52 +47,51 @@ func (a *AudioController) desktopCommand(name string, args ...string) *exec.Cmd 
 	return cmd
 }
 
-func (a *AudioController) GetStatus() (*AudioStatusDto, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	// 1. Get Default Sink
+func (a *AudioController) readStatusLocked() (*AudioStatusDto, error) {
 	sinkOut, err := a.desktopCommand("pactl", "get-default-sink").Output()
 	if err != nil {
 		return nil, fmt.Errorf("%w: PulseAudio desktop session unavailable: %v", ErrAudioService, err)
 	}
 	sinkName := strings.TrimSpace(string(sinkOut))
-	if err == nil && sinkName != "" {
-		a.lastSink = sinkName
+	if sinkName == "" {
+		return nil, fmt.Errorf("%w: no default PulseAudio sink", ErrAudioService)
 	}
+	a.lastSink = sinkName
 
-	// 2. Get Volume
-	targetSink := "@DEFAULT_SINK@"
-	if a.lastSink != "" {
-		targetSink = a.lastSink
+	volOut, err := a.desktopCommand("pactl", "get-sink-volume", sinkName).Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: unable to read sink volume: %v", ErrAudioService, err)
 	}
-
-	volOut, err := a.desktopCommand("pactl", "get-sink-volume", targetSink).Output()
-	if err == nil {
-		matches := volumeRegex.FindStringSubmatch(string(volOut))
-		if len(matches) > 1 {
-			if v, parseErr := strconv.Atoi(matches[1]); parseErr == nil {
-				a.lastVolume = v
-			}
-		}
+	matches := volumeRegex.FindStringSubmatch(string(volOut))
+	if len(matches) < 2 {
+		return nil, fmt.Errorf("%w: invalid volume response", ErrAudioService)
 	}
-
-	// 3. Get Mute
-	muteOut, err := a.desktopCommand("pactl", "get-sink-mute", targetSink).Output()
-	if err == nil {
-		output := strings.ToLower(string(muteOut))
-		if strings.Contains(output, "yes") {
-			a.lastMuted = true
-		} else if strings.Contains(output, "no") {
-			a.lastMuted = false
-		}
+	volume, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid volume response", ErrAudioService)
 	}
+	a.lastVolume = volume
 
-	return &AudioStatusDto{
-		VolumePercent: a.lastVolume,
-		IsMuted:       a.lastMuted,
-		ActiveSink:    a.lastSink,
-	}, nil
+	muteOut, err := a.desktopCommand("pactl", "get-sink-mute", sinkName).Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: unable to read sink mute state: %v", ErrAudioService, err)
+	}
+	muteText := strings.ToLower(string(muteOut))
+	switch {
+	case strings.Contains(muteText, "yes"):
+		a.lastMuted = true
+	case strings.Contains(muteText, "no"):
+		a.lastMuted = false
+	default:
+		return nil, fmt.Errorf("%w: invalid mute response", ErrAudioService)
+	}
+	return &AudioStatusDto{VolumePercent: a.lastVolume, IsMuted: a.lastMuted, ActiveSink: a.lastSink}, nil
+}
+
+func (a *AudioController) GetStatus() (*AudioStatusDto, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.readStatusLocked()
 }
 
 func (a *AudioController) SetVolume(percent int) (*AudioStatusDto, error) {
@@ -115,11 +114,7 @@ func (a *AudioController) SetVolume(percent int) (*AudioStatusDto, error) {
 	}
 	a.lastVolume = percent
 
-	return &AudioStatusDto{
-		VolumePercent: a.lastVolume,
-		IsMuted:       a.lastMuted,
-		ActiveSink:    a.lastSink,
-	}, nil
+	return a.readStatusLocked()
 }
 
 func (a *AudioController) SetMute(mute bool) (*AudioStatusDto, error) {
@@ -142,9 +137,5 @@ func (a *AudioController) SetMute(mute bool) (*AudioStatusDto, error) {
 	}
 	a.lastMuted = mute
 
-	return &AudioStatusDto{
-		VolumePercent: a.lastVolume,
-		IsMuted:       a.lastMuted,
-		ActiveSink:    a.lastSink,
-	}, nil
+	return a.readStatusLocked()
 }

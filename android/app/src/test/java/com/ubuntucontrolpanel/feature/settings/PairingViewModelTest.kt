@@ -75,7 +75,12 @@ class PairingViewModelTest {
     fun `pair success saves token and updates paired state`() = runTest {
         val pairResp = ApiResponse(
             success = true,
-            data = PairResponse(authToken = "tok_123", clientId = "client_1", pairedAt = 12345)
+            data = PairResponse(
+                authToken = "tok_123",
+                clientId = "client_1",
+                pairedAt = 12345,
+                tlsFingerprint = "sha256/dGVzdC1maW5nZXJwcmludA=="
+            )
         )
         coEvery { apiService.pair(any()) } returns Response.success(pairResp)
 
@@ -84,7 +89,7 @@ class PairingViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertTrue(state.isPaired)
+        assertTrue("Pairing failed: ${state.errorMessage}", state.isPaired)
         assertEquals("Berhasil terhubung ke Ubuntu Agent!", state.successMessage)
         coVerify { keystoreStorage.saveAuthToken("tok_123") }
         coVerify { userPreferencesRepository.setPaired(true, "client_1") }

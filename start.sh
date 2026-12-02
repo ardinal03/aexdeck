@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 BACKEND_DIR="$PROJECT_ROOT/backend"
 SYSTEM_SERVICE_NAME="ubuntu-control-panel.service"
-USER_SERVICE_NAME="ubuntu-agent.service"
+USER_SERVICE_NAME="ubuntu-control-panel.service"
 
 CONFIG_DIR="$HOME/.config/ubuntu-control-panel"
 VAR_LIB_DIR="/var/lib/ubuntu-control-panel"
@@ -60,9 +60,7 @@ case "$COMMAND" in
         log_info "Menjalankan Pemasangan Layanan Sistem Systemd (ubuntu-control-panel.service)..."
         if [ "$EUID" -eq 0 ]; then
             bash "$BACKEND_DIR/scripts/install.sh" "$@"
-        elLOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
-if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
+        elif command -v pkexec &>/dev/null && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
             pkexec bash "$BACKEND_DIR/scripts/install.sh" "$@"
         else
             sudo bash "$BACKEND_DIR/scripts/install.sh" "$@"
@@ -73,15 +71,14 @@ if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; 
         log_info "Menjalankan Penghapusan Layanan Sistem Systemd..."
         if [ "$EUID" -eq 0 ]; then
             bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
-        elLOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
-if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
+        elif command -v pkexec &>/dev/null && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
             pkexec bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
         else
             sudo bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
         fi
         exit 0
         ;;
+
     status)
         log_info "Memeriksa status layanan Ubuntu Control Panel..."
         if is_system_service_installed; then
@@ -235,7 +232,7 @@ After=network.target sound.target
 Type=simple
 ExecStart=$BACKEND_DIR/bin/ubuntu-control-panel
 WorkingDirectory=$BACKEND_DIR
-Restart=always
+Restart=on-failure
 RestartSec=3
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=UCP_MODE=user

@@ -4,9 +4,11 @@ import com.ubuntucontrolpanel.core.database.KeystoreStorage
 import com.ubuntucontrolpanel.core.database.UserPreferencesRepository
 import com.ubuntucontrolpanel.core.model.SystemMetricsDto
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +16,7 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import kotlin.random.Random
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,58 +36,69 @@ class SseClient @Inject constructor(
 ) {
     fun observeSystemMetrics(): Flow<Pair<SseConnectionState, SystemMetricsDto?>> = callbackFlow {
         trySend(Pair(SseConnectionState.Connecting, null))
-
-        val settings = userPreferencesRepository.userSettingsFlow.first()
         val token = keystoreStorage.getAuthToken()
-
         if (token.isNullOrEmpty()) {
             trySend(Pair(SseConnectionState.Error("Auth token tidak ditemukan. Silakan lakukan pairing terlebih dahulu."), null))
             close()
             return@callbackFlow
         }
 
-        val url = "https://${settings.hostIp}:${settings.port}/api/v1/events"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "text/event-stream")
-            .header("Authorization", "Bearer $token")
-            .build()
-
         val factory = EventSources.createFactory(okHttpClient)
-        val listener = object : EventSourceListener() {
-            override fun onOpen(eventSource: EventSource, response: Response) {
-                trySend(Pair(SseConnectionState.Connected, null))
-            }
+        var eventSource: EventSource? = null
+        var retryAttempt = 0
 
-            override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                if (type == "system.metrics") {
-                    try {
-                        val metrics = json.decodeFromString<SystemMetricsDto>(data)
-                        trySend(Pair(SseConnectionState.Connected, metrics))
-                    } catch (e: Exception) {
-                        // Deserialization error ignore for non-matching events
+        suspend fun connect() {
+            if (!isActive) return
+            val settings = userPreferencesRepository.userSettingsFlow.first()
+            val url = "https://${settings.hostIp}:${settings.port}/api/v1/events"
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "text/event-stream")
+                .header("Authorization", "Bearer $token")
+                .build()
+
+            trySend(Pair(SseConnectionState.Connecting, null))
+            eventSource = factory.newEventSource(request, object : EventSourceListener() {
+                override fun onOpen(source: EventSource, response: Response) {
+                    retryAttempt = 0
+                    trySend(Pair(SseConnectionState.Connected, null))
+                }
+
+                override fun onEvent(source: EventSource, id: String?, type: String?, data: String) {
+                    if (type == "system.metrics") {
+                        try {
+                            val metrics = json.decodeFromString<SystemMetricsDto>(data)
+                            trySend(Pair(SseConnectionState.Connected, metrics))
+                        } catch (_: Exception) {
+                            // Ignore malformed or unknown SSE payloads.
+                        }
                     }
                 }
-            }
 
-            override fun onClosed(eventSource: EventSource) {
-                trySend(Pair(SseConnectionState.Disconnected, null))
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                val errorMsg = when {
-                    response != null -> "Gagal terhubung ke Ubuntu Agent (HTTP ${response.code})"
-                    t != null -> t.localizedMessage ?: "Koneksi SSE gagal"
-                    else -> "Koneksi SSE terputus"
+                override fun onClosed(source: EventSource) {
+                    trySend(Pair(SseConnectionState.Disconnected, null))
                 }
-                trySend(Pair(SseConnectionState.Error(errorMsg), null))
-            }
+
+                override fun onFailure(source: EventSource, t: Throwable?, response: Response?) {
+                    val message = when {
+                        response != null -> "Gagal terhubung ke Ubuntu Agent (HTTP ${response.code})"
+                        t != null -> t.localizedMessage ?: "Koneksi SSE gagal"
+                        else -> "Koneksi SSE terputus"
+                    }
+                    trySend(Pair(SseConnectionState.Error(message), null))
+                }
+            })
         }
 
-        val eventSource = factory.newEventSource(request, listener)
-
-        awaitClose {
-            eventSource.cancel()
+        while (isActive) {
+            connect()
+            val baseDelay = (1000L * (1L shl retryAttempt.coerceAtMost(6)))
+            val jitter = Random.nextLong(0, 500)
+            retryAttempt = (retryAttempt + 1).coerceAtMost(7)
+            delay(baseDelay + jitter)
+            eventSource?.cancel()
         }
+
+        awaitClose { eventSource?.cancel() }
     }
 }

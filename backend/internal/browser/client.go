@@ -8,27 +8,30 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 var (
 	ErrCDPUnavailable = errors.New("CHROME_CDP_UNAVAILABLE")
-	ErrTabNotFound     = errors.New("TAB_NOT_FOUND")
-	ErrInvalidIndex    = errors.New("INVALID_PARAMETER")
+	ErrTabNotFound    = errors.New("TAB_NOT_FOUND")
+	ErrInvalidIndex   = errors.New("INVALID_PARAMETER")
 )
 
 type cdpTarget struct {
-	ID                  string `json:"id"`
-	Title               string `json:"title"`
-	Type                string `json:"type"`
-	URL                 string `json:"url"`
-	FaviconURL          string `json:"faviconUrl,omitempty"`
-	DevtoolsFrontendURL string `json:"devtoolsFrontendUrl,omitempty"`
+	ID                   string `json:"id"`
+	Title                string `json:"title"`
+	Type                 string `json:"type"`
+	URL                  string `json:"url"`
+	FaviconURL           string `json:"faviconUrl,omitempty"`
+	DevtoolsFrontendURL  string `json:"devtoolsFrontendUrl,omitempty"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl,omitempty"`
 }
 
 type ChromeClient struct {
-	cdpURL       string
-	httpClient   *http.Client
-	mu           sync.Mutex
+	cdpURL      string
+	httpClient  *http.Client
+	mu          sync.Mutex
 	activeTabID string
 }
 
@@ -181,38 +184,39 @@ func (c *ChromeClient) PreviousTab() error {
 
 func (c *ChromeClient) NewTab(targetURL string) (*ChromeTabDto, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	reqURL := fmt.Sprintf("%s/json/new", c.cdpURL)
 	if targetURL != "" {
 		reqURL = fmt.Sprintf("%s/json/new?%s", c.cdpURL, url.QueryEscape(targetURL))
 	}
-
 	resp, err := c.httpClient.Get(reqURL)
 	if err != nil {
+		c.mu.Unlock()
 		return nil, ErrCDPUnavailable
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
+		c.mu.Unlock()
 		return nil, ErrCDPUnavailable
 	}
-
 	var target cdpTarget
 	if err := json.NewDecoder(resp.Body).Decode(&target); err != nil {
+		c.mu.Unlock()
 		return nil, fmt.Errorf("failed to decode new tab target: %w", err)
 	}
-
 	c.activeTabID = target.ID
+	c.mu.Unlock()
 
-	return &ChromeTabDto{
-		ID:         target.ID,
-		Index:      0,
-		Title:      target.Title,
-		URL:        target.URL,
-		FaviconURL: target.FaviconURL,
-		IsActive:   true,
-	}, nil
+	status, err := c.GetTabs()
+	if err != nil {
+		return &ChromeTabDto{ID: target.ID, Index: 1, Title: target.Title, URL: target.URL, FaviconURL: target.FaviconURL, IsActive: true}, nil
+	}
+	for _, tab := range status.Tabs {
+		if tab.ID == target.ID {
+			return &tab, nil
+		}
+	}
+	return &ChromeTabDto{ID: target.ID, Index: len(status.Tabs), Title: target.Title, URL: target.URL, FaviconURL: target.FaviconURL, IsActive: true}, nil
 }
 
 func (c *ChromeClient) CloseActiveTab() error {
@@ -248,11 +252,35 @@ func (c *ChromeClient) ReloadActiveTab() error {
 	if err != nil {
 		return err
 	}
-
 	if status.ActiveTabID == "" {
 		return ErrTabNotFound
 	}
 
-	// Re-activating the active tab or calling CDP activate triggers page focus/refresh on CDP
-	return c.ActivateTab(status.ActiveTabID)
+	resp, err := c.httpClient.Get(fmt.Sprintf("%s/json/list", c.cdpURL))
+	if err != nil {
+		return ErrCDPUnavailable
+	}
+	defer resp.Body.Close()
+	var targets []cdpTarget
+	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+		return fmt.Errorf("failed to decode CDP targets: %w", err)
+	}
+	for _, target := range targets {
+		if target.ID == status.ActiveTabID && target.Type == "page" && target.WebSocketDebuggerURL != "" {
+			conn, _, dialErr := websocket.DefaultDialer.Dial(target.WebSocketDebuggerURL, nil)
+			if dialErr != nil {
+				return ErrCDPUnavailable
+			}
+			defer conn.Close()
+			command := map[string]any{"id": 1, "method": "Page.reload", "params": map[string]bool{"ignoreCache": false}}
+			if err := conn.WriteJSON(command); err != nil {
+				return fmt.Errorf("failed to send Page.reload: %w", err)
+			}
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return fmt.Errorf("failed to receive Page.reload response: %w", err)
+			}
+			return nil
+		}
+	}
+	return ErrTabNotFound
 }

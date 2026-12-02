@@ -14,23 +14,9 @@ var ErrMediaService = errors.New("MEDIA_SERVICE_ERROR")
 type MediaController struct {
 	mu           sync.Mutex
 	activePlayer string
-	lastStatus   *MediaStatusDto
 }
 
-func NewMediaController() *MediaController {
-	return &MediaController{
-		activePlayer: "Spotify",
-		lastStatus: &MediaStatusDto{
-			PlayerName:     "No active player",
-			PlaybackStatus: "Stopped",
-			Track: &TrackDto{
-				Title:  "No Track",
-				Artist: "Unknown Artist",
-				Album:  "",
-			},
-		},
-	}
-}
+func NewMediaController() *MediaController { return &MediaController{} }
 
 func (m *MediaController) findActivePlayer(conn *dbus.Conn) (string, error) {
 	var names []string
@@ -71,9 +57,12 @@ func (m *MediaController) GetStatus() (*MediaStatusDto, error) {
 
 	// Get PlaybackStatus
 	statusVariant, err := obj.GetProperty("org.mpris.MediaPlayer2.Player.PlaybackStatus")
-	playbackStatus := "Stopped"
-	if err == nil {
-		playbackStatus = statusVariant.Value().(string)
+	if err != nil {
+		return nil, fmt.Errorf("%w: unable to read playback status: %v", ErrMediaService, err)
+	}
+	playbackStatus, ok := statusVariant.Value().(string)
+	if !ok || playbackStatus == "" {
+		return nil, fmt.Errorf("%w: invalid playback status value", ErrMediaService)
 	}
 
 	// Get Metadata
@@ -116,7 +105,6 @@ func (m *MediaController) GetStatus() (*MediaStatusDto, error) {
 		},
 	}
 
-	m.lastStatus = status
 	return status, nil
 }
 
@@ -159,8 +147,10 @@ func (m *MediaController) ControlMedia(action string) (*MediaStatusDto, error) {
 	}
 
 	m.mu.Unlock()
-	status, _ := m.GetStatus()
+	status, err := m.GetStatus()
 	m.mu.Lock()
-
+	if err != nil {
+		return nil, fmt.Errorf("%w: MPRIS control succeeded but status refresh failed: %v", ErrMediaService, err)
+	}
 	return status, nil
 }

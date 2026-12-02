@@ -42,3 +42,10 @@ data class DiskMetricsDto(
     @SerialName("total_bytes") val totalBytes: Long,
     @SerialName("usage_percent") val usagePercent: Double
 )
+
+@Serializable
+data class HealthDto(
+    @SerialName("status") val status: String,
+    @SerialName("version") val version: String,
+    @SerialName("uptime_seconds") val uptimeSeconds: Long
+)

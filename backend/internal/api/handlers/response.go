@@ -7,8 +7,8 @@ import (
 
 type ApiResponse[T any] struct {
 	Success bool      `json:"success"`
-	Data    *T        `json:"data,omitempty"`
-	Error   *ApiError `json:"error,omitempty"`
+	Data    *T        `json:"data"`
+	Error   *ApiError `json:"error"`
 }
 
 type ApiError struct {

@@ -94,7 +94,7 @@ android/
 
 ### Runtime dan Struktur Proyek
 - **Bahasa:** Go (Golang 1.22+).
-- **Build Output:** Binary tunggal `ubuntu-agent`.
+- **Build Output:** Binary tunggal `ubuntu-control-panel`.
 - **Logging:** Structured logging bawaan `log/slog`.
 - **Process Manager:** `systemd --user` unit service.
 
@@ -119,7 +119,7 @@ backend/
 ├── scripts/
 │   └── test_api.sh              # Integration testing script
 ├── deploy/
-│   └── systemd/                 # ubuntu-agent.service unit file
+│   └── systemd/                 # ubuntu-control-panel.service unit file
 ├── go.mod
 ├── go.sum
 └── README.md

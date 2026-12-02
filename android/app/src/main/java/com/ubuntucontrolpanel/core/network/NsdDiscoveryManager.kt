@@ -120,11 +120,21 @@ class NsdDiscoveryManager @Inject constructor(
             override fun onServiceResolved(resolvedServiceInfo: NsdServiceInfo) {
                 val host = resolvedServiceInfo.host?.hostAddress ?: return
                 val port = resolvedServiceInfo.port
-
+                val attributes = resolvedServiceInfo.attributes
+                val scheme = attributes["scheme"]?.toString(Charsets.UTF_8)
+                val fingerprint = attributes["tls_fingerprint"]?.toString(Charsets.UTF_8)
+                if (scheme != "https" || fingerprint.isNullOrBlank()) {
+                    Log.e(TAG, "mDNS service lacks valid HTTPS identity")
+                    return
+                }
+                if (!Regex("^sha256/[A-Za-z0-9+/]+={0,2}$").matches(fingerprint)) {
+                    Log.e(TAG, "mDNS fingerprint format is invalid")
+                    return
+                }
                 Log.d(TAG, "mDNS service resolved: $host:$port")
-
                 scope.launch {
                     userPreferencesRepository.updateConnectionConfig(host, port)
+                    userPreferencesRepository.updateTlsFingerprint(fingerprint)
                 }
             }
         })

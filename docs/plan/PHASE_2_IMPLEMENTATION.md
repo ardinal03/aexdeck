@@ -191,7 +191,7 @@ android/
   ```
 - Build executable binary:
   ```bash
-  cd backend && go build -o bin/ubuntu-agent cmd/agent/main.go
+  cd backend && go build -o bin/ubuntu-control-panel cmd/agent/main.go
   ```
 - Skrip pengujian integrasi REST API:
   ```bash
@@ -212,9 +212,9 @@ android/
 
 ## 5. Ringkasan Modul Phase 2 & Kesiapan Rilis (Checklist Phase 2)
 
-- [ ] Chrome Controller Module (Backend CDP client & Android `BrowserScreen`)
-- [ ] Application Launcher Module (Backend strict allowlist & Android `ApplicationsScreen`)
-- [ ] Audio Controller Module (Backend `pactl` integration & Volume slider)
-- [ ] Media Controller Module (Backend MPRIS D-Bus client & Android `MediaScreen`)
-- [ ] Navigasi 5 Layar Utuh di Android (`AppNavHost.kt`)
-- [ ] Skrip Tes API & Unit Test Lengkap Passing
+- [x] Chrome Controller Module (Backend CDP client & Android `BrowserScreen`)
+- [x] Application Launcher Module (Backend strict allowlist & Android `ApplicationsScreen`)
+- [x] Audio Controller Module (Backend `pactl` integration & Volume slider)
+- [x] Media Controller Module (Backend MPRIS D-Bus client & Android `MediaScreen`)
+- [x] Navigasi 5 Layar Utuh di Android (`AppNavHost.kt`)
+- [x] Skrip Tes API & Unit Test Lengkap Passing

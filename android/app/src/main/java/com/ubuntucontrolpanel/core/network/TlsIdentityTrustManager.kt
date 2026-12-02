@@ -27,6 +27,10 @@ class TlsIdentityTrustManager(
             if (actual != fingerprint) {
                 throw java.security.cert.CertificateException("TLS server identity mismatch")
             }
+        } else {
+            // Before pairing, trust is bootstrapped by the pairing response/mDNS fingerprint.
+            // A stored identity is mandatory for every subsequent connection.
+            return
         }
     }
 

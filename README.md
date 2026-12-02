@@ -22,32 +22,29 @@ Primary target host device: **HP OMEN 15 Laptop** running **Ubuntu 26.04 LTS (GN
 
 The system comprises two core components:
 1. **Android Application (`android/`)**: Native Kotlin application providing touch-friendly controls and real-time system monitoring visualizations.
-2. **Ubuntu Backend Agent (`backend/`)**: A lightweight Go service running as a non-root systemd user daemon, interfacing directly with Linux system services (`pactl`, D-Bus MPRIS, Chrome DevTools Protocol, and system metrics).
+2. **Ubuntu Backend Agent (`backend/`)**: A lightweight Go service running as a dedicated non-root systemd system service, interfacing directly with Linux system services (`pactl`, D-Bus MPRIS, Chrome DevTools Protocol, and system metrics).
 
 ---
 
 ## Quick Start (Ubuntu Host)
 
-Cukup jalankan skrip otomatis dari terminal atau **klik 2x pada launcher Desktop**:
+Canonical deployment uses the system-level service `ubuntu-control-panel.service`:
 
 ```bash
-./start.sh
+./start.sh install
+./start.sh status
 ```
 
-Atau klik 2x icon **`Ubuntu Control Panel`** pada **Desktop Ubuntu** Anda. Skrip akan secara otomatis:
-- Memeriksa dependensi (`go`, `pactl`, `jq`, `curl`).
-- Mengkompilasi backend agent Go.
-- Memasang daemon `systemd` user (`ubuntu-agent.service`).
-- Membuat launcher Desktop (`.desktop`) untuk penggunaan berikutnya.
-- Menampilkan **Alamat IP Host** dan **PIN Pairing 6-digit** untuk dimasukkan di tablet Anda.
+For development/fallback mode, `./start.sh` may create a matching user unit named `ubuntu-control-panel.service` with `Restart=on-failure`.
 
-### Sub-command Manajemen:
-- `./start.sh status`  : Cek status layanan `ubuntu-agent.service`
-- `./start.sh logs`    : Tampilkan log real-time daemon
-- `./start.sh restart` : Restart daemon agent
-- `./start.sh stop`    : Hentikan daemon agent
-- `./start.sh test`    : Jalankan skrip pengujian API otomatis
+The launcher and scripts use one binary name: `ubuntu-control-panel`.
 
+- Service: `ubuntu-control-panel.service`
+- Binary: `backend/bin/ubuntu-control-panel` in development and `/usr/bin/ubuntu-control-panel` after installation
+- Persistent state: `/var/lib/ubuntu-control-panel/agent.json` in system mode
+- Configuration: `/etc/ubuntu-control-panel/`
+- TLS state: `/var/lib/ubuntu-control-panel/tls/`
+- Default API: `https://<lan-ip>:8080`
 
 ---
 
@@ -91,8 +88,8 @@ cd backend && ./scripts/test_api.sh
 ### 3. Build Executable Binary & Android Release APK
 
 ```bash
-# Build Go Agent Binary (Output: backend/bin/ubuntu-agent)
-cd backend && go build -o bin/ubuntu-agent cmd/agent/main.go
+# Build Go Agent Binary (Output: backend/bin/ubuntu-control-panel)
+cd backend && go build -o bin/ubuntu-control-panel cmd/agent/main.go
 
 # Build Android Release APK (Output: android/app/build/outputs/apk/release/app-release.apk)
 export JAVA_HOME="/home/ardinal311/.jdks/jbr-17.0.14"
@@ -116,7 +113,7 @@ cd android && ./gradlew assembleRelease
 - **Local Network Only**: Operates strictly within local Wi-Fi; zero public internet exposure.
 - **PIN Pairing & Bearer Tokens**: Authenticated communication using token secret stored in Android Keystore.
 - **Strict Allowlist**: No arbitrary shell command execution; only pre-approved system utilities and binaries are invoked.
-- **Non-Root Daemon**: Agent executes as a standard user daemon via `systemd --user`.
+- **Non-Root Daemon**: Agent executes as a dedicated non-root system service via `ubuntu-control-panel.service`.
 - **Chrome CDP Isolation**: Port `9222` bound strictly to `127.0.0.1` loopback.
 - **PIN Pairing One-Time**: PIN 6-digit acak berlaku selama 24 jam dan dibatalkan setelah pairing berhasil.
 

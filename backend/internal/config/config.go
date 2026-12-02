@@ -99,13 +99,14 @@ func GetStateDir() (string, error) {
 	return dir, nil
 }
 
-// GetConfigPath resolves the absolute file path for agent.json.
+// GetConfigPath resolves the persistent state file. Static configuration remains
+// in UCP_CONFIG_DIR; pairing/PIN/token state is persistent runtime data.
 func GetConfigPath() (string, error) {
 	if envPath := os.Getenv("UCP_CONFIG_PATH"); envPath != "" {
 		return envPath, nil
 	}
 
-	dir, err := GetConfigDir()
+	dir, err := GetStateDir()
 	if err != nil {
 		return "", err
 	}

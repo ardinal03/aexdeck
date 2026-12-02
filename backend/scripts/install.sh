@@ -19,6 +19,21 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+missing=()
+for dependency in go jq systemctl ip loginctl dbus-daemon pactl; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        missing+=("$dependency")
+    fi
+done
+if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1; then
+    missing+=("google-chrome")
+fi
+
+if [ "${#missing[@]}" -gt 0 ]; then
+    echo -e "${RED}[ERROR] Missing dependencies: ${missing[*]}${NC}"
+    exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SERVICE_NAME="ubuntu-control-panel.service"

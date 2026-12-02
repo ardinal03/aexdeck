@@ -13,6 +13,7 @@ import com.ubuntucontrolpanel.core.model.PairResponse
 import com.ubuntucontrolpanel.core.model.SetMuteRequest
 import com.ubuntucontrolpanel.core.model.SetVolumeRequest
 import com.ubuntucontrolpanel.core.model.SystemMetricsDto
+import com.ubuntucontrolpanel.core.model.HealthDto
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -23,7 +24,7 @@ import retrofit2.http.Path
 
 interface UcpApiService {
     @GET("health")
-    suspend fun getHealth(): Response<ApiResponse<Map<String, String>>>
+    suspend fun getHealth(): Response<ApiResponse<HealthDto>>
 
     @POST("pair")
     suspend fun pair(@Body request: PairRequest): Response<ApiResponse<PairResponse>>

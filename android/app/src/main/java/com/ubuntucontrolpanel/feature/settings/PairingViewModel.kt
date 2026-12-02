@@ -1,5 +1,6 @@
 package com.ubuntucontrolpanel.feature.settings
 
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ubuntucontrolpanel.core.database.KeystoreStorage
@@ -88,12 +89,26 @@ class PairingViewModel @Inject constructor(
             userPreferencesRepository.updateConnectionConfig(currentState.hostIp, portInt)
 
             try {
-                val response = apiService.pair(PairRequest(pin = currentState.pin))
+                val response = apiService.pair(
+                    PairRequest(
+                        pin = currentState.pin,
+                        clientName = deviceName()
+                    )
+                )
                 if (response.isSuccessful && response.body()?.success == true) {
                     val pairData = response.body()?.data
                     if (pairData != null) {
+                        val fingerprint = pairData.tlsFingerprint.trim()
+                        if (fingerprint == "") {
+                            _uiState.value = _uiState.value.copy(isPairing = false, errorMessage = "Respons pairing tidak memuat TLS fingerprint.")
+                            return@launch
+                        }
+                        if (!Regex("^sha256/[A-Za-z0-9+/]+={0,2}$").matches(fingerprint)) {
+                            _uiState.value = _uiState.value.copy(isPairing = false, errorMessage = "TLS fingerprint pairing tidak valid.")
+                            return@launch
+                        }
                         keystoreStorage.saveAuthToken(pairData.authToken)
-                        userPreferencesRepository.updateTlsFingerprint(pairData.tlsFingerprint)
+                        userPreferencesRepository.updateTlsFingerprint(fingerprint)
                         userPreferencesRepository.setPaired(true, pairData.clientId)
                         _uiState.value = _uiState.value.copy(
                             isPairing = false,
@@ -114,7 +129,7 @@ class PairingViewModel @Inject constructor(
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isPairing = false,
-                    errorMessage = "Gagal terhubung ke host: ${e.localizedMessage}"
+                    errorMessage = "Gagal terhubung ke host: ${e::class.simpleName}: ${e.message ?: e.toString()}"
                 )
             }
         }
@@ -149,5 +164,15 @@ class PairingViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    private fun deviceName(): String = try {
+        listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "Android Device" }
+    } catch (_: Throwable) {
+        "Android Device"
     }
 }
