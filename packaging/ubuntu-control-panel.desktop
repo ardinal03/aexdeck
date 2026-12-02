@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ubuntu Control Panel
+Comment=Ubuntu System Control Panel
+Exec=/usr/bin/ubuntu-control-panel
+Icon=applications-system
+Terminal=false
+Categories=System;Utility;
+StartupNotify=false
+

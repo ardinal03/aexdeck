@@ -21,10 +21,17 @@ out/
 Thumbs.db
 
 # ------------------------------------------
+# Build & Distribution Artifacts
+# ------------------------------------------
+build/
+dist/
+packaging/root/
+*.deb
+
+# ------------------------------------------
 # Android / Kotlin / Gradle
 # ------------------------------------------
 .gradle/
-build/
 android/.gradle/
 android/build/
 android/app/build/
