@@ -12,22 +12,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -139,33 +140,54 @@ fun DashboardScreen(
       .padding(horizontal = 18.dp)
 
     if (isWideLayout) {
-      // Landscape / Tablet Stream-Deck layout: left telemetry + volume column, right 3-column key deck
+      // Landscape / Tablet Stream-Deck layout: scrollable left telemetry + volume + media column, right 3-column key deck
       Row(
         modifier = contentModifier.padding(bottom = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp),
       ) {
         Column(
           modifier = Modifier.weight(0.95f),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          TelemetryBar(
-            hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
-            lastPingMs = state.lastPingMs,
-            onPing = viewModel::ping,
-            onDisconnect = {
-              onManualDisconnect()
-              viewModel.disconnect()
-            },
-          )
-          VolumeControlCard(
-            volumeState = state.volumeState,
-            isDraggingVolume = state.isDraggingVolume,
-            onSliderChange = viewModel::onVolumeSliderChange,
-            onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
-            onToggleMute = viewModel::toggleVolumeMute,
-            onRetryUnavailable = viewModel::refreshVolume,
-          )
-          Spacer(modifier = Modifier.weight(1f))
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            TelemetryBar(
+              hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
+              lastPingMs = state.lastPingMs,
+              onPing = viewModel::ping,
+              onDisconnect = {
+                onManualDisconnect()
+                viewModel.disconnect()
+              },
+            )
+            VolumeControlCard(
+              volumeState = state.volumeState,
+              isDraggingVolume = state.isDraggingVolume,
+              onSliderChange = viewModel::onVolumeSliderChange,
+              onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
+              onToggleMute = viewModel::toggleVolumeMute,
+              onRetryUnavailable = viewModel::refreshVolume,
+            )
+            MediaControlCard(
+              mediaState = state.mediaState,
+              artworkBytes = state.mediaArtworkBytes,
+              artworkBytesId = state.mediaArtworkBytesId,
+              pendingSeekSeconds = state.pendingMediaSeekSeconds,
+              seekPulseKey = state.mediaSeekPulseKey,
+              onTogglePlayPause = viewModel::toggleMediaPlayPause,
+              onPrevious = viewModel::mediaPrevious,
+              onNext = viewModel::mediaNext,
+              onRewind10s = viewModel::mediaRewind10s,
+              onForward10s = viewModel::mediaForward10s,
+              onSelectPlayer = viewModel::selectMediaPlayer,
+              onArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
+              onRetryUnavailable = viewModel::refreshMedia,
+            )
+          }
           StatusFooterPill(message = state.lastMessage)
         }
 
@@ -185,38 +207,33 @@ fun DashboardScreen(
         }
       }
     } else {
-      // Portrait compact layout: telemetry -> volume hero -> 2-column drag-reorderable key grid
+      // Portrait compact layout: unified scroll (telemetry -> full-width volume -> full-width media -> 2-col macro grid)
       Column(
         modifier = contentModifier,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        TelemetryBar(
+        PortraitDashboardGrid(
+          state = state,
           hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
-          lastPingMs = state.lastPingMs,
           onPing = viewModel::ping,
           onDisconnect = {
             onManualDisconnect()
             viewModel.disconnect()
           },
-        )
-
-        VolumeControlCard(
-          volumeState = state.volumeState,
-          isDraggingVolume = state.isDraggingVolume,
-          onSliderChange = viewModel::onVolumeSliderChange,
-          onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
-          onToggleMute = viewModel::toggleVolumeMute,
-          onRetryUnavailable = viewModel::refreshVolume,
-        )
-
-        DeckHeader()
-
-        ReorderableMacroGrid(
-          tiles = state.macroTiles,
-          columns = 2,
-          executingTileId = state.executingTileId,
-          onExecute = viewModel::executeTile,
-          onReorder = viewModel::reorderTiles,
+          onVolumeSliderChange = viewModel::onVolumeSliderChange,
+          onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
+          onToggleVolumeMute = viewModel::toggleVolumeMute,
+          onRetryVolumeUnavailable = viewModel::refreshVolume,
+          onToggleMediaPlayPause = viewModel::toggleMediaPlayPause,
+          onMediaPrevious = viewModel::mediaPrevious,
+          onMediaNext = viewModel::mediaNext,
+          onMediaRewind10s = viewModel::mediaRewind10s,
+          onMediaForward10s = viewModel::mediaForward10s,
+          onSelectMediaPlayer = viewModel::selectMediaPlayer,
+          onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
+          onRetryMediaUnavailable = viewModel::refreshMedia,
+          onExecuteTile = viewModel::executeTile,
+          onReorderTiles = viewModel::reorderTiles,
           modifier = Modifier.weight(1f),
         )
 
@@ -319,6 +336,111 @@ private fun TelemetryBar(
         tint = UcpColors.RoseError,
         modifier = Modifier.size(18.dp),
       )
+    }
+  }
+}
+
+@Composable
+private fun PortraitDashboardGrid(
+  state: DashboardUiState,
+  hostSubtitle: String,
+  onPing: () -> Unit,
+  onDisconnect: () -> Unit,
+  onVolumeSliderChange: (Int) -> Unit,
+  onVolumeSliderChangeFinished: () -> Unit,
+  onToggleVolumeMute: () -> Unit,
+  onRetryVolumeUnavailable: () -> Unit,
+  onToggleMediaPlayPause: () -> Unit,
+  onMediaPrevious: () -> Unit,
+  onMediaNext: () -> Unit,
+  onMediaRewind10s: () -> Unit,
+  onMediaForward10s: () -> Unit,
+  onSelectMediaPlayer: (String) -> Unit,
+  onMediaArtworkUrlLoadFailed: (String) -> Unit,
+  onRetryMediaUnavailable: () -> Unit,
+  onExecuteTile: (MacroTile) -> Unit,
+  onReorderTiles: (Int, Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val headerItemCount = 4
+  val haptics = LocalHapticFeedback.current
+  val lazyGridState = rememberLazyGridState()
+  val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
+    val fromTileIdx = from.index - headerItemCount
+    val toTileIdx = to.index - headerItemCount
+    if (fromTileIdx in state.macroTiles.indices && toTileIdx in state.macroTiles.indices) {
+      onReorderTiles(fromTileIdx, toTileIdx)
+      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
+
+  LazyVerticalGrid(
+    columns = GridCells.Fixed(2),
+    state = lazyGridState,
+    modifier = modifier.fillMaxWidth(),
+    contentPadding = PaddingValues(bottom = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item(key = "dashboard-telemetry", span = { GridItemSpan(maxLineSpan) }) {
+      TelemetryBar(
+        hostSubtitle = hostSubtitle,
+        lastPingMs = state.lastPingMs,
+        onPing = onPing,
+        onDisconnect = onDisconnect,
+      )
+    }
+
+    item(key = "dashboard-volume", span = { GridItemSpan(maxLineSpan) }) {
+      VolumeControlCard(
+        volumeState = state.volumeState,
+        isDraggingVolume = state.isDraggingVolume,
+        onSliderChange = onVolumeSliderChange,
+        onSliderChangeFinished = onVolumeSliderChangeFinished,
+        onToggleMute = onToggleVolumeMute,
+        onRetryUnavailable = onRetryVolumeUnavailable,
+      )
+    }
+
+    item(key = "dashboard-media", span = { GridItemSpan(maxLineSpan) }) {
+      MediaControlCard(
+        mediaState = state.mediaState,
+        artworkBytes = state.mediaArtworkBytes,
+        artworkBytesId = state.mediaArtworkBytesId,
+        pendingSeekSeconds = state.pendingMediaSeekSeconds,
+        seekPulseKey = state.mediaSeekPulseKey,
+        onTogglePlayPause = onToggleMediaPlayPause,
+        onPrevious = onMediaPrevious,
+        onNext = onMediaNext,
+        onRewind10s = onMediaRewind10s,
+        onForward10s = onMediaForward10s,
+        onSelectPlayer = onSelectMediaPlayer,
+        onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
+        onRetryUnavailable = onRetryMediaUnavailable,
+      )
+    }
+
+    item(key = "dashboard-deck-header", span = { GridItemSpan(maxLineSpan) }) {
+      DeckHeader()
+    }
+
+    items(state.macroTiles, key = { it.id }) { tile ->
+      ReorderableItem(reorderableState, key = tile.id) { isDragging ->
+        MacroKeyTile(
+          tile = tile,
+          isExecuting = state.executingTileId == tile.id,
+          isDragging = isDragging,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onExecuteTile(tile)
+          },
+          modifier = Modifier.longPressDraggableHandle(
+            onDragStarted = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+          ),
+        )
+      }
     }
   }
 }

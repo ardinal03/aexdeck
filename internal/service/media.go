@@ -1,0 +1,998 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ubuntu-control-panel/internal/transport"
+)
+
+const (
+	mediaCmdTimeout         = 3 * time.Second
+	mediaEventDebounce      = 60 * time.Millisecond
+	mediaArtworkMaxDim      = 160
+	mediaArtworkMaxRead     = 5 * 1024 * 1024 // 5 MiB source cap
+	mediaArtworkMaxWebPRaw  = 96 * 1024       // 96 KiB raw WebP pass-through cap
+	mediaArtworkCacheLimit  = 32
+	mediaArtworkHTTPTimeout = 4 * time.Second
+)
+
+const (
+	PlaybackStatusPlaying = "Playing"
+	PlaybackStatusPaused  = "Paused"
+	PlaybackStatusStopped = "Stopped"
+)
+
+type MediaEventKind int
+
+const (
+	MediaEventPlayersChanged MediaEventKind = iota
+	MediaEventPropertiesChanged
+)
+
+type MediaEvent struct {
+	Kind    MediaEventKind
+	BusName string
+}
+
+type MediaPlayerSnapshot struct {
+	BusName        string
+	Identity       string
+	DesktopEntry   string
+	PlaybackStatus string
+	Title          string
+	Artist         string
+	Album          string
+	TrackID        string
+	ArtURL         string
+	DurationUs     int64
+	CanPlay        bool
+	CanPause       bool
+	CanGoNext      bool
+	CanGoPrevious  bool
+	CanSeek        bool
+}
+
+// MediaBackend abstracts MPRIS over D-Bus so MediaController is independently testable.
+type MediaBackend interface {
+	ListPlayers(ctx context.Context) ([]string, error)
+	GetPlayerSnapshot(ctx context.Context, busName string) (MediaPlayerSnapshot, error)
+	GetPosition(ctx context.Context, busName string) (int64, error)
+	PlayPause(ctx context.Context, busName string) error
+	Next(ctx context.Context, busName string) error
+	Previous(ctx context.Context, busName string) error
+	Seek(ctx context.Context, busName string, offsetUs int64) error
+	Subscribe(ctx context.Context, onEvent func(MediaEvent)) error
+}
+
+type trackedMediaPlayer struct {
+	snapshot      MediaPlayerSnapshot
+	lastActiveSeq uint64
+	observedAt    time.Time
+}
+
+type artworkCacheEntry struct {
+	mimeType   string
+	dataBase64 string
+}
+
+// MediaController manages active MPRIS media sessions, playback actions, seek bounds,
+// artwork resolution/caching, and synchronized media_state broadcasts independently of VolumeController.
+type MediaController struct {
+	mu              sync.Mutex
+	backend         MediaBackend
+	onChange        func(transport.MediaStatePayload)
+	now             func() time.Time
+	httpClient      *http.Client
+	available       bool
+	players         map[string]*trackedMediaPlayer
+	selectedBusName string
+	activeSeq       uint64
+	lastPublished   *transport.MediaStatePayload
+
+	// Hybrid artwork cache: artwork_id -> original source URL & encoded thumbnail
+	artworkSources map[string]string
+	artworkCache   map[string]artworkCacheEntry
+	artworkOrder   []string
+}
+
+func NewMediaController(backend MediaBackend, onChange func(transport.MediaStatePayload)) *MediaController {
+	return &MediaController{
+		backend:        backend,
+		onChange:       onChange,
+		now:            time.Now,
+		httpClient:     &http.Client{Timeout: mediaArtworkHTTPTimeout},
+		available:      true,
+		players:        make(map[string]*trackedMediaPlayer),
+		artworkSources: make(map[string]string),
+		artworkCache:   make(map[string]artworkCacheEntry),
+	}
+}
+
+// GetState refreshes active MPRIS sessions and returns the current synchronized snapshot.
+func (c *MediaController) GetState(ctx context.Context) transport.MediaStatePayload {
+	c.mu.Lock()
+	state := c.syncLocked(ctx)
+	changed := c.markPublishedLocked(state)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(state)
+	}
+	return state
+}
+
+// SyncNow polls MPRIS state and broadcasts onChange only if semantically changed.
+func (c *MediaController) SyncNow(ctx context.Context) transport.MediaStatePayload {
+	c.mu.Lock()
+	state := c.syncLocked(ctx)
+	changed := c.markPublishedLocked(state)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(state)
+	}
+	return state
+}
+
+func (c *MediaController) PlayPause(ctx context.Context) (transport.MediaStatePayload, error) {
+	c.mu.Lock()
+	snap, err := c.requireActivePlayerLocked(ctx)
+	if err != nil {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, err
+	}
+	if snap.PlaybackStatus == PlaybackStatusPlaying && !snap.CanPause {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("active player cannot pause")
+	}
+	if snap.PlaybackStatus != PlaybackStatusPlaying && !snap.CanPlay {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("active player cannot play")
+	}
+	busName := snap.BusName
+	c.mu.Unlock()
+
+	if err := c.backend.PlayPause(ctx, busName); err != nil {
+		return c.SyncNow(ctx), fmt.Errorf("media play/pause failed: %w", err)
+	}
+	return c.SyncNow(ctx), nil
+}
+
+func (c *MediaController) Next(ctx context.Context) (transport.MediaStatePayload, error) {
+	c.mu.Lock()
+	snap, err := c.requireActivePlayerLocked(ctx)
+	if err != nil {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, err
+	}
+	if !snap.CanGoNext {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("active player cannot go next")
+	}
+	busName := snap.BusName
+	c.mu.Unlock()
+
+	if err := c.backend.Next(ctx, busName); err != nil {
+		return c.SyncNow(ctx), fmt.Errorf("media next failed: %w", err)
+	}
+	return c.SyncNow(ctx), nil
+}
+
+func (c *MediaController) Previous(ctx context.Context) (transport.MediaStatePayload, error) {
+	c.mu.Lock()
+	snap, err := c.requireActivePlayerLocked(ctx)
+	if err != nil {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, err
+	}
+	if !snap.CanGoPrevious {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("active player cannot go previous")
+	}
+	busName := snap.BusName
+	c.mu.Unlock()
+
+	if err := c.backend.Previous(ctx, busName); err != nil {
+		return c.SyncNow(ctx), fmt.Errorf("media previous failed: %w", err)
+	}
+	return c.SyncNow(ctx), nil
+}
+
+// SeekRelative seeks backward/forward by offsetUs using MPRIS Seek(offset),
+// safely clamping within [0, duration_us] when current position can be read.
+func (c *MediaController) SeekRelative(ctx context.Context, offsetUs int64) (transport.MediaStatePayload, error) {
+	c.mu.Lock()
+	snap, err := c.requireActivePlayerLocked(ctx)
+	if err != nil {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, err
+	}
+	if !snap.CanSeek {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("active player does not support seeking")
+	}
+	busName := snap.BusName
+	durationUs := snap.DurationUs
+	c.mu.Unlock()
+
+	effectiveOffset := offsetUs
+	if curPos, posErr := c.backend.GetPosition(ctx, busName); posErr == nil && curPos >= 0 {
+		clampedCur := clampMediaPosition(curPos, durationUs)
+		targetPos := clampMediaPosition(clampedCur+offsetUs, durationUs)
+		effectiveOffset = targetPos - clampedCur
+	}
+
+	if effectiveOffset != 0 {
+		if err := c.backend.Seek(ctx, busName, effectiveOffset); err != nil {
+			return c.SyncNow(ctx), fmt.Errorf("media seek failed: %w", err)
+		}
+	}
+
+	c.mu.Lock()
+	state := c.buildPayloadLocked()
+	c.mu.Unlock()
+	return state, nil
+}
+
+// SelectPlayer manually targets an available MPRIS session until another player starts playing
+// or the selected session disappears.
+func (c *MediaController) SelectPlayer(ctx context.Context, busName string) (transport.MediaStatePayload, error) {
+	target := strings.TrimSpace(busName)
+	if target == "" {
+		return c.GetState(ctx), fmt.Errorf("player_id is required")
+	}
+
+	c.mu.Lock()
+	_ = c.syncLocked(ctx)
+	tp, exists := c.players[target]
+	if !exists {
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("media player %q is not available", target)
+	}
+	c.activeSeq++
+	tp.lastActiveSeq = c.activeSeq
+	c.selectedBusName = target
+
+	state := c.buildPayloadLocked()
+	changed := c.markPublishedLocked(state)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(state)
+	}
+	return state, nil
+}
+
+// GetArtwork resolves and returns a cached compact thumbnail for the given artwork_id.
+func (c *MediaController) GetArtwork(ctx context.Context, artworkID string) (transport.MediaArtworkPayload, error) {
+	id := strings.TrimSpace(artworkID)
+	if id == "" {
+		return transport.MediaArtworkPayload{}, fmt.Errorf("artwork_id is required")
+	}
+
+	c.mu.Lock()
+	if cached, ok := c.artworkCache[id]; ok {
+		c.mu.Unlock()
+		return transport.MediaArtworkPayload{
+			ArtworkID:  id,
+			MimeType:   cached.mimeType,
+			DataBase64: cached.dataBase64,
+		}, nil
+	}
+	sourceURL := c.artworkSources[id]
+	c.mu.Unlock()
+
+	if sourceURL == "" {
+		return transport.MediaArtworkPayload{}, fmt.Errorf("artwork %q not found", id)
+	}
+
+	rawBytes, mimeHint, err := c.fetchArtworkBytes(ctx, sourceURL)
+	if err != nil {
+		return transport.MediaArtworkPayload{}, err
+	}
+	outBytes, outMime, err := encodeCompactThumbnail(rawBytes, mimeHint)
+	if err != nil {
+		return transport.MediaArtworkPayload{}, err
+	}
+
+	entry := artworkCacheEntry{
+		mimeType:   outMime,
+		dataBase64: base64.StdEncoding.EncodeToString(outBytes),
+	}
+
+	c.mu.Lock()
+	c.putArtworkCacheLocked(id, entry)
+	c.mu.Unlock()
+
+	return transport.MediaArtworkPayload{
+		ArtworkID:  id,
+		MimeType:   entry.mimeType,
+		DataBase64: entry.dataBase64,
+	}, nil
+}
+
+// StartWatcher subscribes to D-Bus MPRIS signals and broadcasts synchronized media_state updates.
+func (c *MediaController) StartWatcher(ctx context.Context) {
+	go func() {
+		triggerCh := make(chan struct{}, 1)
+		requestSync := func() {
+			select {
+			case triggerCh <- struct{}{}:
+			default:
+			}
+		}
+
+		// Pure event-driven debounced consumer (zero periodic polling)
+		go func() {
+			var debounceTimer *time.Timer
+			var debounceC <-chan time.Time
+
+			for {
+				select {
+				case <-ctx.Done():
+					if debounceTimer != nil {
+						debounceTimer.Stop()
+					}
+					return
+				case <-triggerCh:
+					if debounceTimer == nil {
+						debounceTimer = time.NewTimer(mediaEventDebounce)
+						debounceC = debounceTimer.C
+					} else {
+						if !debounceTimer.Stop() {
+							select {
+							case <-debounceTimer.C:
+							default:
+							}
+						}
+						debounceTimer.Reset(mediaEventDebounce)
+						debounceC = debounceTimer.C
+					}
+				case <-debounceC:
+					debounceC = nil
+					syncCtx, cancel := context.WithTimeout(ctx, mediaCmdTimeout)
+					c.SyncNow(syncCtx)
+					cancel()
+				}
+			}
+		}()
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			syncCtx, cancel := context.WithTimeout(ctx, mediaCmdTimeout)
+			c.SyncNow(syncCtx)
+			cancel()
+
+			err := c.backend.Subscribe(ctx, func(_ MediaEvent) {
+				requestSync()
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				c.markUnavailable()
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}()
+}
+
+func (c *MediaController) markUnavailable() {
+	c.mu.Lock()
+	c.available = false
+	c.players = make(map[string]*trackedMediaPlayer)
+	c.selectedBusName = ""
+	state := c.buildPayloadLocked()
+	changed := c.markPublishedLocked(state)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(state)
+	}
+}
+
+func (c *MediaController) requireActivePlayerLocked(ctx context.Context) (MediaPlayerSnapshot, error) {
+	_ = c.syncLocked(ctx)
+	if !c.available {
+		return MediaPlayerSnapshot{}, fmt.Errorf("media session service unavailable")
+	}
+	if c.selectedBusName == "" {
+		return MediaPlayerSnapshot{}, fmt.Errorf("no active media player")
+	}
+	tp, ok := c.players[c.selectedBusName]
+	if !ok {
+		return MediaPlayerSnapshot{}, fmt.Errorf("active media player is no longer available")
+	}
+	return tp.snapshot, nil
+}
+
+func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePayload {
+	busNames, err := c.backend.ListPlayers(ctx)
+	if err != nil {
+		c.available = false
+		c.players = make(map[string]*trackedMediaPlayer)
+		c.selectedBusName = ""
+		return c.buildPayloadLocked()
+	}
+
+	c.available = true
+	now := c.now()
+	seen := make(map[string]bool, len(busNames))
+	newlyPlaying := ""
+	var newlyPlayingSeq uint64
+
+	for _, busName := range busNames {
+		if busName == "" {
+			continue
+		}
+		snap, err := c.backend.GetPlayerSnapshot(ctx, busName)
+		if err != nil {
+			// Skip vanished or unresponsive players without failing the whole sync.
+			continue
+		}
+		snap.BusName = busName
+		snap.PlaybackStatus = normalizePlaybackStatus(snap.PlaybackStatus)
+		if snap.DurationUs < 0 {
+			snap.DurationUs = 0
+		}
+
+		seen[busName] = true
+		existing, existed := c.players[busName]
+		if !existed {
+			c.activeSeq++
+			c.players[busName] = &trackedMediaPlayer{
+				snapshot:      snap,
+				lastActiveSeq: c.activeSeq,
+				observedAt:    now,
+			}
+			if snap.PlaybackStatus == PlaybackStatusPlaying {
+				newlyPlaying = busName
+				newlyPlayingSeq = c.activeSeq
+			}
+			continue
+		}
+
+		prevStatus := existing.snapshot.PlaybackStatus
+		becamePlaying := prevStatus != PlaybackStatusPlaying && snap.PlaybackStatus == PlaybackStatusPlaying
+		trackChanged := existing.snapshot.Title != snap.Title ||
+			existing.snapshot.Artist != snap.Artist ||
+			existing.snapshot.TrackID != snap.TrackID
+
+		existing.snapshot = snap
+		existing.observedAt = now
+		if becamePlaying || trackChanged {
+			c.activeSeq++
+			existing.lastActiveSeq = c.activeSeq
+			if becamePlaying && c.activeSeq >= newlyPlayingSeq {
+				newlyPlaying = busName
+				newlyPlayingSeq = c.activeSeq
+			}
+		}
+	}
+
+	// Prune terminated players
+	for busName := range c.players {
+		if !seen[busName] {
+			delete(c.players, busName)
+		}
+	}
+
+	c.selectSessionLocked(newlyPlaying)
+	return c.buildPayloadLocked()
+}
+
+func (c *MediaController) selectSessionLocked(newlyPlaying string) {
+	if len(c.players) == 0 {
+		c.selectedBusName = ""
+		return
+	}
+
+	// If another player just became the active playback source, switch to it.
+	if newlyPlaying != "" {
+		if _, ok := c.players[newlyPlaying]; ok {
+			c.selectedBusName = newlyPlaying
+			return
+		}
+	}
+
+	// Keep the selected session consistent if it still exists and no other player is playing while selected isn't.
+	if current, ok := c.players[c.selectedBusName]; ok {
+		if current.snapshot.PlaybackStatus == PlaybackStatusPlaying {
+			return
+		}
+		// Check if any other player is currently Playing; prioritize Playing session.
+		if playing := c.bestPlayerLocked(true); playing != "" {
+			c.selectedBusName = playing
+			return
+		}
+		// No session is playing -> keep current selected session consistent!
+		return
+	}
+
+	// Current selection disappeared or unset: pick Playing first, else most recently active.
+	if playing := c.bestPlayerLocked(true); playing != "" {
+		c.selectedBusName = playing
+		return
+	}
+	c.selectedBusName = c.bestPlayerLocked(false)
+}
+
+func (c *MediaController) bestPlayerLocked(playingOnly bool) string {
+	var bestName string
+	var best *trackedMediaPlayer
+	for name, tp := range c.players {
+		if playingOnly && tp.snapshot.PlaybackStatus != PlaybackStatusPlaying {
+			continue
+		}
+		if best == nil {
+			bestName = name
+			best = tp
+			continue
+		}
+		if playerPriority(tp, best, name, bestName) {
+			bestName = name
+			best = tp
+		}
+	}
+	return bestName
+}
+
+func playerPriority(a, b *trackedMediaPlayer, nameA, nameB string) bool {
+	rankA := statusRank(a.snapshot.PlaybackStatus)
+	rankB := statusRank(b.snapshot.PlaybackStatus)
+	if rankA != rankB {
+		return rankA > rankB
+	}
+	if a.lastActiveSeq != b.lastActiveSeq {
+		return a.lastActiveSeq > b.lastActiveSeq
+	}
+	return nameA < nameB
+}
+
+func statusRank(status string) int {
+	switch status {
+	case PlaybackStatusPlaying:
+		return 3
+	case PlaybackStatusPaused:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (c *MediaController) buildPayloadLocked() transport.MediaStatePayload {
+	if !c.available {
+		return transport.MediaStatePayload{
+			Available:       false,
+			HasActivePlayer: false,
+			PlaybackStatus:  PlaybackStatusStopped,
+		}
+	}
+
+	if len(c.players) == 0 || c.selectedBusName == "" {
+		return transport.MediaStatePayload{
+			Available:       true,
+			HasActivePlayer: false,
+			PlaybackStatus:  PlaybackStatusStopped,
+		}
+	}
+
+	tp, ok := c.players[c.selectedBusName]
+	if !ok {
+		return transport.MediaStatePayload{
+			Available:       true,
+			HasActivePlayer: false,
+			PlaybackStatus:  PlaybackStatusStopped,
+		}
+	}
+
+	snap := tp.snapshot
+	playerName := friendlyPlayerName(snap)
+	artID, artURL, artInline := c.registerArtworkLocked(snap.ArtURL)
+
+	summaries := make([]transport.MediaPlayerSummary, 0, len(c.players))
+	for busName, p := range c.players {
+		summaries = append(summaries, transport.MediaPlayerSummary{
+			PlayerID:       busName,
+			PlayerName:     friendlyPlayerName(p.snapshot),
+			PlaybackStatus: p.snapshot.PlaybackStatus,
+		})
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		if summaries[i].PlayerID == c.selectedBusName {
+			return true
+		}
+		if summaries[j].PlayerID == c.selectedBusName {
+			return false
+		}
+		ri := statusRank(summaries[i].PlaybackStatus)
+		rj := statusRank(summaries[j].PlaybackStatus)
+		if ri != rj {
+			return ri > rj
+		}
+		if summaries[i].PlayerName != summaries[j].PlayerName {
+			return summaries[i].PlayerName < summaries[j].PlayerName
+		}
+		return summaries[i].PlayerID < summaries[j].PlayerID
+	})
+
+	return transport.MediaStatePayload{
+		Available:       true,
+		HasActivePlayer: true,
+		PlayerID:        snap.BusName,
+		PlayerName:      playerName,
+		DesktopEntry:    snap.DesktopEntry,
+		Title:           strings.TrimSpace(snap.Title),
+		Artist:          strings.TrimSpace(snap.Artist),
+		Album:           strings.TrimSpace(snap.Album),
+		PlaybackStatus:  snap.PlaybackStatus,
+		CanPlay:         snap.CanPlay,
+		CanPause:        snap.CanPause,
+		CanGoNext:       snap.CanGoNext,
+		CanGoPrevious:   snap.CanGoPrevious,
+		CanSeek:         snap.CanSeek,
+		ArtworkID:       artID,
+		ArtworkURL:      artURL,
+		ArtworkInline:   artInline,
+		Players:         summaries,
+	}
+}
+
+func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, artworkURL string, inline bool) {
+	trimmed := strings.TrimSpace(rawArtURL)
+	if trimmed == "" {
+		return "", "", false
+	}
+
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
+		id := shortHash(trimmed)
+		c.artworkSources[id] = trimmed
+		return id, trimmed, false
+
+	case strings.HasPrefix(lower, "file://"):
+		key := trimmed
+		if localPath, err := fileURLToPath(trimmed); err == nil {
+			if st, err := os.Stat(localPath); err == nil && st.Mode().IsRegular() {
+				key = fmt.Sprintf("%s|%d|%d", trimmed, st.Size(), st.ModTime().UnixNano())
+			} else {
+				return "", "", false
+			}
+		} else {
+			return "", "", false
+		}
+		id := shortHash(key)
+		c.artworkSources[id] = trimmed
+		return id, "", true
+
+	case strings.HasPrefix(lower, "data:image/"):
+		id := shortHash(trimmed)
+		c.artworkSources[id] = trimmed
+		return id, "", true
+
+	default:
+		return "", "", false
+	}
+}
+
+func (c *MediaController) putArtworkCacheLocked(id string, entry artworkCacheEntry) {
+	if _, exists := c.artworkCache[id]; !exists {
+		c.artworkOrder = append(c.artworkOrder, id)
+	}
+	c.artworkCache[id] = entry
+	for len(c.artworkOrder) > mediaArtworkCacheLimit {
+		evict := c.artworkOrder[0]
+		c.artworkOrder = c.artworkOrder[1:]
+		delete(c.artworkCache, evict)
+	}
+}
+
+func (c *MediaController) fetchArtworkBytes(ctx context.Context, sourceURL string) ([]byte, string, error) {
+	lower := strings.ToLower(sourceURL)
+	switch {
+	case strings.HasPrefix(lower, "file://"):
+		path, err := fileURLToPath(sourceURL)
+		if err != nil {
+			return nil, "", err
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			return nil, "", fmt.Errorf("artwork file unavailable: %w", err)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, "", fmt.Errorf("artwork path is not a regular file")
+		}
+		if st.Size() <= 0 || st.Size() > mediaArtworkMaxRead {
+			return nil, "", fmt.Errorf("artwork file size %d outside bounds", st.Size())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, "", err
+		}
+		return data, detectImageMime(data, filepath.Ext(path)), nil
+
+	case strings.HasPrefix(lower, "data:image/"):
+		comma := strings.IndexByte(sourceURL, ',')
+		if comma < 0 {
+			return nil, "", fmt.Errorf("invalid data URI")
+		}
+		meta := sourceURL[5:comma]
+		payload := sourceURL[comma+1:]
+		if !strings.Contains(strings.ToLower(meta), ";base64") {
+			return nil, "", fmt.Errorf("unsupported non-base64 data URI")
+		}
+		mimeType := strings.Split(meta, ";")[0]
+		data, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(data) == 0 || len(data) > mediaArtworkMaxRead {
+			return nil, "", fmt.Errorf("data URI artwork size outside bounds")
+		}
+		return data, mimeType, nil
+
+	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, "", fmt.Errorf("artwork HTTP %d", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, mediaArtworkMaxRead+1))
+		if err != nil {
+			return nil, "", err
+		}
+		if len(data) == 0 || len(data) > mediaArtworkMaxRead {
+			return nil, "", fmt.Errorf("remote artwork size outside bounds")
+		}
+		return data, detectImageMime(data, resp.Header.Get("Content-Type")), nil
+
+	default:
+		return nil, "", fmt.Errorf("unsupported artwork scheme")
+	}
+}
+
+func (c *MediaController) markPublishedLocked(next transport.MediaStatePayload) bool {
+	if c.lastPublished == nil {
+		cp := cloneMediaPayload(next)
+		c.lastPublished = &cp
+		return true
+	}
+	if !mediaPayloadSemanticallyEqual(*c.lastPublished, next) {
+		cp := cloneMediaPayload(next)
+		c.lastPublished = &cp
+		return true
+	}
+	return false
+}
+
+func cloneMediaPayload(p transport.MediaStatePayload) transport.MediaStatePayload {
+	cp := p
+	if len(p.Players) > 0 {
+		cp.Players = append([]transport.MediaPlayerSummary(nil), p.Players...)
+	}
+	return cp
+}
+
+func mediaPayloadSemanticallyEqual(a, b transport.MediaStatePayload) bool {
+	if a.Available != b.Available ||
+		a.HasActivePlayer != b.HasActivePlayer ||
+		a.PlayerID != b.PlayerID ||
+		a.PlayerName != b.PlayerName ||
+		a.DesktopEntry != b.DesktopEntry ||
+		a.Title != b.Title ||
+		a.Artist != b.Artist ||
+		a.Album != b.Album ||
+		a.PlaybackStatus != b.PlaybackStatus ||
+		a.CanPlay != b.CanPlay ||
+		a.CanPause != b.CanPause ||
+		a.CanGoNext != b.CanGoNext ||
+		a.CanGoPrevious != b.CanGoPrevious ||
+		a.CanSeek != b.CanSeek ||
+		a.ArtworkID != b.ArtworkID ||
+		a.ArtworkURL != b.ArtworkURL ||
+		a.ArtworkInline != b.ArtworkInline ||
+		len(a.Players) != len(b.Players) {
+		return false
+	}
+	for i := range a.Players {
+		if a.Players[i] != b.Players[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func clampMediaPosition(posUs, durationUs int64) int64 {
+	if posUs < 0 {
+		return 0
+	}
+	if durationUs > 0 && posUs > durationUs {
+		return durationUs
+	}
+	return posUs
+}
+
+func normalizePlaybackStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "playing":
+		return PlaybackStatusPlaying
+	case "paused":
+		return PlaybackStatusPaused
+	default:
+		return PlaybackStatusStopped
+	}
+}
+
+func friendlyPlayerName(snap MediaPlayerSnapshot) string {
+	if id := strings.TrimSpace(snap.Identity); id != "" {
+		return id
+	}
+	if entry := strings.TrimSpace(snap.DesktopEntry); entry != "" {
+		return titleCaseSimple(entry)
+	}
+	trimmed := strings.TrimPrefix(snap.BusName, "org.mpris.MediaPlayer2.")
+	if dot := strings.IndexByte(trimmed, '.'); dot > 0 {
+		trimmed = trimmed[:dot]
+	}
+	if trimmed == "" {
+		return "Media Player"
+	}
+	return titleCaseSimple(trimmed)
+}
+
+func titleCaseSimple(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+func fileURLToPath(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "file" {
+		return "", fmt.Errorf("not a file URL")
+	}
+	p, err := url.PathUnescape(u.Path)
+	if err != nil {
+		return "", err
+	}
+	if p == "" {
+		return "", fmt.Errorf("empty file path")
+	}
+	return filepath.Clean(p), nil
+}
+
+func detectImageMime(data []byte, hint string) string {
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return "image/png"
+	}
+	lowerHint := strings.ToLower(hint)
+	switch {
+	case strings.Contains(lowerHint, "webp"):
+		return "image/webp"
+	case strings.Contains(lowerHint, "png"):
+		return "image/png"
+	case strings.Contains(lowerHint, "jpeg") || strings.Contains(lowerHint, "jpg"):
+		return "image/jpeg"
+	default:
+		return http.DetectContentType(data)
+	}
+}
+
+func encodeCompactThumbnail(raw []byte, mimeHint string) ([]byte, string, error) {
+	// Android Coil natively decodes WebP; pass through small WebP thumbnails directly.
+	if detectImageMime(raw, mimeHint) == "image/webp" {
+		if len(raw) <= mediaArtworkMaxWebPRaw {
+			return raw, "image/webp", nil
+		}
+		return nil, "", fmt.Errorf("webp artwork exceeds inline limit (%d bytes)", len(raw))
+	}
+
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to decode artwork image: %w", err)
+	}
+
+	resized := downscaleImage(src, mediaArtworkMaxDim)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, resized, &jpeg.Options{Quality: 82}); err != nil {
+		return nil, "", fmt.Errorf("failed to encode artwork thumbnail: %w", err)
+	}
+	return buf.Bytes(), "image/jpeg", nil
+}
+
+func downscaleImage(src image.Image, maxDim int) image.Image {
+	b := src.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return src
+	}
+	if srcW <= maxDim && srcH <= maxDim {
+		dst := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+		return dst
+	}
+
+	var dstW, dstH int
+	if srcW >= srcH {
+		dstW = maxDim
+		dstH = max(1, int(math.Round(float64(srcH)*float64(maxDim)/float64(srcW))))
+	} else {
+		dstH = maxDim
+		dstW = max(1, int(math.Round(float64(srcW)*float64(maxDim)/float64(srcH))))
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		srcY := b.Min.Y + (y * srcH / dstH)
+		for x := 0; x < dstW; x++ {
+			srcX := b.Min.X + (x * srcW / dstW)
+			dst.Set(x, y, src.At(srcX, srcY))
+		}
+	}
+	return dst
+}

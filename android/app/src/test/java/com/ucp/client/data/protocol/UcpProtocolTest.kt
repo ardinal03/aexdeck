@@ -1,14 +1,15 @@
 package com.ucp.client.data.protocol
 
 import com.ucp.client.data.crypto.Ed25519Crypto
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class UcpProtocolTest {
   @Test
@@ -75,6 +76,55 @@ class UcpProtocolTest {
     assertTrue(parsed.available)
     assertEquals("Headphones", parsed.sinkName)
     assertEquals(65, parsed.lastNonZeroVolume)
+  }
+
+  @Test
+  fun mediaStateAndVolumeStateParsersAreMutuallyExclusive() {
+    val mediaJson = """
+      {
+        "available": true,
+        "has_active_player": true,
+        "player_id": "org.mpris.MediaPlayer2.spotify",
+        "player_name": "Spotify",
+        "title": "Midnight City",
+        "artist": "M83",
+        "playback_status": "Playing",
+        "can_play": true,
+        "can_pause": true,
+        "can_go_next": true,
+        "can_go_previous": true,
+        "can_seek": true,
+        "artwork_id": "abcd1234",
+        "artwork_url": "https://i.scdn.co/image/test",
+        "artwork_inline": false,
+        "players": [
+          {"player_id": "org.mpris.MediaPlayer2.spotify", "player_name": "Spotify", "playback_status": "Playing"}
+        ]
+      }
+    """.trimIndent()
+
+    // Media JSON must never collide with volume parser
+    assertNull(UcpProtocol.parseVolumeStateJson(mediaJson))
+
+    val media = UcpProtocol.parseMediaStateJson(mediaJson)
+    assertNotNull(media)
+    assertTrue(media!!.hasActivePlayer)
+    assertEquals("Spotify", media.playerName)
+    assertEquals("Midnight City", media.title)
+    assertEquals(1, media.players.size)
+
+    // Volume JSON must never collide with media parser
+    val volJson = """{"volume":50,"muted":false,"available":true}"""
+    assertNull(UcpProtocol.parseMediaStateJson(volJson))
+
+    // Artwork payload round-trip
+    val art = UcpProtocol.parseMediaArtworkJson(
+      """{"artwork_id":"abcd1234","mime_type":"image/jpeg","data_base64":"AQID"}""",
+    )
+    assertNotNull(art)
+    assertEquals("abcd1234", art!!.artworkId)
+    assertEquals("image/jpeg", art.mimeType)
+    assertEquals("AQID", art.dataBase64)
   }
 
   @Test

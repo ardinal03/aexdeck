@@ -8,18 +8,10 @@ import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
+import com.ucp.client.domain.model.MediaPlaybackStatus
+import com.ucp.client.domain.model.MediaPlayerSummary
+import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
-import java.io.IOException
-import java.net.InetSocketAddress
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import javax.inject.Inject
-import javax.inject.Singleton
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +30,32 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import timber.log.Timber
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.inject.Inject
+import javax.inject.Singleton
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import kotlin.collections.filter
+import kotlin.collections.map
+import kotlin.collections.take
+import kotlin.collections.toTypedArray
+import kotlin.io.inputStream
+import kotlin.io.outputStream
+import kotlin.math.abs
+import kotlin.sequences.take
+import kotlin.text.Charsets
+import kotlin.text.compareTo
+import kotlin.text.ifBlank
+import kotlin.text.isBlank
+import kotlin.text.isNotBlank
+import kotlin.text.orEmpty
+import kotlin.text.take
+import kotlin.text.toByteArray
 
 @Singleton
 class UcpTlsClient @Inject constructor(
@@ -50,6 +68,9 @@ class UcpTlsClient @Inject constructor(
 
   private val _volumeState = MutableStateFlow(VolumeState())
   val volumeState: StateFlow<VolumeState> = _volumeState.asStateFlow()
+
+  private val _mediaState = MutableStateFlow(MediaState())
+  val mediaState: StateFlow<MediaState> = _mediaState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -195,6 +216,7 @@ class UcpTlsClient @Inject constructor(
     tlsSocket.keepAlive = true
     lastConnectedAtMs = System.currentTimeMillis()
     _volumeState.value = VolumeState()
+    _mediaState.value = MediaState()
     _state.value = ConnectionState.Connected(host, resp.hostId)
     Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
     startReaderLoop(tlsSocket)
@@ -220,11 +242,15 @@ class UcpTlsClient @Inject constructor(
               )
               if (result.success && result.output.isNotBlank()) {
                 UcpProtocol.parseVolumeStateJson(result.output)?.let(::publishVolumeDto)
+                UcpProtocol.parseMediaStateJson(result.output)?.let(::publishMediaDto)
               }
               pendingMacro?.complete(result)
             }
             UcpProtocol.TYPE_VOLUME_STATE -> {
               UcpProtocol.parseVolumeState(env.payload)?.let(::publishVolumeDto)
+            }
+            UcpProtocol.TYPE_MEDIA_STATE -> {
+              UcpProtocol.parseMediaState(env.payload)?.let(::publishMediaDto)
             }
           }
         }
@@ -250,6 +276,36 @@ class UcpTlsClient @Inject constructor(
       available = dto.available,
       sinkName = dto.sinkName,
       lastNonZeroVolume = dto.lastNonZeroVolume,
+      synced = true,
+    )
+  }
+
+  private fun publishMediaDto(dto: UcpProtocol.MediaStateDto) {
+    _mediaState.value = MediaState(
+      available = dto.available,
+      hasActivePlayer = dto.hasActivePlayer,
+      playerId = dto.playerId,
+      playerName = dto.playerName,
+      desktopEntry = dto.desktopEntry,
+      title = dto.title,
+      artist = dto.artist,
+      album = dto.album,
+      playbackStatus = MediaPlaybackStatus.fromWire(dto.playbackStatus),
+      canPlay = dto.canPlay,
+      canPause = dto.canPause,
+      canGoNext = dto.canGoNext,
+      canGoPrevious = dto.canGoPrevious,
+      canSeek = dto.canSeek,
+      artworkId = dto.artworkId,
+      artworkUrl = dto.artworkUrl,
+      artworkInline = dto.artworkInline,
+      players = dto.players.map { p ->
+        MediaPlayerSummary(
+          playerId = p.playerId,
+          playerName = p.playerName,
+          playbackStatus = MediaPlaybackStatus.fromWire(p.playbackStatus),
+        )
+      },
       synced = true,
     )
   }

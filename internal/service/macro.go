@@ -10,7 +10,11 @@ import (
 )
 
 func executeMacro(action, macroID string) (string, error) {
-	return executeMacroWithVolume(action, macroID, nil, nil)
+	return executeMacroWithControllers(action, macroID, nil, nil, nil)
+}
+
+func executeMacroWithVolume(action, macroID string, params json.RawMessage, volumeCtrl *VolumeController) (string, error) {
+	return executeMacroWithControllers(action, macroID, params, volumeCtrl, nil)
 }
 
 type volumeSetParams struct {
@@ -21,7 +25,24 @@ type volumeSetMuteParams struct {
 	Muted bool `json:"muted"`
 }
 
-func executeMacroWithVolume(action, macroID string, params json.RawMessage, volumeCtrl *VolumeController) (string, error) {
+type mediaSeekRelativeParams struct {
+	OffsetUs int64 `json:"offset_us"`
+}
+
+type mediaSelectPlayerParams struct {
+	PlayerID string `json:"player_id"`
+}
+
+type mediaGetArtworkParams struct {
+	ArtworkID string `json:"artwork_id"`
+}
+
+func executeMacroWithControllers(
+	action, macroID string,
+	params json.RawMessage,
+	volumeCtrl *VolumeController,
+	mediaCtrl *MediaController,
+) (string, error) {
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -97,6 +118,113 @@ func executeMacroWithVolume(action, macroID string, params json.RawMessage, volu
 			return "", err
 		}
 		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_get":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		state := mediaCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_play_pause":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		state, err := mediaCtrl.PlayPause(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_next":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		state, err := mediaCtrl.Next(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_previous":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		state, err := mediaCtrl.Previous(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_seek_relative":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		var req mediaSeekRelativeParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid media_seek_relative params: %w", err)
+		}
+		state, err := mediaCtrl.SeekRelative(ctx, req.OffsetUs)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_select_player":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		var req mediaSelectPlayerParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid media_select_player params: %w", err)
+		}
+		state, err := mediaCtrl.SelectPlayer(ctx, req.PlayerID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "media_get_artwork":
+		if mediaCtrl == nil {
+			return "", fmt.Errorf("media controller unavailable")
+		}
+		var req mediaGetArtworkParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid media_get_artwork params: %w", err)
+		}
+		art, err := mediaCtrl.GetArtwork(ctx, req.ArtworkID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(art)
 		if err != nil {
 			return "", err
 		}

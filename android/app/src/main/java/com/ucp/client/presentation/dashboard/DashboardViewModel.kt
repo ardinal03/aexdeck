@@ -4,17 +4,25 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.MediaNextUseCase
+import com.ucp.client.domain.usecase.MediaPreviousUseCase
+import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
 import com.ucp.client.domain.usecase.PingHostUseCase
+import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
+import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
+import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -27,28 +35,77 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import javax.inject.Inject
 
 data class DashboardUiState(
   val connectionState: ConnectionState = ConnectionState.Disconnected,
   val isLocalNetworkAvailable: Boolean = true,
   val volumeState: VolumeState = VolumeState(),
   val isDraggingVolume: Boolean = false,
+  val mediaState: MediaState = MediaState(),
+  val mediaArtworkBytes: ByteArray? = null,
+  val mediaArtworkBytesId: String = "",
+  val pendingMediaSeekSeconds: Int = 0,
+  val mediaSeekPulseKey: Int = 0,
   val macroTiles: ImmutableList<MacroTile> = persistentListOf(),
   val lastPingMs: Long? = null,
   val executingTileId: String? = null,
   val lastMessage: String = "Connected",
-)
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is DashboardUiState) return false
+    return connectionState == other.connectionState &&
+      isLocalNetworkAvailable == other.isLocalNetworkAvailable &&
+      volumeState == other.volumeState &&
+      isDraggingVolume == other.isDraggingVolume &&
+      mediaState == other.mediaState &&
+      (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
+      mediaArtworkBytesId == other.mediaArtworkBytesId &&
+      pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
+      mediaSeekPulseKey == other.mediaSeekPulseKey &&
+      macroTiles == other.macroTiles &&
+      lastPingMs == other.lastPingMs &&
+      executingTileId == other.executingTileId &&
+      lastMessage == other.lastMessage
+  }
+
+  override fun hashCode(): Int {
+    var result = connectionState.hashCode()
+    result = 31 * result + isLocalNetworkAvailable.hashCode()
+    result = 31 * result + volumeState.hashCode()
+    result = 31 * result + isDraggingVolume.hashCode()
+    result = 31 * result + mediaState.hashCode()
+    result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
+    result = 31 * result + mediaArtworkBytesId.hashCode()
+    result = 31 * result + pendingMediaSeekSeconds
+    result = 31 * result + mediaSeekPulseKey
+    result = 31 * result + macroTiles.hashCode()
+    result = 31 * result + (lastPingMs?.hashCode() ?: 0)
+    result = 31 * result + (executingTileId?.hashCode() ?: 0)
+    result = 31 * result + lastMessage.hashCode()
+    return result
+  }
+}
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
   private val connectionRepository: ConnectionRepository,
   private val macroRepository: MacroRepository,
+  private val mediaRepository: MediaRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
   private val refreshVolumeUseCase: RefreshVolumeUseCase,
   private val setVolumeUseCase: SetVolumeUseCase,
   private val toggleMuteUseCase: ToggleMuteUseCase,
+  private val refreshMediaUseCase: RefreshMediaUseCase,
+  private val toggleMediaPlayPauseUseCase: ToggleMediaPlayPauseUseCase,
+  private val mediaNextUseCase: MediaNextUseCase,
+  private val mediaPreviousUseCase: MediaPreviousUseCase,
+  private val mediaSeekRelativeUseCase: MediaSeekRelativeUseCase,
+  private val selectMediaPlayerUseCase: SelectMediaPlayerUseCase,
+  private val getMediaArtworkUseCase: GetMediaArtworkUseCase,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
@@ -56,6 +113,7 @@ class DashboardViewModel @Inject constructor(
       connectionState = connectionRepository.connectionState.value,
       isLocalNetworkAvailable = connectionRepository.isLocalNetworkAvailable.value,
       volumeState = macroRepository.volumeState.value,
+      mediaState = mediaRepository.mediaState.value,
     ),
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -65,6 +123,16 @@ class DashboardViewModel @Inject constructor(
   private var muteToggleJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
+
+  private var mediaArtworkJob: Job? = null
+  private var seekDebounceJob: Job? = null
+  private var seekDispatchJob: Job? = null
+  private var seekBadgeClearJob: Job? = null
+  private var pendingSeekDeltaSec: Int = 0
+  private var queuedSeekDeltaSec: Int = 0
+  private var seekTrackFingerprint: String = ""
+  private var lastLoadedArtworkId: String = ""
+  private var fallbackAttemptedArtworkId: String = ""
 
   private var desiredVolume: Int? = null
   private var lastConfirmedVolume: Int? = macroRepository.volumeState.value
@@ -86,6 +154,7 @@ class DashboardViewModel @Inject constructor(
       connectionRepository.connectionState.collect { state ->
         if (state !is ConnectionState.Connected) {
           resetVolumeInteractionState()
+          resetMediaInteractionState()
         }
         _uiState.update { current ->
           current.copy(
@@ -96,6 +165,7 @@ class DashboardViewModel @Inject constructor(
         }
         if (state is ConnectionState.Connected) {
           refreshVolume()
+          refreshMedia()
         }
       }
     }
@@ -115,6 +185,23 @@ class DashboardViewModel @Inject constructor(
         _uiState.update { current ->
           current.copy(volumeState = remoteVolume)
         }
+      }
+    }
+
+    viewModelScope.launch {
+      mediaRepository.mediaState.collect { remoteMedia ->
+        val nextFingerprint = mediaTrackFingerprint(remoteMedia)
+        if (
+          !remoteMedia.hasActivePlayer ||
+          !remoteMedia.canSeek ||
+          (seekTrackFingerprint.isNotEmpty() && nextFingerprint != seekTrackFingerprint)
+        ) {
+          cancelPendingMediaSeek()
+        }
+        _uiState.update { current ->
+          current.copy(mediaState = remoteMedia)
+        }
+        syncMediaArtwork(remoteMedia)
       }
     }
   }
@@ -141,6 +228,7 @@ class DashboardViewModel @Inject constructor(
   fun disconnect() {
     viewModelScope.launch {
       resetVolumeInteractionState()
+      resetMediaInteractionState()
       _uiState.update { it.copy(isDraggingVolume = false) }
       disconnectHostUseCase()
     }
@@ -191,6 +279,220 @@ class DashboardViewModel @Inject constructor(
         }
       }
     }
+  }
+
+  fun refreshMedia() {
+    viewModelScope.launch {
+      val res = refreshMediaUseCase()
+      if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+        _uiState.update {
+          it.copy(mediaState = it.mediaState.copy(available = false, hasActivePlayer = false, synced = true))
+        }
+      }
+    }
+  }
+
+  fun toggleMediaPlayPause() {
+    val media = _uiState.value.mediaState
+    if (!media.available) {
+      refreshMedia()
+      return
+    }
+    if (!media.hasActivePlayer || !media.canTogglePlayPause) return
+
+    viewModelScope.launch {
+      val res = toggleMediaPlayPauseUseCase()
+      if (!res.success) {
+        _uiState.update { it.copy(lastMessage = "Media play/pause failed: ${res.error}") }
+      }
+    }
+  }
+
+  fun mediaNext() {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canGoNext) return
+    cancelPendingMediaSeek()
+
+    viewModelScope.launch {
+      val res = mediaNextUseCase()
+      if (!res.success) {
+        _uiState.update { it.copy(lastMessage = "Next track failed: ${res.error}") }
+      }
+    }
+  }
+
+  fun mediaPrevious() {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canGoPrevious) return
+    cancelPendingMediaSeek()
+
+    viewModelScope.launch {
+      val res = mediaPreviousUseCase()
+      if (!res.success) {
+        _uiState.update { it.copy(lastMessage = "Previous track failed: ${res.error}") }
+      }
+    }
+  }
+
+  fun mediaRewind10s() {
+    accumulateMediaSeek(-MEDIA_SEEK_STEP_SECONDS)
+  }
+
+  fun mediaForward10s() {
+    accumulateMediaSeek(MEDIA_SEEK_STEP_SECONDS)
+  }
+
+  private fun accumulateMediaSeek(deltaSeconds: Int) {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canSeek) return
+
+    seekBadgeClearJob?.cancel()
+    seekBadgeClearJob = null
+    seekTrackFingerprint = mediaTrackFingerprint(media)
+    pendingSeekDeltaSec += deltaSeconds
+
+    if (pendingSeekDeltaSec == 0) {
+      // Opposite taps netted back to 0s -> cancel burst with zero RPCs sent.
+      seekDebounceJob?.cancel()
+      seekDebounceJob = null
+      _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+      return
+    }
+
+    val displayDelta = pendingSeekDeltaSec
+    _uiState.update { current ->
+      current.copy(
+        pendingMediaSeekSeconds = displayDelta,
+        mediaSeekPulseKey = current.mediaSeekPulseKey + 1,
+      )
+    }
+
+    seekDebounceJob?.cancel()
+    seekDebounceJob = viewModelScope.launch {
+      delay(MEDIA_SEEK_DEBOUNCE_MS)
+      val commitSec = pendingSeekDeltaSec
+      pendingSeekDeltaSec = 0
+      seekDebounceJob = null
+      if (commitSec == 0) return@launch
+
+      queuedSeekDeltaSec += commitSec
+      ensureMediaSeekDispatchLoopRunning()
+    }
+  }
+
+  private fun ensureMediaSeekDispatchLoopRunning() {
+    if (seekDispatchJob?.isActive == true) return
+    seekDispatchJob = viewModelScope.launch {
+      while (queuedSeekDeltaSec != 0) {
+        val batchSec = queuedSeekDeltaSec
+        queuedSeekDeltaSec = 0
+        val res = mediaSeekRelativeUseCase(batchSec.toLong() * 1_000_000L)
+        if (!res.success) {
+          _uiState.update { it.copy(lastMessage = "Seek failed: ${res.error}") }
+        }
+      }
+      seekDispatchJob = null
+
+      // Hold the committed delta briefly for clean visual fade-out unless a new burst started.
+      if (pendingSeekDeltaSec == 0 && queuedSeekDeltaSec == 0) {
+        seekBadgeClearJob?.cancel()
+        seekBadgeClearJob = viewModelScope.launch {
+          delay(MEDIA_SEEK_BADGE_HOLD_MS)
+          if (pendingSeekDeltaSec == 0 && queuedSeekDeltaSec == 0) {
+            _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+          }
+          seekBadgeClearJob = null
+        }
+      }
+    }
+  }
+
+  private fun cancelPendingMediaSeek() {
+    seekDebounceJob?.cancel()
+    seekDebounceJob = null
+    seekBadgeClearJob?.cancel()
+    seekBadgeClearJob = null
+    pendingSeekDeltaSec = 0
+    queuedSeekDeltaSec = 0
+    seekTrackFingerprint = ""
+    if (_uiState.value.pendingMediaSeekSeconds != 0) {
+      _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+    }
+  }
+
+  private fun mediaTrackFingerprint(media: MediaState): String =
+    "${media.playerId}|${media.title}|${media.artist}"
+
+  fun selectMediaPlayer(playerId: String) {
+    if (playerId.isBlank() || playerId == _uiState.value.mediaState.playerId) return
+    cancelPendingMediaSeek()
+
+    viewModelScope.launch {
+      val res = selectMediaPlayerUseCase(playerId)
+      if (!res.success) {
+        _uiState.update { it.copy(lastMessage = "Switch player failed: ${res.error}") }
+      }
+    }
+  }
+
+  fun onMediaArtworkUrlLoadFailed(artworkId: String) {
+    if (artworkId.isBlank() || artworkId == fallbackAttemptedArtworkId) return
+    val current = _uiState.value.mediaState
+    if (current.artworkId != artworkId) return
+    fallbackAttemptedArtworkId = artworkId
+    fetchMediaArtworkFromHost(artworkId)
+  }
+
+  private fun syncMediaArtwork(media: MediaState) {
+    val id = media.artworkId
+    if (!media.hasActivePlayer || id.isBlank()) {
+      mediaArtworkJob?.cancel()
+      mediaArtworkJob = null
+      lastLoadedArtworkId = ""
+      fallbackAttemptedArtworkId = ""
+      if (_uiState.value.mediaArtworkBytes != null || _uiState.value.mediaArtworkBytesId.isNotEmpty()) {
+        _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+      }
+      return
+    }
+
+    if (id == lastLoadedArtworkId) return
+    lastLoadedArtworkId = id
+    fallbackAttemptedArtworkId = ""
+
+    if (media.artworkInline) {
+      fetchMediaArtworkFromHost(id)
+    } else {
+      mediaArtworkJob?.cancel()
+      mediaArtworkJob = null
+      _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+    }
+  }
+
+  private fun fetchMediaArtworkFromHost(artworkId: String) {
+    mediaArtworkJob?.cancel()
+    mediaArtworkJob = viewModelScope.launch {
+      val art = getMediaArtworkUseCase(artworkId)
+      if (_uiState.value.mediaState.artworkId != artworkId) return@launch
+      if (art != null && art.bytes.isNotEmpty()) {
+        _uiState.update {
+          it.copy(
+            mediaArtworkBytes = art.bytes,
+            mediaArtworkBytesId = artworkId,
+          )
+        }
+      } else {
+        _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+      }
+    }
+  }
+
+  private fun resetMediaInteractionState() {
+    cancelPendingMediaSeek()
+    mediaArtworkJob?.cancel()
+    mediaArtworkJob = null
+    lastLoadedArtworkId = ""
+    fallbackAttemptedArtworkId = ""
   }
 
   fun onVolumeSliderChange(rawLevel: Int) {
@@ -421,5 +723,8 @@ class DashboardViewModel @Inject constructor(
     const val VOLUME_MIN_DISPATCH_INTERVAL_MS = 25L
     const val VOLUME_SETTLE_GRACE_MS = 220L
     const val DEFAULT_FALLBACK_VOLUME = 50
+    const val MEDIA_SEEK_STEP_SECONDS = 10
+    const val MEDIA_SEEK_DEBOUNCE_MS = 380L
+    const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
   }
 }

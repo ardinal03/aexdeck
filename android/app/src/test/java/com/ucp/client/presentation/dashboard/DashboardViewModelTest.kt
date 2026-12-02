@@ -4,14 +4,26 @@ import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.MediaArtwork
+import com.ucp.client.domain.model.MediaPlaybackStatus
+import com.ucp.client.domain.model.MediaPlayerSummary
+import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.MediaNextUseCase
+import com.ucp.client.domain.usecase.MediaPreviousUseCase
+import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
 import com.ucp.client.domain.usecase.PingHostUseCase
+import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
+import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
+import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -42,10 +54,12 @@ class DashboardViewModelTest {
   private lateinit var connectionStateFlow: MutableStateFlow<ConnectionState>
   private lateinit var networkFlow: MutableStateFlow<Boolean>
   private lateinit var volumeFlow: MutableStateFlow<VolumeState>
+  private lateinit var mediaFlow: MutableStateFlow<MediaState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
   private lateinit var macroRepo: MacroRepository
+  private lateinit var mediaRepo: MediaRepository
 
   @Before
   fun setUp() {
@@ -54,23 +68,33 @@ class DashboardViewModelTest {
     connectionStateFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
     networkFlow = MutableStateFlow(true)
     volumeFlow = MutableStateFlow(VolumeState(volume = 60, muted = false, available = true, lastNonZeroVolume = 60, synced = true))
+    mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
-        MacroTile("t2", "Media", "Coming soon", "", "media", 1, false),
+        MacroTile("t2", "Display", "Coming soon", "", "display", 1, false),
       ),
     )
 
     connectionRepo = mockk(relaxed = true)
     macroRepo = mockk(relaxed = true)
+    mediaRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { macroRepo.volumeState } returns volumeFlow
     every { macroRepo.observeMacroTiles() } returns tilesFlow
+    every { mediaRepo.mediaState } returns mediaFlow
     coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
     coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.toggleMute() } returns MacroResult(success = true)
+    coEvery { mediaRepo.refreshMedia() } returns MacroResult(success = true)
+    coEvery { mediaRepo.playPause() } returns MacroResult(success = true)
+    coEvery { mediaRepo.next() } returns MacroResult(success = true)
+    coEvery { mediaRepo.previous() } returns MacroResult(success = true)
+    coEvery { mediaRepo.seekRelative(any()) } returns MacroResult(success = true)
+    coEvery { mediaRepo.selectPlayer(any()) } returns MacroResult(success = true)
+    coEvery { mediaRepo.getArtwork(any()) } returns null
   }
 
   @After
@@ -81,12 +105,20 @@ class DashboardViewModelTest {
   private fun createViewModel(): DashboardViewModel = DashboardViewModel(
     connectionRepository = connectionRepo,
     macroRepository = macroRepo,
+    mediaRepository = mediaRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
     refreshVolumeUseCase = RefreshVolumeUseCase(macroRepo),
     setVolumeUseCase = SetVolumeUseCase(macroRepo),
     toggleMuteUseCase = ToggleMuteUseCase(macroRepo),
+    refreshMediaUseCase = RefreshMediaUseCase(mediaRepo),
+    toggleMediaPlayPauseUseCase = ToggleMediaPlayPauseUseCase(mediaRepo),
+    mediaNextUseCase = MediaNextUseCase(mediaRepo),
+    mediaPreviousUseCase = MediaPreviousUseCase(mediaRepo),
+    mediaSeekRelativeUseCase = MediaSeekRelativeUseCase(mediaRepo),
+    selectMediaPlayerUseCase = SelectMediaPlayerUseCase(mediaRepo),
+    getMediaArtworkUseCase = GetMediaArtworkUseCase(mediaRepo),
   )
 
   @Test
@@ -315,5 +347,250 @@ class DashboardViewModelTest {
 
     advanceUntilIdle()
     coVerify { macroRepo.reorderMacroTiles(listOf("t2", "t1")) }
+  }
+
+  @Test
+  fun mediaRapidSeekTapsPoolIntoSingleRelativeSeekAfter380ms() = runTest(testDispatcher) {
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.spotify",
+      playerName = "Spotify",
+      title = "Track 1",
+      playbackStatus = MediaPlaybackStatus.PLAYING,
+      canPlay = true,
+      canPause = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Tap +10s 3x rapidly (150ms apart) -> accumulates to +30s with zero RPCs sent yet
+    vm.mediaForward10s()
+    assertEquals(10, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceTimeBy(150)
+
+    vm.mediaForward10s()
+    assertEquals(20, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceTimeBy(150)
+
+    vm.mediaForward10s()
+    assertEquals(30, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceTimeBy(379)
+    coVerify(exactly = 0) { mediaRepo.seekRelative(any()) }
+
+    // Cross the 380ms trailing debounce threshold -> exactly 1 RPC for +30s
+    advanceTimeBy(2)
+    coVerify(exactly = 1) { mediaRepo.seekRelative(30_000_000L) }
+
+    // Badge clears smoothly after post-commit hold window
+    advanceUntilIdle()
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+  }
+
+  @Test
+  fun mediaSeekPoolingNetAlgebraAndZeroCancellation() = runTest(testDispatcher) {
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.chromium",
+      playerName = "Chromium",
+      title = "YouTube Video",
+      playbackStatus = MediaPlaybackStatus.PLAYING,
+      canPlay = true,
+      canPause = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // +10s then -10s nets to 0 -> immediately cancels with 0 RPCs
+    vm.mediaForward10s()
+    assertEquals(10, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceTimeBy(100)
+    vm.mediaRewind10s()
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceUntilIdle()
+    coVerify(exactly = 0) { mediaRepo.seekRelative(any()) }
+
+    // +10s x3 then -10s -> nets to +20s and sends 1x +20s
+    vm.mediaForward10s()
+    vm.mediaForward10s()
+    vm.mediaForward10s()
+    vm.mediaRewind10s()
+    assertEquals(20, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { mediaRepo.seekRelative(20_000_000L) }
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+  }
+
+  @Test
+  fun mediaPendingSeekCancelsOnNextTrackOrRemoteTrackChange() = runTest(testDispatcher) {
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.spotify",
+      playerName = "Spotify",
+      title = "Song A",
+      artist = "Artist A",
+      playbackStatus = MediaPlaybackStatus.PLAYING,
+      canPlay = true,
+      canPause = true,
+      canGoNext = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Start +20s burst, then tap Next before 380ms expires -> seek must be cancelled
+    vm.mediaForward10s()
+    vm.mediaForward10s()
+    assertEquals(20, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceTimeBy(120)
+    vm.mediaNext()
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { mediaRepo.next() }
+    coVerify(exactly = 0) { mediaRepo.seekRelative(any()) }
+
+    // Start -20s burst, then remote track changes -> seek must be cancelled
+    vm.mediaRewind10s()
+    vm.mediaRewind10s()
+    assertEquals(-20, vm.uiState.value.pendingMediaSeekSeconds)
+    mediaFlow.value = mediaFlow.value.copy(title = "Song B")
+    advanceUntilIdle()
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+    coVerify(exactly = 0) { mediaRepo.seekRelative(any()) }
+  }
+
+  @Test
+  fun mediaSeekBackToBackBurstsWhileInFlightDispatchSequentially() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Long>()
+    coEvery { mediaRepo.seekRelative(any()) } coAnswers {
+      dispatched += firstArg<Long>()
+      delay(450)
+      MacroResult(success = true)
+    }
+
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.vlc",
+      playerName = "VLC",
+      title = "Movie",
+      playbackStatus = MediaPlaybackStatus.PLAYING,
+      canPlay = true,
+      canPause = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Burst #1: +30s
+    vm.mediaForward10s()
+    vm.mediaForward10s()
+    vm.mediaForward10s()
+    advanceTimeBy(385)
+    assertEquals(listOf(30_000_000L), dispatched)
+
+    // While Burst #1 (450ms RPC) is still in-flight, trigger Burst #2 (-20s)
+    vm.mediaRewind10s()
+    vm.mediaRewind10s()
+    assertEquals(-20, vm.uiState.value.pendingMediaSeekSeconds)
+
+    advanceUntilIdle()
+    assertEquals(listOf(30_000_000L, -20_000_000L), dispatched)
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+  }
+
+  @Test
+  fun mediaCapabilitiesGuardControlsAndSwitchPlayerWorks() = runTest(testDispatcher) {
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.firefox",
+      playerName = "Firefox",
+      title = "YouTube Live",
+      playbackStatus = MediaPlaybackStatus.PAUSED,
+      canPlay = true,
+      canPause = true,
+      canGoNext = false,
+      canGoPrevious = false,
+      canSeek = false,
+      players = listOf(
+        MediaPlayerSummary("org.mpris.MediaPlayer2.firefox", "Firefox", MediaPlaybackStatus.PAUSED),
+        MediaPlayerSummary("org.mpris.MediaPlayer2.spotify", "Spotify", MediaPlaybackStatus.PAUSED),
+      ),
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Disabled capabilities must not dispatch RPCs
+    vm.mediaNext()
+    vm.mediaPrevious()
+    vm.mediaRewind10s()
+    vm.mediaForward10s()
+    advanceUntilIdle()
+    coVerify(exactly = 0) { mediaRepo.next() }
+    coVerify(exactly = 0) { mediaRepo.previous() }
+    coVerify(exactly = 0) { mediaRepo.seekRelative(any()) }
+
+    // Allowed Play/Pause and Player Switch dispatch normally
+    vm.toggleMediaPlayPause()
+    vm.selectMediaPlayer("org.mpris.MediaPlayer2.spotify")
+    advanceUntilIdle()
+    coVerify(exactly = 1) { mediaRepo.playPause() }
+    coVerify(exactly = 1) { mediaRepo.selectPlayer("org.mpris.MediaPlayer2.spotify") }
+  }
+
+  @Test
+  fun mediaInlineArtworkAndUrlFallbackFetchFromHostOnce() = runTest(testDispatcher) {
+    val thumbBytes = byteArrayOf(1, 2, 3, 4)
+    coEvery { mediaRepo.getArtwork("local-hash") } returns MediaArtwork("local-hash", "image/jpeg", thumbBytes)
+    coEvery { mediaRepo.getArtwork("remote-hash") } returns MediaArtwork("remote-hash", "image/jpeg", thumbBytes)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Inline local file:// artwork auto-fetches from host
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.chromium",
+      playerName = "Chromium",
+      playbackStatus = MediaPlaybackStatus.PAUSED,
+      artworkId = "local-hash",
+      artworkInline = true,
+      synced = true,
+    )
+    advanceUntilIdle()
+    coVerify(exactly = 1) { mediaRepo.getArtwork("local-hash") }
+    assertEquals("local-hash", vm.uiState.value.mediaArtworkBytesId)
+    assertTrue(vm.uiState.value.mediaArtworkBytes?.contentEquals(thumbBytes) == true)
+
+    // Remote https:// URL does not fetch from host unless Coil reports load failure
+    mediaFlow.value = mediaFlow.value.copy(
+      artworkId = "remote-hash",
+      artworkUrl = "https://i.scdn.co/image/test",
+      artworkInline = false,
+    )
+    advanceUntilIdle()
+    coVerify(exactly = 0) { mediaRepo.getArtwork("remote-hash") }
+
+    vm.onMediaArtworkUrlLoadFailed("remote-hash")
+    vm.onMediaArtworkUrlLoadFailed("remote-hash") // duplicate failure must not re-fetch
+    advanceUntilIdle()
+    coVerify(exactly = 1) { mediaRepo.getArtwork("remote-hash") }
+    assertEquals("remote-hash", vm.uiState.value.mediaArtworkBytesId)
   }
 }

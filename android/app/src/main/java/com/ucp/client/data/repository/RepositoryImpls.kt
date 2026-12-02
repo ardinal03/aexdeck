@@ -20,15 +20,16 @@ import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.MediaArtwork
+import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +39,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import org.bouncycastle.util.encoders.Base64
+import javax.inject.Inject
+import javax.inject.Singleton
 
 @Singleton
 class DiscoveryRepositoryImpl @Inject constructor(
@@ -99,6 +103,8 @@ class MacroRepositoryImpl @Inject constructor(
   override suspend fun ensureDefaultTiles() = withContext(ioDispatcher) {
     if (macroTileDao.count() == 0) {
       macroTileDao.upsertAll(UcpDatabase.DEFAULT_TILES)
+    } else {
+      macroTileDao.deleteById(UcpDatabase.OBSOLETE_MEDIA_TILE_ID)
     }
   }
 
@@ -126,6 +132,86 @@ class MacroRepositoryImpl @Inject constructor(
 
   override suspend fun toggleMute(): MacroResult =
     tlsClient.sendMacro(macroId = "volume-toggle-mute", action = "volume_toggle_mute")
+}
+
+@Singleton
+class MediaRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+) : MediaRepository {
+  override val mediaState: StateFlow<MediaState> = tlsClient.mediaState
+
+  private val artworkCacheLock = Any()
+  private val artworkCache = LinkedHashMap<String, MediaArtwork>(MAX_ARTWORK_CACHE_ENTRIES, 0.75f, true)
+
+  override suspend fun refreshMedia(): MacroResult =
+    tlsClient.sendMacro(macroId = "media-get", action = "media_get")
+
+  override suspend fun playPause(): MacroResult =
+    tlsClient.sendMacro(macroId = "media-play-pause", action = "media_play_pause")
+
+  override suspend fun next(): MacroResult =
+    tlsClient.sendMacro(macroId = "media-next", action = "media_next")
+
+  override suspend fun previous(): MacroResult =
+    tlsClient.sendMacro(macroId = "media-previous", action = "media_previous")
+
+  override suspend fun seekRelative(offsetUs: Long): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "media-seek-relative",
+      action = "media_seek_relative",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.MediaSeekRelativeParamsDto(offsetUs = offsetUs),
+      ),
+    )
+
+  override suspend fun selectPlayer(playerId: String): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "media-select-player",
+      action = "media_select_player",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.MediaSelectPlayerParamsDto(playerId = playerId),
+      ),
+    )
+
+  override suspend fun getArtwork(artworkId: String): MediaArtwork? {
+    val cleanId = artworkId.trim()
+    if (cleanId.isEmpty()) return null
+
+    synchronized(artworkCacheLock) {
+      artworkCache[cleanId]?.let { return it }
+    }
+
+    val res = tlsClient.sendMacro(
+      macroId = "media-get-artwork",
+      action = "media_get_artwork",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.MediaGetArtworkParamsDto(artworkId = cleanId),
+      ),
+    )
+    if (!res.success || res.output.isBlank()) return null
+
+    val dto = UcpProtocol.parseMediaArtworkJson(res.output) ?: return null
+    val bytes = runCatching { Base64.decode(dto.dataBase64) }.getOrNull() ?: return null
+    if (bytes.isEmpty()) return null
+
+    val artwork = MediaArtwork(
+      artworkId = dto.artworkId.ifBlank { cleanId },
+      mimeType = dto.mimeType.ifBlank { "image/jpeg" },
+      bytes = bytes,
+    )
+    synchronized(artworkCacheLock) {
+      artworkCache[cleanId] = artwork
+      while (artworkCache.size > MAX_ARTWORK_CACHE_ENTRIES) {
+        val eldest = artworkCache.entries.firstOrNull()?.key ?: break
+        artworkCache.remove(eldest)
+      }
+    }
+    return artwork
+  }
+
+  private companion object {
+    const val MAX_ARTWORK_CACHE_ENTRIES = 24
+  }
 }
 
 @Singleton

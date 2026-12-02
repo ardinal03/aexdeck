@@ -33,6 +33,7 @@ type Background struct {
 	hostIdentity *identity.HostIdentity
 	store        *identity.Store
 	volumeCtrl   *VolumeController
+	mediaCtrl    *MediaController
 	cancelBg     context.CancelFunc
 }
 
@@ -132,6 +133,11 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeVolumeState, state)
 		}
 	})
+	b.mediaCtrl = NewMediaController(NewDBusMPRISBackend(), func(state transport.MediaStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeMediaState, state)
+		}
+	})
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -154,6 +160,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.volumeCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeVolumeState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, mediaCmdTimeout)
+				defer cancel()
+				state := b.mediaCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeMediaState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -162,7 +174,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
-			output, err := executeMacroWithVolume(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl)
+			output, err := executeMacroWithControllers(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl, b.mediaCtrl)
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
 			}
@@ -172,6 +184,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 
 	b.connManager = connmanager.NewManager(hostIdent, store, callbacks)
 	b.volumeCtrl.StartWatcher(bgCtx)
+	b.mediaCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)

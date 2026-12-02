@@ -21,6 +21,7 @@ object UcpProtocol {
   const val TYPE_MACRO_CMD = "macro_cmd"
   const val TYPE_MACRO_RESP = "macro_resp"
   const val TYPE_VOLUME_STATE = "volume_state"
+  const val TYPE_MEDIA_STATE = "media_state"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
@@ -104,6 +105,57 @@ object UcpProtocol {
     val available: Boolean = true,
     @SerialName("sink_name") val sinkName: String = "",
     @SerialName("last_non_zero_volume") val lastNonZeroVolume: Int = 50,
+  )
+
+  @Serializable
+  data class MediaPlayerSummaryDto(
+    @SerialName("player_id") val playerId: String = "",
+    @SerialName("player_name") val playerName: String = "",
+    @SerialName("playback_status") val playbackStatus: String = "",
+  )
+
+  @Serializable
+  data class MediaStateDto(
+    val available: Boolean = true,
+    @SerialName("has_active_player") val hasActivePlayer: Boolean = false,
+    @SerialName("player_id") val playerId: String = "",
+    @SerialName("player_name") val playerName: String = "",
+    @SerialName("desktop_entry") val desktopEntry: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("playback_status") val playbackStatus: String = "Stopped",
+    @SerialName("can_play") val canPlay: Boolean = false,
+    @SerialName("can_pause") val canPause: Boolean = false,
+    @SerialName("can_go_next") val canGoNext: Boolean = false,
+    @SerialName("can_go_previous") val canGoPrevious: Boolean = false,
+    @SerialName("can_seek") val canSeek: Boolean = false,
+    @SerialName("artwork_id") val artworkId: String = "",
+    @SerialName("artwork_url") val artworkUrl: String = "",
+    @SerialName("artwork_inline") val artworkInline: Boolean = false,
+    val players: List<MediaPlayerSummaryDto> = emptyList(),
+  )
+
+  @Serializable
+  data class MediaArtworkDto(
+    @SerialName("artwork_id") val artworkId: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("data_base64") val dataBase64: String = "",
+  )
+
+  @Serializable
+  data class MediaSeekRelativeParamsDto(
+    @SerialName("offset_us") val offsetUs: Long,
+  )
+
+  @Serializable
+  data class MediaSelectPlayerParamsDto(
+    @SerialName("player_id") val playerId: String,
+  )
+
+  @Serializable
+  data class MediaGetArtworkParamsDto(
+    @SerialName("artwork_id") val artworkId: String,
   )
 
   @Serializable
@@ -220,7 +272,7 @@ object UcpProtocol {
 
   fun parseVolumeState(payload: JsonElement?): VolumeStateDto? {
     if (payload == null || payload !is JsonObject) return null
-    if (!payload.containsKey("volume") && !payload.containsKey("available")) return null
+    if (!payload.containsKey("volume") || payload.containsKey("has_active_player")) return null
     return runCatching {
       val raw = json.decodeFromJsonElement(VolumeStateDto.serializer(), payload)
       val clamped = raw.volume.coerceIn(0, 100)
@@ -235,6 +287,25 @@ object UcpProtocol {
   fun parseVolumeStateJson(raw: String): VolumeStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseVolumeState(el)
+  }.getOrNull()
+
+  fun parseMediaState(payload: JsonElement?): MediaStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("has_active_player")) return null
+    return runCatching {
+      json.decodeFromJsonElement(MediaStateDto.serializer(), payload)
+    }.getOrNull()
+  }
+
+  fun parseMediaStateJson(raw: String): MediaStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseMediaState(el)
+  }.getOrNull()
+
+  fun parseMediaArtworkJson(raw: String): MediaArtworkDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("data_base64")) return@runCatching null
+    json.decodeFromJsonElement(MediaArtworkDto.serializer(), el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

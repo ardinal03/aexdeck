@@ -6,6 +6,8 @@ import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.MediaArtwork
+import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +38,17 @@ interface MacroRepository {
   suspend fun refreshVolume(): MacroResult
   suspend fun setVolume(volume: Int): MacroResult
   suspend fun toggleMute(): MacroResult
+}
+
+interface MediaRepository {
+  val mediaState: StateFlow<MediaState>
+  suspend fun refreshMedia(): MacroResult
+  suspend fun playPause(): MacroResult
+  suspend fun next(): MacroResult
+  suspend fun previous(): MacroResult
+  suspend fun seekRelative(offsetUs: Long): MacroResult
+  suspend fun selectPlayer(playerId: String): MacroResult
+  suspend fun getArtwork(artworkId: String): MediaArtwork?
 }
 
 interface PreferencesRepository {

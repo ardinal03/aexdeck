@@ -40,6 +40,74 @@ data class VolumeState(
     get() = if (muted) 0 else volume.coerceIn(0, 100)
 }
 
+enum class MediaPlaybackStatus {
+  PLAYING,
+  PAUSED,
+  STOPPED,
+  ;
+
+  companion object {
+    fun fromWire(raw: String): MediaPlaybackStatus = when (raw.trim().lowercase()) {
+      "playing" -> PLAYING
+      "paused" -> PAUSED
+      else -> STOPPED
+    }
+  }
+}
+
+data class MediaPlayerSummary(
+  val playerId: String,
+  val playerName: String,
+  val playbackStatus: MediaPlaybackStatus = MediaPlaybackStatus.STOPPED,
+)
+
+data class MediaState(
+  val available: Boolean = true,
+  val hasActivePlayer: Boolean = false,
+  val playerId: String = "",
+  val playerName: String = "",
+  val desktopEntry: String = "",
+  val title: String = "",
+  val artist: String = "",
+  val album: String = "",
+  val playbackStatus: MediaPlaybackStatus = MediaPlaybackStatus.STOPPED,
+  val canPlay: Boolean = false,
+  val canPause: Boolean = false,
+  val canGoNext: Boolean = false,
+  val canGoPrevious: Boolean = false,
+  val canSeek: Boolean = false,
+  val artworkId: String = "",
+  val artworkUrl: String = "",
+  val artworkInline: Boolean = false,
+  val players: List<MediaPlayerSummary> = emptyList(),
+  val synced: Boolean = false,
+) {
+  val isPlaying: Boolean
+    get() = playbackStatus == MediaPlaybackStatus.PLAYING
+
+  val canTogglePlayPause: Boolean
+    get() = if (isPlaying) canPause else canPlay
+}
+
+data class MediaArtwork(
+  val artworkId: String,
+  val mimeType: String,
+  val bytes: ByteArray,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is MediaArtwork) return false
+    return artworkId == other.artworkId && mimeType == other.mimeType && bytes.contentEquals(other.bytes)
+  }
+
+  override fun hashCode(): Int {
+    var result = artworkId.hashCode()
+    result = 31 * result + mimeType.hashCode()
+    result = 31 * result + bytes.contentHashCode()
+    return result
+  }
+}
+
 data class AppPreferences(
   val devMode: Boolean = true,
   val manualAddress: String = "",

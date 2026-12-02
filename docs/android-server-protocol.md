@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`.
 
 ## Handshake & Mutual Authentication
 
@@ -66,6 +66,43 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
 
 - **Heartbeat:** `ping` ↔ `pong` (empty or `{}` payload).
 - **`macro_cmd` (Client → Host):**
-  `{"macro_id":"<id>","action":"<allowlisted_action>","params":{...}}` (`params` optional; currently allowlisted: `lock_screen`).
+  `{"macro_id":"<id>","action":"<allowlisted_action>","params":{...}}` (`params` optional).
+  - System actions: `lock_screen`.
+  - Volume actions: `volume_get`, `volume_set` (`{"volume":0..100}`), `volume_toggle_mute`, `volume_set_mute` (`{"muted":bool}`).
+  - Media actions:
+    - `media_get` — returns current `media_state` JSON in `output`.
+    - `media_play_pause` — toggles Play/Pause on the selected MPRIS session.
+    - `media_next` / `media_previous` — skips track when supported.
+    - `media_seek_relative` (`{"offset_us": -10000000 | 10000000}`) — relative seek clamped safely to `[0, duration_us]` when duration is known.
+    - `media_select_player` (`{"player_id":"org.mpris.MediaPlayer2.<name>"}`) — switches active target session when multiple players exist.
+    - `media_get_artwork` (`{"artwork_id":"<hex>"}`) — fetches cached/resolved thumbnail (`{"artwork_id":"<hex>","mime_type":"image/jpeg","data_base64":"..."}`).
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
+- **`volume_state` (Host → Client push):**
+  `{"volume":50,"muted":false,"available":true,"sink_name":"...","last_non_zero_volume":50}`
+- **`media_state` (Host → Client push):**
+  Sent on session start and D-Bus MPRIS events (`NameOwnerChanged`, `PropertiesChanged`):
+  ```json
+  {
+    "available": true,
+    "has_active_player": true,
+    "player_id": "org.mpris.MediaPlayer2.spotify",
+    "player_name": "Spotify",
+    "desktop_entry": "spotify",
+    "title": "Track Title",
+    "artist": "Artist Name",
+    "album": "Album Name",
+    "playback_status": "Playing",
+    "can_play": true,
+    "can_pause": true,
+    "can_go_next": true,
+    "can_go_previous": true,
+    "can_seek": true,
+    "artwork_id": "<16-hex>",
+    "artwork_url": "https://...",
+    "artwork_inline": false,
+    "players": [
+      {"player_id": "org.mpris.MediaPlayer2.spotify", "player_name": "Spotify", "playback_status": "Playing"}
+    ]
+  }
+  ```

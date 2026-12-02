@@ -12,6 +12,7 @@ const (
 	TypeMacroCmd      = "macro_cmd"
 	TypeMacroResp     = "macro_resp"
 	TypeVolumeState   = "volume_state"
+	TypeMediaState    = "media_state"
 )
 
 const (
@@ -77,4 +78,37 @@ type VolumeStatePayload struct {
 	Available         bool   `json:"available"`
 	SinkName          string `json:"sink_name,omitempty"`
 	LastNonZeroVolume int    `json:"last_non_zero_volume,omitempty"`
+}
+
+type MediaPlayerSummary struct {
+	PlayerID       string `json:"player_id"`
+	PlayerName     string `json:"player_name"`
+	PlaybackStatus string `json:"playback_status"`
+}
+
+type MediaStatePayload struct {
+	Available       bool                 `json:"available"`
+	HasActivePlayer bool                 `json:"has_active_player"`
+	PlayerID        string               `json:"player_id,omitempty"`
+	PlayerName      string               `json:"player_name,omitempty"`
+	DesktopEntry    string               `json:"desktop_entry,omitempty"`
+	Title           string               `json:"title,omitempty"`
+	Artist          string               `json:"artist,omitempty"`
+	Album           string               `json:"album,omitempty"`
+	PlaybackStatus  string               `json:"playback_status,omitempty"`
+	CanPlay         bool                 `json:"can_play"`
+	CanPause        bool                 `json:"can_pause"`
+	CanGoNext       bool                 `json:"can_go_next"`
+	CanGoPrevious   bool                 `json:"can_go_previous"`
+	CanSeek         bool                 `json:"can_seek"`
+	ArtworkID       string               `json:"artwork_id,omitempty"`
+	ArtworkURL      string               `json:"artwork_url,omitempty"`
+	ArtworkInline   bool                 `json:"artwork_inline"`
+	Players         []MediaPlayerSummary `json:"players,omitempty"`
+}
+
+type MediaArtworkPayload struct {
+	ArtworkID  string `json:"artwork_id"`
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_base64"`
 }

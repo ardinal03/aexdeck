@@ -62,6 +62,9 @@ interface MacroTileDao {
   @Query("UPDATE macro_tiles SET position = :position WHERE id = :id")
   suspend fun updatePosition(id: String, position: Int)
 
+  @Query("DELETE FROM macro_tiles WHERE id = :id")
+  suspend fun deleteById(id: String)
+
   @Transaction
   suspend fun updateOrder(orderedIds: List<String>) {
     orderedIds.forEachIndexed { index, id ->
@@ -82,6 +85,8 @@ abstract class UcpDatabase : RoomDatabase() {
   companion object {
     const val DB_NAME = "ucp_client.db"
 
+    const val OBSOLETE_MEDIA_TILE_ID = "slot-media"
+
     val DEFAULT_TILES: List<MacroTileEntity> = listOf(
       MacroTileEntity(
         id = "macro-lock-screen",
@@ -93,21 +98,12 @@ abstract class UcpDatabase : RoomDatabase() {
         enabled = true,
       ),
       MacroTileEntity(
-        id = "slot-media",
-        title = "Media Deck",
-        subtitle = "Coming soon",
-        action = "",
-        iconKey = "media",
-        position = 1,
-        enabled = false,
-      ),
-      MacroTileEntity(
         id = "slot-display",
         title = "Display",
         subtitle = "Coming soon",
         action = "",
         iconKey = "display",
-        position = 2,
+        position = 1,
         enabled = false,
       ),
       MacroTileEntity(
@@ -116,7 +112,7 @@ abstract class UcpDatabase : RoomDatabase() {
         subtitle = "Coming soon",
         action = "",
         iconKey = "custom",
-        position = 3,
+        position = 2,
         enabled = false,
       ),
     )

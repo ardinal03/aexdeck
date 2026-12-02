@@ -1,0 +1,349 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"ubuntu-control-panel/internal/transport"
+)
+
+type fakeMediaBackend struct {
+	mu             sync.Mutex
+	listErr        error
+	players        map[string]MediaPlayerSnapshot
+	positions      map[string]int64
+	order          []string
+	playPauseCalls []string
+	nextCalls      []string
+	prevCalls      []string
+	seekCalls      []struct {
+		busName string
+		offset  int64
+	}
+}
+
+func newFakeMediaBackend() *fakeMediaBackend {
+	return &fakeMediaBackend{
+		players:   make(map[string]MediaPlayerSnapshot),
+		positions: make(map[string]int64),
+	}
+}
+
+func (f *fakeMediaBackend) setPlayer(snap MediaPlayerSnapshot) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, exists := f.players[snap.BusName]; !exists {
+		f.order = append(f.order, snap.BusName)
+	}
+	f.players[snap.BusName] = snap
+}
+
+func (f *fakeMediaBackend) removePlayer(busName string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.players, busName)
+	nextOrder := f.order[:0]
+	for _, n := range f.order {
+		if n != busName {
+			nextOrder = append(nextOrder, n)
+		}
+	}
+	f.order = nextOrder
+}
+
+func (f *fakeMediaBackend) ListPlayers(ctx context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := append([]string(nil), f.order...)
+	return out, nil
+}
+
+func (f *fakeMediaBackend) GetPlayerSnapshot(ctx context.Context, busName string) (MediaPlayerSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snap, ok := f.players[busName]
+	if !ok {
+		return MediaPlayerSnapshot{}, errors.New("player vanished")
+	}
+	return snap, nil
+}
+
+func (f *fakeMediaBackend) GetPosition(ctx context.Context, busName string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pos, ok := f.positions[busName]
+	if !ok {
+		return 0, errors.New("position unavailable")
+	}
+	return pos, nil
+}
+
+func (f *fakeMediaBackend) PlayPause(ctx context.Context, busName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.playPauseCalls = append(f.playPauseCalls, busName)
+	if snap, ok := f.players[busName]; ok {
+		if snap.PlaybackStatus == PlaybackStatusPlaying {
+			snap.PlaybackStatus = PlaybackStatusPaused
+		} else {
+			snap.PlaybackStatus = PlaybackStatusPlaying
+		}
+		f.players[busName] = snap
+	}
+	return nil
+}
+
+func (f *fakeMediaBackend) Next(ctx context.Context, busName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextCalls = append(f.nextCalls, busName)
+	return nil
+}
+
+func (f *fakeMediaBackend) Previous(ctx context.Context, busName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prevCalls = append(f.prevCalls, busName)
+	return nil
+}
+
+func (f *fakeMediaBackend) Seek(ctx context.Context, busName string, offsetUs int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seekCalls = append(f.seekCalls, struct {
+		busName string
+		offset  int64
+	}{busName: busName, offset: offsetUs})
+	if snap, ok := f.players[busName]; ok {
+		f.positions[busName] = clampMediaPosition(f.positions[busName]+offsetUs, snap.DurationUs)
+	}
+	return nil
+}
+
+func (f *fakeMediaBackend) Subscribe(ctx context.Context, onEvent func(MediaEvent)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestMediaControllerEmptyAndUnavailable(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	state := ctrl.GetState(ctx)
+	if !state.Available || state.HasActivePlayer {
+		t.Fatalf("expected available empty state, got %+v", state)
+	}
+
+	backend.listErr = errors.New("dbus disconnected")
+	state = ctrl.GetState(ctx)
+	if state.Available || state.HasActivePlayer {
+		t.Fatalf("expected unavailable state, got %+v", state)
+	}
+}
+
+func TestMediaControllerMultiPlayerSelectionAndFallback(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	spotify := MediaPlayerSnapshot{
+		BusName:        "org.mpris.MediaPlayer2.spotify",
+		Identity:       "Spotify",
+		Title:          "Track A",
+		Artist:         "Artist A",
+		PlaybackStatus: PlaybackStatusPaused,
+		CanPlay:        true,
+		CanPause:       true,
+	}
+	chrome := MediaPlayerSnapshot{
+		BusName:        "org.mpris.MediaPlayer2.chromium.instance1",
+		Identity:       "Chromium",
+		Title:          "YouTube Video",
+		Artist:         "Channel",
+		PlaybackStatus: PlaybackStatusPlaying,
+		CanPlay:        true,
+		CanPause:       true,
+	}
+
+	backend.setPlayer(spotify)
+	backend.setPlayer(chrome)
+
+	// Prioritize currently playing player (Chromium)
+	state := ctrl.GetState(ctx)
+	if !state.HasActivePlayer || state.PlayerID != chrome.BusName {
+		t.Fatalf("expected playing Chromium selected, got %q", state.PlayerID)
+	}
+	if len(state.Players) != 2 {
+		t.Fatalf("expected 2 players listed, got %d", len(state.Players))
+	}
+
+	// Pause Chromium -> should remain selected consistently since nothing else is playing
+	chrome.PlaybackStatus = PlaybackStatusPaused
+	backend.setPlayer(chrome)
+	state = ctrl.GetState(ctx)
+	if state.PlayerID != chrome.BusName {
+		t.Fatalf("expected Chromium to remain selected after pause, got %q", state.PlayerID)
+	}
+
+	// Manual switch to Spotify while both are paused
+	state, err := ctrl.SelectPlayer(ctx, spotify.BusName)
+	if err != nil {
+		t.Fatalf("SelectPlayer failed: %v", err)
+	}
+	if state.PlayerID != spotify.BusName {
+		t.Fatalf("expected manual selection Spotify, got %q", state.PlayerID)
+	}
+
+	// Chromium starts playing -> active playback source takes priority
+	chrome.PlaybackStatus = PlaybackStatusPlaying
+	backend.setPlayer(chrome)
+	state = ctrl.GetState(ctx)
+	if state.PlayerID != chrome.BusName {
+		t.Fatalf("expected newly playing Chromium to take focus, got %q", state.PlayerID)
+	}
+
+	// Chromium terminates -> automatically fall back to Spotify
+	backend.removePlayer(chrome.BusName)
+	state = ctrl.GetState(ctx)
+	if !state.HasActivePlayer || state.PlayerID != spotify.BusName {
+		t.Fatalf("expected automatic fallback to Spotify, got %+v", state)
+	}
+}
+
+func TestMediaControllerRelativeSeekBounds(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	bus := "org.mpris.MediaPlayer2.vlc"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "VLC",
+		Title:          "Podcast",
+		PlaybackStatus: PlaybackStatusPlaying,
+		DurationUs:     100_000_000, // 100s
+		CanPlay:        true,
+		CanPause:       true,
+		CanSeek:        true,
+	})
+	backend.positions[bus] = 4_000_000 // 4s
+
+	// Rewind 10s from 4s -> clamped offset must be -4s (never negative)
+	if _, err := ctrl.SeekRelative(ctx, -10_000_000); err != nil {
+		t.Fatalf("SeekRelative rewind failed: %v", err)
+	}
+	if len(backend.seekCalls) != 1 || backend.seekCalls[0].offset != -4_000_000 {
+		t.Fatalf("expected clamped rewind offset -4_000_000, got %+v", backend.seekCalls)
+	}
+
+	// Forward 10s near end (96s / 100s) -> clamped offset must be +4s
+	backend.positions[bus] = 96_000_000
+	if _, err := ctrl.SeekRelative(ctx, 10_000_000); err != nil {
+		t.Fatalf("SeekRelative forward failed: %v", err)
+	}
+	if len(backend.seekCalls) != 2 || backend.seekCalls[1].offset != 4_000_000 {
+		t.Fatalf("expected clamped forward offset 4_000_000, got %+v", backend.seekCalls)
+	}
+
+	// Forward 10s at end (100s) -> 0 offset, should not issue out-of-bounds Seek
+	prevSeekCount := len(backend.seekCalls)
+	if _, err := ctrl.SeekRelative(ctx, 10_000_000); err != nil {
+		t.Fatalf("SeekRelative at end failed: %v", err)
+	}
+	if len(backend.seekCalls) != prevSeekCount {
+		t.Fatalf("expected no seek call when already at duration end")
+	}
+}
+
+func TestMediaControllerCapabilitiesAndHybridArtwork(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	// Create a local 320x320 PNG file to verify file:// thumbnail downscaling + caching
+	tmpDir := t.TempDir()
+	artPath := filepath.Join(tmpDir, "cover.png")
+	img := image.NewRGBA(image.Rect(0, 0, 320, 320))
+	for y := 0; y < 320; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, color.RGBA{R: 233, G: 84, B: 32, A: 255})
+		}
+	}
+	f, err := os.Create(artPath)
+	if err != nil {
+		t.Fatalf("create temp png: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("encode temp png: %v", err)
+	}
+	_ = f.Close()
+
+	fileURL := (&url.URL{Scheme: "file", Path: artPath}).String()
+	bus := "org.mpris.MediaPlayer2.firefox.instance2"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Firefox",
+		Title:          "Live Stream",
+		PlaybackStatus: PlaybackStatusPlaying,
+		DurationUs:     0,
+		ArtURL:         fileURL,
+		CanPlay:        true,
+		CanPause:       true,
+		CanGoNext:      false,
+		CanGoPrevious:  false,
+		CanSeek:        false,
+	})
+
+	state := ctrl.GetState(ctx)
+	if !state.ArtworkInline || state.ArtworkURL != "" || state.ArtworkID == "" {
+		t.Fatalf("expected inline artwork metadata for file://, got id=%q url=%q inline=%v", state.ArtworkID, state.ArtworkURL, state.ArtworkInline)
+	}
+
+	// Unsupported controls must return error without invoking backend
+	if _, err := ctrl.Next(ctx); err == nil {
+		t.Fatalf("expected Next error when CanGoNext=false")
+	}
+	if _, err := ctrl.SeekRelative(ctx, 10_000_000); err == nil {
+		t.Fatalf("expected SeekRelative error when CanSeek=false")
+	}
+
+	// Fetch artwork via macro dispatcher and verify resized JPEG bytes
+	params, _ := json.Marshal(mediaGetArtworkParams{ArtworkID: state.ArtworkID})
+	out, err := executeMacroWithControllers("media_get_artwork", "art-1", params, nil, ctrl)
+	if err != nil {
+		t.Fatalf("media_get_artwork macro failed: %v", err)
+	}
+	var art transport.MediaArtworkPayload
+	if err := json.Unmarshal([]byte(out), &art); err != nil {
+		t.Fatalf("unmarshal artwork payload: %v", err)
+	}
+	if art.ArtworkID != state.ArtworkID || art.MimeType != "image/jpeg" || art.DataBase64 == "" {
+		t.Fatalf("unexpected artwork payload: %+v", art)
+	}
+	rawThumb, err := base64.StdEncoding.DecodeString(art.DataBase64)
+	if err != nil {
+		t.Fatalf("decode artwork base64: %v", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(rawThumb))
+	if err != nil {
+		t.Fatalf("decode thumbnail config: %v", err)
+	}
+	if cfg.Width > mediaArtworkMaxDim || cfg.Height > mediaArtworkMaxDim {
+		t.Fatalf("expected downscaled <= %dpx, got %dx%d", mediaArtworkMaxDim, cfg.Width, cfg.Height)
+	}
+}
