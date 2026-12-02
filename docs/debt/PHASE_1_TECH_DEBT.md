@@ -26,22 +26,25 @@ Fase ini mencakup service backend, authentication, pairing, networking, state/pe
 - **Verifikasi:** Go build/test; Android compile perlu JAVA_HOME; inspeksi manifest dan unit test akan memperbarui HTTPS.
 
 ### TD-P1-03 — Listener backend tidak dibatasi interface aman
-- **Status:** Belum dieksekusi
+- **Status:** Tereksekusi
 - **Dampak:** Backend dapat diterima pada semua interface bila firewall tidak membatasi.
 - **Evidence:** `backend/cmd/agent/main.go:116-123`
-- **Tindakan:** Pilih binding yang eksplisit: loopback untuk koneksi browser lokal atau subnet/valid interface yang dikonfigurasi untuk Android LAN.
+- **Implementasi:** Backend mendukung `listen_host` dan override `UCP_LISTEN_HOST`, memakai IP lokal eksplisit atau loopback dan 
+et.JoinHostPort`. Installer membuat systemd drop-in untuk IP LAN aktif dan UFW dibatasi ke alamat tersebut.
+- **Verifikasi:** Pengujian Go, pemeriksaan shell syntax, dan struktur unit systemd.
 
 ### TD-P1-04 — User-session desktop belum konsisten pada system-level service
-- **Status:** Sebagian—service system-level sudah ada, desktop session integration belum lengkap
+- **Status:** Tereksekusi
 - **Dampak:** Audio dan MPRIS dapat gagal karena service tidak memiliki sesi desktop yang benar.
 - **Evidence:** `backend/deploy/systemd/ubuntu-control-panel.service:10-34`
-- **Tindakan:** Jalankan service dalam sesi desktop yang sesuai, atau inject `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, dan user/group yang tepat secara aman.
+- **Implementasi:** Installer mendeteksi sesi desktop aktif dan mengisi `XDG_RUNTIME_DIR` serta `DBUS_SESSION_BUS_ADDRESS` pada systemd drop-in. Audio dan MPRIS tidak lagi menyimulasikan sukses; kegagalan session dikembalikan sebagai error. Development memakai systemd `--user` dengan XDG runtime dan state.
+- **Verifikasi:** Pengujian backend audio/MPRIS dan validasi shell/bash.
 
 ### TD-P1-05 — Lokasi persistent state tidak konsisten
-- **Status:** Belum dieksekusi
+- **Status:** Tereksekusi
 - **Dampak:** Config, PIN, dan token dapat tersimpan di lokasi berbeda antara instalasi/dev mode.
 - **Evidence:** `backend/internal/config/config.go:40-64`
-- **Tindakan:** Tetapkan satu hierarchy config/state yang deterministik untuk system service dan development.
+- **Implementasi:** Sistem memakai `/var/lib/ubuntu-control-panel` untuk state, `/etc/ubuntu-control-panel` untuk konfigurasi, dan `/run/ubuntu-control-panel` untuk runtime. Development memakai `$XDG_STATE_HOME/ubuntu-control-panel` atau `~/.local/state/ubuntu-control-panel`, dengan konfigurasi `$XDG_CONFIG_HOME/ubuntu-control-panel` atau `~/.config/ubuntu-control-panel`. Env `UCP_CONFIG_PATH`, `UCP_STATE_DIR`, dan `UCP_CONFIG_DIR` memberikan precedence deterministik; write memakai file sementara + rename + mode 0600.
 
 ## P1
 

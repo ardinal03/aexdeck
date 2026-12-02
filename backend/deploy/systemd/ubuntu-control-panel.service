@@ -32,6 +32,11 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 # Process environment
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=UCP_MODE=system
+Environment=UCP_CONFIG_DIR=/etc/ubuntu-control-panel
+Environment=UCP_STATE_DIR=/var/lib/ubuntu-control-panel
+Environment=UCP_LISTEN_HOST=127.0.0.1
+Environment=XDG_RUNTIME_DIR=/run/ubuntu-control-panel
 
 [Install]
 WantedBy=multi-user.target

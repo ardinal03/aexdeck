@@ -176,7 +176,7 @@ The service must not receive broad root privileges merely to read system status.
 
 ### 8.1 Listener
 
-- Bind only to the intended local network interfaces or a controlled wildcard listener protected by firewall policy.
+- Bind only to an explicit local IP (`UCP_LISTEN_HOST`/`listen_host`) or loopback; the default development binding is `127.0.0.1`. Wildcard listening is not implicit.
 - Do not expose the API on public interfaces by default.
 - Use a configurable port with a documented default.
 - Reject unauthenticated access to protected endpoints.

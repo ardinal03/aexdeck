@@ -3,6 +3,7 @@ package audio
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -20,10 +21,10 @@ var (
 )
 
 type AudioController struct {
-	mu            sync.Mutex
-	lastVolume    int
-	lastMuted     bool
-	lastSink      string
+	mu         sync.Mutex
+	lastVolume int
+	lastMuted  bool
+	lastSink   string
 }
 
 func NewAudioController() *AudioController {
@@ -34,12 +35,27 @@ func NewAudioController() *AudioController {
 	}
 }
 
+func (a *AudioController) desktopCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = os.Environ()
+	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); runtimeDir != "" {
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+runtimeDir)
+	}
+	if bus := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); bus != "" {
+		cmd.Env = append(cmd.Env, "DBUS_SESSION_BUS_ADDRESS="+bus)
+	}
+	return cmd
+}
+
 func (a *AudioController) GetStatus() (*AudioStatusDto, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	// 1. Get Default Sink
-	sinkOut, err := exec.Command("pactl", "get-default-sink").Output()
+	sinkOut, err := a.desktopCommand("pactl", "get-default-sink").Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: PulseAudio desktop session unavailable: %v", ErrAudioService, err)
+	}
 	sinkName := strings.TrimSpace(string(sinkOut))
 	if err == nil && sinkName != "" {
 		a.lastSink = sinkName
@@ -51,7 +67,7 @@ func (a *AudioController) GetStatus() (*AudioStatusDto, error) {
 		targetSink = a.lastSink
 	}
 
-	volOut, err := exec.Command("pactl", "get-sink-volume", targetSink).Output()
+	volOut, err := a.desktopCommand("pactl", "get-sink-volume", targetSink).Output()
 	if err == nil {
 		matches := volumeRegex.FindStringSubmatch(string(volOut))
 		if len(matches) > 1 {
@@ -62,7 +78,7 @@ func (a *AudioController) GetStatus() (*AudioStatusDto, error) {
 	}
 
 	// 3. Get Mute
-	muteOut, err := exec.Command("pactl", "get-sink-mute", targetSink).Output()
+	muteOut, err := a.desktopCommand("pactl", "get-sink-mute", targetSink).Output()
 	if err == nil {
 		output := strings.ToLower(string(muteOut))
 		if strings.Contains(output, "yes") {
@@ -93,13 +109,11 @@ func (a *AudioController) SetVolume(percent int) (*AudioStatusDto, error) {
 	}
 
 	volumeStr := fmt.Sprintf("%d%%", percent)
-	cmd := exec.Command("pactl", "set-sink-volume", targetSink, volumeStr)
+	cmd := a.desktopCommand("pactl", "set-sink-volume", targetSink, volumeStr)
 	if err := cmd.Run(); err != nil {
-		// Store in memory for testing/fallback if pactl fails
-		a.lastVolume = percent
-	} else {
-		a.lastVolume = percent
+		return nil, fmt.Errorf("%w: unable to set volume in desktop session: %v", ErrAudioService, err)
 	}
+	a.lastVolume = percent
 
 	return &AudioStatusDto{
 		VolumePercent: a.lastVolume,
@@ -122,12 +136,11 @@ func (a *AudioController) SetMute(mute bool) (*AudioStatusDto, error) {
 		muteArg = "1"
 	}
 
-	cmd := exec.Command("pactl", "set-sink-mute", targetSink, muteArg)
+	cmd := a.desktopCommand("pactl", "set-sink-mute", targetSink, muteArg)
 	if err := cmd.Run(); err != nil {
-		a.lastMuted = mute
-	} else {
-		a.lastMuted = mute
+		return nil, fmt.Errorf("%w: unable to set mute in desktop session: %v", ErrAudioService, err)
 	}
+	a.lastMuted = mute
 
 	return &AudioStatusDto{
 		VolumePercent: a.lastVolume,

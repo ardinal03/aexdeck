@@ -17,6 +17,7 @@ type PairedClient struct {
 
 type AgentConfig struct {
 	ServerPort     int            `json:"server_port"`
+	ListenHost     string         `json:"listen_host,omitempty"`
 	TLSCertPath    string         `json:"tls_cert_path,omitempty"`
 	TLSKeyPath     string         `json:"tls_key_path,omitempty"`
 	TLSFingerprint string         `json:"tls_fingerprint,omitempty"`
@@ -32,70 +33,73 @@ var (
 	ErrPairingPINExpired = errors.New("PAIRING_PIN_EXPIRED")
 )
 
-// GetConfigDir resolves the directory used for storing configuration and persistent state.
+// GetConfigDir resolves static configuration.
 func GetConfigDir() (string, error) {
 	if envPath := os.Getenv("UCP_CONFIG_PATH"); envPath != "" {
 		return filepath.Dir(envPath), nil
 	}
 	if envDir := os.Getenv("UCP_CONFIG_DIR"); envDir != "" {
-		if err := os.MkdirAll(envDir, 0700); err == nil {
-			return envDir, nil
+		if err := os.MkdirAll(envDir, 0700); err != nil {
+			return "", err
 		}
+		return envDir, nil
 	}
-
-	// 1. Check system config dir /etc/ubuntu-control-panel
-	sysEtcDir := "/etc/ubuntu-control-panel"
-	if fi, err := os.Stat(sysEtcDir); err == nil && fi.IsDir() {
-		if isWritableDir(sysEtcDir) {
-			return sysEtcDir, nil
+	if os.Getenv("UCP_MODE") == "system" {
+		dir := "/etc/ubuntu-control-panel"
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
 		}
+		return dir, nil
 	}
-
-	// 2. Check system state dir /var/lib/ubuntu-control-panel
-	sysVarDir := "/var/lib/ubuntu-control-panel"
-	if fi, err := os.Stat(sysVarDir); err == nil && fi.IsDir() {
-		if isWritableDir(sysVarDir) {
-			return sysVarDir, nil
-		}
-	}
-
-	// 3. Fallback to user home directory ~/.config/ubuntu-control-panel
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	userDir := filepath.Join(home, ".config", "ubuntu-control-panel")
-	if err := os.MkdirAll(userDir, 0700); err != nil {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(home, ".config")
+	}
+	dir := filepath.Join(base, "ubuntu-control-panel")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	return userDir, nil
+	return dir, nil
 }
 
-func isWritableDir(dir string) bool {
-	testFile := filepath.Join(dir, ".perm_test")
-	if err := os.WriteFile(testFile, []byte(""), 0600); err == nil {
-		_ = os.Remove(testFile)
-		return true
+// GetStateDir resolves persistent pairing, token, and TLS state.
+func GetStateDir() (string, error) {
+	if stateDir := os.Getenv("UCP_STATE_DIR"); stateDir != "" {
+		if err := os.MkdirAll(stateDir, 0700); err != nil {
+			return "", err
+		}
+		return stateDir, nil
 	}
-	return false
+	if os.Getenv("UCP_MODE") == "system" {
+		dir := "/var/lib/ubuntu-control-panel"
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	base := os.Getenv("XDG_STATE_HOME")
+	if base == "" {
+		base = filepath.Join(home, ".local", "state")
+	}
+	dir := filepath.Join(base, "ubuntu-control-panel")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // GetConfigPath resolves the absolute file path for agent.json.
 func GetConfigPath() (string, error) {
 	if envPath := os.Getenv("UCP_CONFIG_PATH"); envPath != "" {
 		return envPath, nil
-	}
-
-	// Check if file already exists in /etc/ubuntu-control-panel/agent.json
-	etcPath := "/etc/ubuntu-control-panel/agent.json"
-	if _, err := os.Stat(etcPath); err == nil {
-		return etcPath, nil
-	}
-
-	// Check if file already exists in /var/lib/ubuntu-control-panel/agent.json
-	varPath := "/var/lib/ubuntu-control-panel/agent.json"
-	if _, err := os.Stat(varPath); err == nil {
-		return varPath, nil
 	}
 
 	dir, err := GetConfigDir()
@@ -148,17 +152,7 @@ func SaveConfig(cfg *AgentConfig) error {
 		return err
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(path, data, 0600)
+	return saveConfigLocked(path, cfg)
 }
 
 // ConsumePairingPIN atomically validates and consumes the active PIN.
@@ -236,5 +230,26 @@ func saveConfigLocked(path string, cfg *AgentConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	tmp, err := os.CreateTemp(dir, ".agent.json-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

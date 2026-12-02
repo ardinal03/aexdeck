@@ -64,8 +64,8 @@ chmod +x bin/ubuntu-agent
 
 ---
 
-### Langkah 2: Konfigurasi Unit Service Systemd (`systemd --user`)
-Agar Ubuntu Agent otomatis berjalan di background saat pengguna login tanpa membutuhkan akses root:
+### Langkah 2: Pilihan Layanan Systemd
+Untuk development, sistemd `--user` menjaga agent tetap memakai sesi desktop pengguna. Untuk pemasangan permanen, installer menyediakan layanan sistem terpisah dengan state di `/var/lib`.
 
 1. Buat file service systemd di direktori user:
 ```bash
@@ -107,7 +107,7 @@ systemctl --user status ubuntu-agent.service
 ---
 
 ### Langkah 3: Konfigurasi UFW Firewall (Jika UFW Aktif)
-Buka port HTTPS `8080` untuk akses dari subnet Wi-Fi lokal:
+Buka port HTTPS `8080` hanya untuk IP LAN Ubuntu yang terdeteksi. Jangan membuka wildcard kecuali firewall dan binding dikonfigurasi secara sengaja:
 
 ```bash
 # Opsi A: Buka port 8080 untuk semua LAN lokal

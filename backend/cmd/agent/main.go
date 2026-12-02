@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -121,9 +122,20 @@ func main() {
 		port = 8080
 	}
 
-	addr := fmt.Sprintf(":%d", port)
+	listenHost := cfg.ListenHost
+	if envHost := os.Getenv("UCP_LISTEN_HOST"); envHost != "" {
+		listenHost = envHost
+	}
+	if listenHost == "" {
+		listenHost = "127.0.0.1"
+	}
+	if ip := net.ParseIP(listenHost); ip == nil {
+		slog.Error("Invalid UCP_LISTEN_HOST/listen_host", "host", listenHost)
+		os.Exit(1)
+	}
+	addr := net.JoinHostPort(listenHost, fmt.Sprintf("%d", port))
 
-	cfgDir, err := config.GetConfigDir()
+	cfgDir, err := config.GetStateDir()
 	if err != nil {
 		slog.Error("Failed to resolve TLS certificate directory", "error", err)
 		os.Exit(1)

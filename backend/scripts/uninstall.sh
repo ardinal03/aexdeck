@@ -42,7 +42,8 @@ if systemctl list-unit-files | grep -q "$SERVICE_NAME"; then
     systemctl disable "$SERVICE_NAME" 2>/dev/null || true
 fi
 
-# 2. Remove systemd unit file
+# 2. Remove systemd unit drop-in and unit file
+rm -rf "/etc/systemd/system/$SERVICE_NAME.d"
 if [ -f "$UNIT_TARGET" ]; then
     echo -e "${CYAN}[INFO]${NC} Removing systemd unit file..."
     rm -f "$UNIT_TARGET"

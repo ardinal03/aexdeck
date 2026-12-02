@@ -69,10 +69,36 @@ cp "$BACKEND_DIR/deploy/systemd/ubuntu-control-panel.service" "$UNIT_TARGET"
 chmod 644 "$UNIT_TARGET"
 chown root:root "$UNIT_TARGET"
 
+LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
+mkdir -p /etc/systemd/system/$SERVICE_NAME.d
+cat > /etc/systemd/system/$SERVICE_NAME.d/lan.conf <<EOF
+[Service]
+Environment=UCP_LISTEN_HOST=$LOCAL_IP
+Environment=UCP_STATE_DIR=$VAR_DIR
+Environment=UCP_CONFIG_DIR=$ETC_DIR
+Environment=UCP_MODE=system
+EOF
+DESKTOP_USER=""
+for SESSION_ID in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+  if loginctl show-session "$SESSION_ID" --property=Active --value 2>/dev/null | grep -qx yes; then
+    DESKTOP_USER=$(loginctl show-session "$SESSION_ID" --property=Name --value 2>/dev/null)
+    [ -n "$DESKTOP_USER" ] && break
+  fi
+done
+if [ -n "$DESKTOP_USER" ]; then
+  DESKTOP_UID=$(id -u "$DESKTOP_USER")
+  cat >> /etc/systemd/system/$SERVICE_NAME.d/lan.conf <<EOF
+Environment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$DESKTOP_UID/bus
+EOF
+fi
+chmod 0644 /etc/systemd/system/$SERVICE_NAME.d/lan.conf
+
 # 5. UFW Firewall rule
 if command -v ufw &>/dev/null; then
     echo -e "${CYAN}[INFO]${NC} Configuring UFW Firewall for port 8080/tcp..."
-    ufw allow 8080/tcp comment 'Ubuntu Control Panel Service' 2>/dev/null || true
+    ufw allow in on any to "$LOCAL_IP" port 8080 proto tcp comment 'Ubuntu Control Panel Service' 2>/dev/null || true
 fi
 
 # 6. Enable and start systemd service
@@ -105,7 +131,8 @@ if systemctl is-active --quiet "$SERVICE_NAME"; then
     echo -e "${GREEN}${BOLD}  SYSTEM SERVICE INSTALLED & STARTED SUCCESSFULLY!               ${NC}"
     echo -e "${GREEN}${BOLD}==================================================================${NC}"
     echo -e "  ${BOLD}Host IP     :${NC} ${CYAN}${BOLD}${LOCAL_IP}${NC}"
-    echo -e "  ${BOLD}HTTP Port   :${NC} ${CYAN}${BOLD}8080${NC}"
+    echo -e "  ${BOLD}HTTPS Host  :${NC} ${CYAN}${BOLD}${LOCAL_IP}${NC}"
+    echo -e "  ${BOLD}HTTPS Port  :${NC} ${CYAN}${BOLD}8080${NC}"
     echo -e "  ${BOLD}Pairing PIN :${NC} ${YELLOW}${BOLD}${PAIRING_PIN:-'Check journalctl -u ubuntu-control-panel'}${NC}"
     echo -e "  ${BOLD}Status      :${NC} ${GREEN}Active (running)${NC}"
     echo -e "${GREEN}${BOLD}==================================================================${NC}"

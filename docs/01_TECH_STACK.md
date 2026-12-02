@@ -41,7 +41,7 @@ MVP berkomunikasi melalui jaringan Wi-Fi lokal (REST/SSE over HTTPS TLS 1.2+). S
 | **Kontrol Audio** | Utility `pactl` | Kompatibel dengan PulseAudio dan PipeWire audio server. |
 | **Kontrol Media** | MPRIS over D-Bus (`github.com/godbus/dbus/v5`) | Kontrol pemutar media Linux secara native tanpa CLI wrapper. |
 | **Kontrol Browser** | Chrome DevTools Protocol (CDP) | Manajemen tab Google Chrome via port debug 9222. |
-| **Layanan Daemon** | Unit service `systemd --user` | Menjalankan agent di background tanpa hak akses root. |
+| **Layanan Daemon** | systemd system/user | Pemasangan sistem memakai service level sistem dan mode development memakai `systemd --user`; keduanya tanpa menjalankan proses sebagai root. |
 | **Build System** | Gradle Kotlin DSL + Version Catalog | Build terstruktur dengan manajemen dependensi terpusat (`libs.versions.toml`). |
 
 ---

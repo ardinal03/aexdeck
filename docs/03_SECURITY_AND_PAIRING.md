@@ -13,7 +13,7 @@ Meskipun sistem beroperasi di dalam jaringan Wi-Fi lokal (*home/private LAN*), k
 ### Prinsip Utama Keamanan
 1. **Zero Public Exposure:** Agent hanya mendengarkan (*listen*) pada antarmuka LAN yang ditentukan dan tidak pernah dibuka ke internet publik.
 2. **Strict Command Allowlist:** Mencegah eksekusi perintah shell arbitrer (*arbitrary shell execution*).
-3. **Non-Root Execution:** Ubuntu Agent berjalan sebagai pengguna biasa (*user-level daemon*) via `systemd --user` tanpa hak akses root/sudo.
+3. **Non-Root Execution:** Pemasangan sistem memakai pengguna dedikasi `ubuntu-control-panel`; mode development memakai `systemd --user`. Layanan tidak berjalan sebagai root.
 4. **Isolasi Chrome CDP:** Port Remote Debugging Chrome (`9222`) terikat eksklusif ke `127.0.0.1` (loopback) dan hanya diakses secara internal oleh Ubuntu Agent.
 5. **Transport Terenkripsi:** REST dan SSE memakai HTTPS TLS 1.2+ dengan sertifikat identity ECDSA persisten.
 6. **Certificate Identity Pinning:** Fingerprint SPKI SHA-256 dikirim saat pairing, disimpan di Android, dan diverifikasi pada setiap koneksi.
@@ -68,7 +68,7 @@ sequenceDiagram
 
 ### B. Ubuntu Agent
 - Token yang diterbitkan disimpan dalam bentuk **SHA-256 Hash** pada file konfigurasi pengguna:
-  `~/.config/ubuntu-control-panel/agent.json`
+  `~/.local/state/ubuntu-control-panel/agent.json` untuk state development atau `/var/lib/ubuntu-control-panel/agent.json` untuk pemasangan sistem
 - File konfigurasi wajib memiliki permission **`0600`** (`-rw-------`), sehingga hanya pengguna desktop yang sedang login yang dapat membaca atau mengubah file tersebut.
 
 Contoh isi `agent.json`:

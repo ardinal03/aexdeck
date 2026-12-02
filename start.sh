@@ -60,7 +60,9 @@ case "$COMMAND" in
         log_info "Menjalankan Pemasangan Layanan Sistem Systemd (ubuntu-control-panel.service)..."
         if [ "$EUID" -eq 0 ]; then
             bash "$BACKEND_DIR/scripts/install.sh" "$@"
-        elif command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
+        elLOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
+if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
             pkexec bash "$BACKEND_DIR/scripts/install.sh" "$@"
         else
             sudo bash "$BACKEND_DIR/scripts/install.sh" "$@"
@@ -71,7 +73,9 @@ case "$COMMAND" in
         log_info "Menjalankan Penghapusan Layanan Sistem Systemd..."
         if [ "$EUID" -eq 0 ]; then
             bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
-        elif command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
+        elLOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
+if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
             pkexec bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
         else
             sudo bash "$BACKEND_DIR/scripts/uninstall.sh" "$@"
@@ -181,10 +185,12 @@ fi
 # UFW Firewall Rule
 # ------------------------------------------------------------------------------
 log_info "Memeriksa aturan UFW Firewall untuk port 8080/tcp..."
+LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -z "$LOCAL_IP" ]; then LOCAL_IP=127.0.0.1; fi
 if command -v pkexec &>/dev/null && [ -n "$DISPLAY" -o -n "$WAYLAND_DISPLAY" ]; then
-    pkexec ufw allow 8080/tcp comment 'Ubuntu Control Panel Agent' 2>/dev/null || true
+    pkexec ufw allow in on any to "$LOCAL_IP" port 8080 proto tcp comment 'Ubuntu Control Panel Agent' 2>/dev/null || true
 elif command -v ufw &>/dev/null && [ "$EUID" -eq 0 ]; then
-    ufw allow 8080/tcp comment 'Ubuntu Control Panel Agent' 2>/dev/null || true
+    ufw allow in on any to "$LOCAL_IP" port 8080 proto tcp comment 'Ubuntu Control Panel Agent' 2>/dev/null || true
 fi
 
 # ------------------------------------------------------------------------------
@@ -232,7 +238,11 @@ WorkingDirectory=$BACKEND_DIR
 Restart=always
 RestartSec=3
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=UCP_MODE=user
+Environment=UCP_STATE_DIR=%h/.local/state/ubuntu-control-panel
+Environment=UCP_CONFIG_DIR=%h/.config/ubuntu-control-panel
 Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
 
 [Install]
 WantedBy=default.target
@@ -303,7 +313,7 @@ echo -e "${GREEN}${BOLD}      🚀 UBUNTU CONTROL PANEL AGENT SUDAH BERJALAN AKT
 echo -e "${GREEN}${BOLD}==================================================================${NC}"
 echo ""
 echo -e "  ${BOLD}Alamat IP Host Ubuntu :${NC} ${CYAN}${BOLD}${LOCAL_IP}${NC}"
-echo -e "  ${BOLD}Port HTTP Agent       :${NC} ${CYAN}${BOLD}8080${NC}"
+echo -e "  ${BOLD}Port HTTPS Agent      :${NC} ${CYAN}${BOLD}8080${NC}"
 echo -e "  ${BOLD}PIN Pairing (6-digit) :${NC} ${YELLOW}${BOLD}${PAIRING_PIN:-'Lihat di journalctl log'}${NC}"
 echo -e "  ${BOLD}mDNS Service Discovery:${NC} ${GREEN}_ubuntu-control-panel._tcp.local${NC}"
 echo -e "  ${BOLD}Status Service        :${NC} ${GREEN}Active (running)${NC}"

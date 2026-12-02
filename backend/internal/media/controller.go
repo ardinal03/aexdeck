@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -53,13 +54,15 @@ func (m *MediaController) GetStatus() (*MediaStatusDto, error) {
 
 	conn, err := dbus.SessionBus()
 	if err != nil {
-		// Return last known/default status if session bus is unavailable
-		return m.lastStatus, nil
+		return nil, fmt.Errorf("%w: desktop session bus unavailable: %v", ErrMediaService, err)
 	}
 
 	playerBusName, err := m.findActivePlayer(conn)
-	if err != nil || playerBusName == "" {
-		return m.lastStatus, nil
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot list MPRIS players: %v", ErrMediaService, err)
+	}
+	if playerBusName == "" {
+		return nil, fmt.Errorf("%w: no active MPRIS player", ErrMediaService)
 	}
 
 	m.activePlayer = strings.TrimPrefix(playerBusName, "org.mpris.MediaPlayer2.")
@@ -123,13 +126,15 @@ func (m *MediaController) ControlMedia(action string) (*MediaStatusDto, error) {
 
 	conn, err := dbus.SessionBus()
 	if err != nil {
-		// Fallback for simulation when D-Bus session bus is unavailable
-		return m.handleActionFallback(action)
+		return nil, fmt.Errorf("%w: desktop session bus unavailable: %v", ErrMediaService, err)
 	}
 
 	playerBusName, err := m.findActivePlayer(conn)
-	if err != nil || playerBusName == "" {
-		return m.handleActionFallback(action)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot list MPRIS players: %v", ErrMediaService, err)
+	}
+	if playerBusName == "" {
+		return nil, fmt.Errorf("%w: no active MPRIS player", ErrMediaService)
 	}
 
 	obj := conn.Object(playerBusName, "/org/mpris/MediaPlayer2")
@@ -150,7 +155,7 @@ func (m *MediaController) ControlMedia(action string) (*MediaStatusDto, error) {
 
 	call := obj.Call(method, 0)
 	if call.Err != nil {
-		return m.handleActionFallback(action)
+		return nil, fmt.Errorf("%w: MPRIS control failed: %v", ErrMediaService, call.Err)
 	}
 
 	m.mu.Unlock()
@@ -158,31 +163,4 @@ func (m *MediaController) ControlMedia(action string) (*MediaStatusDto, error) {
 	m.mu.Lock()
 
 	return status, nil
-}
-
-func (m *MediaController) handleActionFallback(action string) (*MediaStatusDto, error) {
-	if m.lastStatus == nil {
-		m.lastStatus = &MediaStatusDto{
-			PlayerName:     "Media Player",
-			PlaybackStatus: "Stopped",
-			Track:          &TrackDto{Title: "Sample Track", Artist: "Sample Artist"},
-		}
-	}
-
-	switch action {
-	case "play-pause":
-		if m.lastStatus.PlaybackStatus == "Playing" {
-			m.lastStatus.PlaybackStatus = "Paused"
-		} else {
-			m.lastStatus.PlaybackStatus = "Playing"
-		}
-	case "next", "previous":
-		m.lastStatus.PlaybackStatus = "Playing"
-	case "stop":
-		m.lastStatus.PlaybackStatus = "Stopped"
-	default:
-		return nil, ErrMediaService
-	}
-
-	return m.lastStatus, nil
 }
