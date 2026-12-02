@@ -92,6 +92,9 @@ class PairingViewModelTest {
 
     @Test
     fun `unpair clears token and preference`() = runTest {
+        coEvery { apiService.unpair() } returns Response.success(
+            ApiResponse(success = true, data = emptyMap(), error = null)
+        )
         viewModel.unpair()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -99,5 +102,16 @@ class PairingViewModelTest {
         assertFalse(state.isPaired)
         coVerify { keystoreStorage.clearAuthToken() }
         coVerify { userPreferencesRepository.setPaired(false) }
+    }
+
+    @Test
+    fun `unpair failure preserves local credential`() = runTest {
+        coEvery { apiService.unpair() } throws java.io.IOException("offline")
+        viewModel.unpair()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.errorMessage!!.contains("Credential tetap tersimpan"))
+        coVerify(exactly = 0) { keystoreStorage.clearAuthToken() }
+        coVerify(exactly = 0) { userPreferencesRepository.setPaired(false) }
     }
 }

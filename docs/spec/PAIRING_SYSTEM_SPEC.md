@@ -2,6 +2,8 @@
 
 **Ubuntu Control Panel**
 
+> **Status keputusan P1:** Dokument ini ditetapkan sebagai baseline evolusi, bukan kontrak implementasi aktif. Implementasi P1/MVP saat ini memakai PIN 6-digit sekali pakai + HTTPS certificate fingerprint + bearer token. QR/public-key/challenge-response/desktop approval ditunda sebagai evolusi terpisah.
+
 | Metadata | Detail |
 | :--- | :--- |
 | **Status** | Ready for Implementation |
@@ -15,24 +17,23 @@
 
 Pairing System memungkinkan aplikasi Android terhubung dengan Ubuntu Control Panel secara aman, sederhana, dan otomatis.
 
-MVP menyediakan satu metode *initial pairing*:
+MVP P1 menyediakan satu metode *initial pairing*:
 
-1. **QR Code Pairing** — metode utama dan satu-satunya metode pairing yang didukung.
+1. **PIN Pairing — satu kali pakai** — Agent menampilkan PIN 6-digit, Android mengirim PIN melalui HTTPS, lalu menerima bearer token dan TLS fingerprint.
 
-Setelah pairing berhasil, komunikasi kontrol menggunakan Wi-Fi melalui **Secure WebSocket**.
+Untuk evolusi berikutnya, metode QR/public-key/challenge-response dapat ditambahkan tanpa mengubah registry perangkat dan bearer auth P1.
 
 ---
 
 ## 2. Goals
 
-- Pairing hanya dilakukan satu kali per perangkat.
-- Tidak memerlukan konfigurasi IP address manual.
-- Mendukung QR Code pairing.
-- Mendukung *automatic device discovery*.
-- Mendukung *automatic reconnection*.
-- Mendukung *multiple Android devices*.
-- Menyediakan mekanisme *revoke* dan *unpair*.
-- Menjaga keamanan komunikasi lokal.
+- Pairing dilakukan sekali untuk setiap perangkat.
+- Mendukung PIN 6-digit sekali pakai sebagai metode initial pairing P1.
+- Mendukung discovery otomatis melalui mDNS/DNS-SD.
+- Mendukung recovery discovery saat jaringan Wi-Fi berubah.
+- Mendukung multiple paired devices.
+- Menyediakan rename, revoke, dan unpair.
+- Menjaga keamanan komunikasi lokal melalui HTTPS dan bearer token.
 
 ---
 
@@ -42,127 +43,74 @@ Setelah pairing berhasil, komunikasi kontrol menggunakan Wi-Fi melalui **Secure 
 
 | Component | Responsibility |
 | :--- | :--- |
-| **Pairing Manager** | Mengelola proses pairing QR Code |
-| **QR Pairing Provider** | Menghasilkan QR Code dan temporary token |
+| **Pairing Manager** | Mengelola PIN 6-digit, expiry, dan consumsi atomik |
 | **mDNS Discovery** | Menemukan Ubuntu melalui jaringan lokal |
-| **Authentication Manager** | Mengelola autentikasi perangkat |
-| **Device Registry** | Menyimpan perangkat yang telah dipasangkan |
-| **WebSocket Server** | Menangani komunikasi Android dan Ubuntu |
-| **Connection Manager** | Mengelola koneksi dan reconnection |
+| **Authentication Manager** | Mengelola bearer token dan revoke |
+| **Device Registry** | Menyimpan identity hash, nama, dan metadata perangkat |
+| **REST/SSE Server** | Menangani kontrol HTTPS dan stream metrics |
+| **Connection Manager** | Mengelola host/port aktif dan rediscovery |
 
 ### 3.2 Technology
 
 | Component | Technology |
 | :--- | :--- |
 | **Device Discovery** | mDNS / DNS-SD |
-| **QR Pairing** | QR Code |
-| **Communication** | WebSocket Secure (WSS) |
-| **Authentication** | Public-key cryptography |
-| **Credential Storage (Android)** | Android Keystore |
-| **Credential Storage (Ubuntu)** | Restricted-permission local storage |
+| **Initial Pairing** | PIN kriptografis 6-digit |
+| **Communication** | HTTPS REST + SSE |
+| **Authentication** | Bearer token + TLS certificate fingerprint |
+| **Credential Storage (Android)** | EncryptedSharedPreferences berbasis Android Keystore |
+| **Credential Storage (Ubuntu)** | State JSON terbatas permission 0600 |
 | **Service Management** | systemd |
 
 ---
 
 ## 4. Pairing Method
 
-### 4.1 QR Code Pairing
+### 4.1 PIN Pairing P1 (Model Final MVP)
 
-#### Ubuntu Flow
+1. Agent membuat PIN 6-digit kriptografis saat startup.
+2. PIN berlaku 24 jam dan dibersihkan setelah dipakai atau kedaluwarsa.
+3. Android mengirim PIN dan nama perangkat melalui `POST /api/v1/pair`.
+4. Server mengonsumsi PIN atomik sebelum menambah device registry.
+5. Server mengembalikan bearer token, `client_id`, `paired_at`, dan TLS SPKI fingerprint.
+6. Android menyimpan bearer token hanya pada EncryptedSharedPreferences tanpa fallback plaintext.
+7. Unpair menghapus registry server terlebih dahulu, lalu credential lokal.
 
-1. Pengguna membuka Ubuntu Control Panel.
-2. Memilih **Add Device**.
-3. Ubuntu membuat *temporary pairing session*.
-4. Sistem menghasilkan QR Code.
-5. QR Code ditampilkan pada dashboard.
-6. Ubuntu menunggu permintaan pairing.
-7. Ubuntu menampilkan identitas Android.
-8. Pengguna memberikan persetujuan.
-9. Kedua perangkat menyelesaikan autentikasi.
-10. Perangkat disimpan sebagai *trusted device*.
+### 4.2 Evolusi QR Code Pairing (Belum Diimplementasikan)
 
-#### Android Flow
-
-1. Pengguna membuka aplikasi.
-2. Memilih **Pair New Device**.
-3. Memindai QR Code Ubuntu.
-4. Android memvalidasi informasi pairing.
-5. Android mengirim *pairing request*.
-6. Pengguna menunggu persetujuan Ubuntu.
-7. Android menerima hasil autentikasi.
-8. Kredensial disimpan melalui Android Keystore.
-9. Perangkat masuk ke daftar *paired devices*.
-
-#### QR Payload
-
-Informasi minimal:
-
-- Protocol identifier.
-- Protocol version.
-- Ubuntu device identifier.
-- Pairing session identifier.
-- Temporary pairing token.
-- Ubuntu public key atau fingerprint.
-- Connection endpoint.
-
-> **Penting:** Temporary token tidak boleh digunakan sebagai *permanent device credential*.
+QR/public-key/challenge-response/desktop approval adalah jalur masa depan. Tidak boleh dilabeli sebagai fitur P1 yang sudah aktif.
 
 ---
 
 ## 5. Device Authentication
 
-Setiap perangkat memiliki identitas kriptografis tersendiri.
+Setiap perangkat P1 memiliki `client_id` unik dan bearer token permanen sampai direvoke.
 
-### Requirements
+### Requirements P1
 
-- Setiap Android device memiliki *key pair* unik.
-- Private key disimpan menggunakan Android Keystore.
-- Ubuntu memverifikasi identitas perangkat melalui public key.
-- Setiap perangkat memiliki *unique device identifier*.
-- Permanent authentication tidak menggunakan *temporary pairing token*.
-- Semua koneksi kontrol wajib melalui autentikasi.
-- Perangkat yang telah di-*revoke* tidak dapat melakukan autentikasi kembali.
-
-> Gunakan mekanisme *challenge-response* berbasis *public-key cryptography* untuk membuktikan kepemilikan private key.
-
----
+- Token permanen disimpan sebagai SHA-256 hash pada Ubuntu registry.
+- Credential token disimpan aman melalui EncryptedSharedPreferences Android.
+- Semua request REST/SSE kontrol wajib membawa Authorization Bearer.
+- Revoke menghapus record registry sehingga autentikasi berikutnya ditolak.
+- Public-key challenge-response adalah evolusi masa depan dan belum menjadi bagian P1.
 
 ## 6. Automatic Device Discovery
 
-Setelah *initial pairing*, Android tidak perlu melakukan pairing ulang.
+Setelah initial pairing, Android menyimpan host/port dan dapat memperbaruinya melalui mDNS.
 
-### Discovery Flow
+### Discovery Flow P1
 
-1. Ubuntu service berjalan ketika sistem boot.
-2. Ubuntu mengumumkan layanan melalui mDNS / DNS-SD.
-3. Android mencari layanan Ubuntu pada jaringan lokal.
-4. Android menemukan Ubuntu berdasarkan *service identifier*.
-5. Android melakukan autentikasi.
-6. Secure WebSocket dibuat.
-7. Connection status berubah menjadi **Connected**.
-
-### Requirements
-
-- Tidak memerlukan input IP address manual.
-- Mendukung perubahan IP address.
-- Mendukung beberapa Ubuntu devices.
-- Discovery berjalan selama aplikasi aktif.
-- Kegagalan discovery tidak menghapus *paired credentials*.
-
----
+1. Ubuntu service mengiklankan layanan `_ubuntu-control-panel._tcp` melalui mDNS.
+2. Android memulai discovery saat aplikasi aktif.
+3. Android memperbarui host/port dari service yang berhasil di-resolve.
+4. Android mempertahankan credential yang sudah paired jika discovery gagal.
+5. Wi-Fi available/lost memulai atau menghentikan discovery; kegagalan discovery dijadwalkan untuk restart.
 
 ## 7. Automatic Reconnection
 
-Jika koneksi terputus:
+P1 menyediakan rediscovery host/port. SSE reconnect dengan backoff dan full connection state adalah bagian penguatan P2.
 
-1. Android mendeteksi koneksi terputus.
-2. Connection Manager menjalankan discovery ulang.
-3. Android mencari Ubuntu yang telah dipercaya.
-4. Android melakukan autentikasi ulang.
-5. Secure WebSocket dibuat kembali.
-6. Status berubah menjadi **Connected**.
-
-> Gunakan *exponential backoff* dengan batas maksimum interval retry. Tidak boleh membuat *pairing session* baru ketika koneksi terputus.
+> Tidak boleh membuat pairing baru saat koneksi hanya terputus; gunakan credential dan registry yang sudah ada.
 
 ---
 
@@ -192,18 +140,16 @@ Ubuntu Control Panel harus menyediakan manajemen perangkat.
 
 **Menu:** Device Management
 
-- Add Device
-- QR Code Pairing
-- Pending Pairing Requests
+- PIN tersedia untuk pairing awal
 - Paired Devices
-- Remove Device
+- Rename Device
+- Remove/Revoke Device
 
 ### Android Application
 
 **Menu:** Device Connection
 
-- Pair New Device
-- Scan QR Code
+- Pair dengan PIN
 - Paired Ubuntu Devices
 - Connection Status
 - Automatic Reconnection
@@ -227,15 +173,15 @@ Ubuntu Control Panel harus menyediakan manajemen perangkat.
 
 ## 10. Security Requirements
 
-- Temporary pairing token memiliki masa berlaku terbatas.
-- Pairing token hanya dapat digunakan satu kali.
-- Pairing session harus dibatalkan setelah timeout.
-- Ubuntu wajib meminta persetujuan pengguna.
-- Tidak boleh menyimpan *permanent credential* dalam QR payload.
-- Komunikasi kontrol harus menggunakan enkripsi.
-- Public key harus diverifikasi sebelum dipercaya.
-- Revoke harus langsung membatalkan akses perangkat.
-- Local network discovery tidak otomatis memberikan hak akses.
+- PIN temporary memiliki masa berlaku terbatas dan dipakai satu kali.
+- PIN dibatalkan setelah berhasil atau kedaluwarsa.
+- Bearer token permanen disimpan sebagai SHA-256 hash pada Ubuntu.
+- Android menyimpan token dengan EncryptedSharedPreferences; plaintext fallback dilarang.
+- Komunikasi kontrol memakai HTTPS dan fingerprint certificate SPKI SHA-256.
+- Revoke langsung menghapus registry sehingga akses berikutnya ditolak.
+- Android tidak menghapus credential lokal sebelum revoke server berhasil.
+- Backup pairing credential dan state dikecualikan.
+- Public-key QR/challenge-response bukan requirement P1 dan tidak boleh dianggap tersedia.
 
 ---
 
@@ -243,17 +189,15 @@ Ubuntu Control Panel harus menyediakan manajemen perangkat.
 
 ### Included
 
-- QR Code pairing.
-- Ubuntu pairing approval.
-- Public-key device authentication.
+- PIN 6-digit sekali pakai selama 24 jam.
+- TLS 1.2+ dengan certificate identity fingerprint.
+- Bearer token per perangkat.
 - Device Registry.
 - mDNS / DNS-SD discovery.
-- Secure WebSocket authentication.
-- Automatic connection.
-- Automatic reconnection.
+- REST/SSE authentication.
+- Automatic reconnection dan discovery recovery sebagai bagian integrasi aktif/berikutnya.
 - Multiple paired devices.
-- Device management.
-- Unpair and revoke.
+- Device management, unpair, dan revoke.
 
 ### Excluded
 
@@ -262,22 +206,21 @@ Ubuntu Control Panel harus menyediakan manajemen perangkat.
 - Internet-based device discovery.
 - Bluetooth Classic and Bluetooth Low Energy pairing.
 - USB pairing.
-- PIN-only authentication.
-- Cross-network automatic discovery.
+- QR/public-key/challenge-response pada implementasi P1 aktif.
 
 ---
 
 ## 12. Acceptance Criteria
 
-1. Android dapat melakukan pairing menggunakan QR Code.
-2. Ubuntu selalu meminta persetujuan sebelum menerima perangkat baru.
-3. QR pairing menghasilkan identitas perangkat yang trusted dan aman.
-4. Permanent credentials tersimpan dengan aman.
+1. Android dapat melakukan pairing menggunakan PIN 6-digit sekali pakai.
+2. PIN kedaluwarsa 24 jam dan dikonsumsi atomik.
+3. Pairing menghasilkan bearer token per perangkat dan TLS fingerprint.
+4. Permanent credentials tersimpan EncryptedSharedPreferences tanpa fallback plaintext.
 5. Android dapat menemukan Ubuntu secara otomatis melalui mDNS.
 6. Android dapat terhubung tanpa memasukkan IP address.
-7. Koneksi dapat pulih setelah jaringan terputus.
+7. Koneksi dapat pulih setelah Wi-Fi berubah atau discovery gagal.
 8. Multiple Android devices dapat dipasangkan.
-9. Ubuntu dapat menghapus dan *revoke* perangkat.
+9. Ubuntu dapat mengganti nama dan *revoke* perangkat.
 10. Perangkat yang di-*revoke* tidak dapat melakukan autentikasi kembali.
 11. Tidak ada dependency atau flow pairing berbasis Bluetooth dalam MVP.
 
@@ -287,20 +230,14 @@ Ubuntu Control Panel harus menyediakan manajemen perangkat.
 
 | Phase | Implementation |
 | :--- | :--- |
-| **Phase 1** | Pairing architecture dan device identity |
-| **Phase 2** | QR Code pairing |
-| **Phase 3** | Authentication dan Device Registry |
-| **Phase 4** | mDNS discovery |
-| **Phase 5** | Secure WebSocket connection |
-| **Phase 6** | Automatic reconnection |
-| **Phase 7** | Device management dan security validation |
-
----
+| **Phase 1** | PIN architecture, TLS identity, device registry, dan revoke |
+| **Phase 2** | SSE reconnect dan discovery lifecycle recovery |
+| **Phase 3** | QR/public-key/challenge-response sebagai evolusi |
+| **Phase 4** | Mobile desktop approval bila dipilih |
+| **Phase 5** | Secure session transport lanjutan |
 
 ## 14. Final Architecture Decision
 
-QR Code adalah satu-satunya metode *initial pairing* dalam MVP. Implementasi Bluetooth tidak termasuk scope MVP dan dapat dipertimbangkan sebagai fitur masa depan setelah kebutuhan MVP terpenuhi.
+Untuk P1/MVP, PIN 6-digit sekali pakai adalah metode initial pairing final yang diterima. QR/public-key/challenge-response adalah target evolusi dan tidak boleh dianggap tersedia sampai diimplementasikan serta diuji.
 
-Pairing, autentikasi, dan Device Registry menggunakan satu sistem identitas. Setelah pairing, seluruh komunikasi kontrol menggunakan Wi-Fi melalui Secure WebSocket.
-
-> **Primary Principle:** *Pair Once, Connect Automatically.*
+Perangkat permanen disimpan dalam Device Registry dengan token hash; seluruh revoke aktual membatalkan registry server sebelum credential Android dihapus.

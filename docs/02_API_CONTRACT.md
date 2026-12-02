@@ -146,6 +146,41 @@ Mencabut token pairing dari client.
 
 ---
 
+### D. Device Management
+
+Seluruh endpoint ini memerlukan Bearer token dan mengembalikan data perangkat tanpa `auth_token_hash`.
+
+- `GET /api/v1/devices`: daftar perangkat paired.
+- `PATCH /api/v1/devices/{id}`: ubah nama perangkat.
+
+```json
+{"client_name":"Tablet Ruang Tamu"}
+```
+
+- `DELETE /api/v1/devices/{id}`: revoke satu perangkat secara atomik.
+
+Response daftar:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "client_id": "matepad-115-01",
+      "client_name": "Huawei MatePad 11.5",
+      "paired_at": 1710000000,
+      "last_seen_at": 1710000100,
+      "pairing_method": "PIN"
+    }
+  ],
+  "error": null
+}
+```
+
+Kode `DEVICE_NOT_FOUND` dengan HTTP `404` dipakai bila perangkat tidak ada. Kegagalan penyimpanan revocation dikembalikan sebagai HTTP `500` dengan `COMMAND_FAILED`; Android tidak boleh menghapus credential lokal pada kegagalan ini.
+
+---
+
 ## 4. Modul Dashboard & System Monitoring
 
 ### A. Snapshot Metrik System

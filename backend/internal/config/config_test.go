@@ -125,3 +125,45 @@ func TestConsumePairingPINExpired(t *testing.T) {
 		t.Errorf("Expired PIN was not cleared: %+v", loaded)
 	}
 }
+
+func TestRenameAndRevokePairedClient(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("UCP_CONFIG_PATH", filepath.Join(tempDir, "agent.json"))
+	cfg := &AgentConfig{ServerPort: 8080, PairedClients: []PairedClient{{
+		ClientID: "client-1", ClientName: "Old Name", AuthTokenHash: "hash-1", PairingMethod: "PIN",
+	}}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	client, err := RenamePairedClient("client-1", "Tablet")
+	if err != nil || client.ClientName != "Tablet" {
+		t.Fatalf("RenamePairedClient failed: client=%+v err=%v", client, err)
+	}
+	revoked, err := RevokePairedClient("client-1")
+	if err != nil || revoked.ClientID != "client-1" {
+		t.Fatalf("RevokePairedClient failed: client=%+v err=%v", revoked, err)
+	}
+	clients, err := ListPairedClients()
+	if err != nil || len(clients) != 0 {
+		t.Fatalf("Expected empty device registry: clients=%+v err=%v", clients, err)
+	}
+}
+
+func TestRevokePairedClientByTokenHash(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("UCP_CONFIG_PATH", filepath.Join(tempDir, "agent.json"))
+	cfg := &AgentConfig{ServerPort: 8080, PairedClients: []PairedClient{{
+		ClientID: "client-1", ClientName: "Tablet", AuthTokenHash: "hash-1",
+	}}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	found, err := RevokePairedClientByTokenHash("hash-1")
+	if err != nil || !found {
+		t.Fatalf("token revocation failed: found=%v err=%v", found, err)
+	}
+	found, err = RevokePairedClientByTokenHash("hash-1")
+	if err != nil || found {
+		t.Fatalf("second revocation should not find token: found=%v err=%v", found, err)
+	}
+}

@@ -13,6 +13,8 @@ type PairedClient struct {
 	ClientName    string `json:"client_name"`
 	AuthTokenHash string `json:"auth_token_hash"`
 	PairedAt      int64  `json:"paired_at"`
+	LastSeenAt    int64  `json:"last_seen_at,omitempty"`
+	PairingMethod string `json:"pairing_method,omitempty"`
 }
 
 type AgentConfig struct {
@@ -31,6 +33,7 @@ var (
 
 	ErrInvalidPairingPIN = errors.New("INVALID_PAIRING_PIN")
 	ErrPairingPINExpired = errors.New("PAIRING_PIN_EXPIRED")
+	ErrDeviceNotFound    = errors.New("DEVICE_NOT_FOUND")
 )
 
 // GetConfigDir resolves static configuration.
@@ -188,6 +191,8 @@ func ConsumePairingPIN(pin, clientID, clientName, authTokenHash string, now int6
 		ClientName:    clientName,
 		AuthTokenHash: authTokenHash,
 		PairedAt:      now,
+		LastSeenAt:    now,
+		PairingMethod: "PIN",
 	}
 	cfg.PairedClients = append(cfg.PairedClients, client)
 	cfg.PairingPIN = ""
@@ -199,6 +204,106 @@ func ConsumePairingPIN(pin, clientID, clientName, authTokenHash string, now int6
 	return &client, nil
 }
 
+func ListPairedClients() ([]PairedClient, error) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	clients := make([]PairedClient, len(cfg.PairedClients))
+	for i, client := range cfg.PairedClients {
+		clients[i] = client
+		clients[i].AuthTokenHash = ""
+	}
+	return clients, nil
+}
+
+func RenamePairedClient(clientID, name string) (*PairedClient, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	path, err := GetConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := loadConfigLocked(path)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cfg.PairedClients {
+		if cfg.PairedClients[i].ClientID == clientID {
+			cfg.PairedClients[i].ClientName = name
+			if err := saveConfigLocked(path, cfg); err != nil {
+				return nil, err
+			}
+			client := cfg.PairedClients[i]
+			client.AuthTokenHash = ""
+			return &client, nil
+		}
+	}
+	return nil, ErrDeviceNotFound
+}
+
+func RevokePairedClient(clientID string) (*PairedClient, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	path, err := GetConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := loadConfigLocked(path)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]PairedClient, 0, len(cfg.PairedClients))
+	var revoked *PairedClient
+	for i := range cfg.PairedClients {
+		if cfg.PairedClients[i].ClientID == clientID {
+			client := cfg.PairedClients[i]
+			revoked = &client
+			continue
+		}
+		filtered = append(filtered, cfg.PairedClients[i])
+	}
+	if revoked == nil {
+		return nil, ErrDeviceNotFound
+	}
+	cfg.PairedClients = filtered
+	if err := saveConfigLocked(path, cfg); err != nil {
+		return nil, err
+	}
+	revoked.AuthTokenHash = ""
+	return revoked, nil
+}
+
+func RevokePairedClientByTokenHash(authTokenHash string) (bool, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	path, err := GetConfigPath()
+	if err != nil {
+		return false, err
+	}
+	cfg, err := loadConfigLocked(path)
+	if err != nil {
+		return false, err
+	}
+	filtered := make([]PairedClient, 0, len(cfg.PairedClients))
+	found := false
+	for _, client := range cfg.PairedClients {
+		if client.AuthTokenHash == authTokenHash {
+			found = true
+			continue
+		}
+		filtered = append(filtered, client)
+	}
+	if !found {
+		return false, nil
+	}
+	cfg.PairedClients = filtered
+	if err := saveConfigLocked(path, cfg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func loadConfigLocked(path string) (*AgentConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -207,7 +312,6 @@ func loadConfigLocked(path string) (*AgentConfig, error) {
 		}
 		return nil, err
 	}
-
 	var cfg AgentConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, err

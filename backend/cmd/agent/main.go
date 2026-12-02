@@ -86,6 +86,9 @@ func main() {
 
 	// Authenticated routes
 	mux.HandleFunc("POST /api/v1/unpair", handlers.UnpairHandler)
+	mux.HandleFunc("GET /api/v1/devices", handlers.DevicesHandler)
+	mux.HandleFunc("PATCH /api/v1/devices/{id}", handlers.RenameDeviceHandler)
+	mux.HandleFunc("DELETE /api/v1/devices/{id}", handlers.RevokeDeviceHandler)
 	mux.HandleFunc("GET /api/v1/system/snapshot", systemHandler.SnapshotHandler)
 	mux.Handle("GET /api/v1/events", broadcaster)
 

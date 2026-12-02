@@ -19,22 +19,19 @@ class KeystoreStorage @Inject constructor(
     }
 
     private val prefs: SharedPreferences by lazy {
-        try {
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (e: Exception) {
-            // Fallback for non-TEE testing environments
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        }
+        EncryptedSharedPreferences.create(
+            context,
+            PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
 
     fun saveAuthToken(token: String) {
-        prefs.edit().putString(KEY_AUTH_TOKEN, token).apply()
+        prefs.edit().putString(KEY_AUTH_TOKEN, token).commit().let { saved ->
+            if (!saved) throw IllegalStateException("Gagal menyimpan credential secara aman")
+        }
     }
 
     fun getAuthToken(): String? {
@@ -42,7 +39,9 @@ class KeystoreStorage @Inject constructor(
     }
 
     fun clearAuthToken() {
-        prefs.edit().remove(KEY_AUTH_TOKEN).apply()
+        if (!prefs.edit().remove(KEY_AUTH_TOKEN).commit()) {
+            throw IllegalStateException("Gagal menghapus credential lokal")
+        }
     }
 
     companion object {

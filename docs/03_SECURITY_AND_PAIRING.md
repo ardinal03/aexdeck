@@ -160,8 +160,10 @@ func SetVolume(percent int) error {
 
 ## 6. Rotasi & Revokasi Token
 
-1. Pengguna dapat mencabut pairing kapan saja melalui tombol **Unpair** di aplikasi Android (`POST /api/v1/unpair`) atau dengan menghapus token dari `agent.json` di Ubuntu.
-2. Jika token dicabut, seluruh koneksi REST & stream SSE dari client tersebut akan langsung ditolak dengan status HTTP `401 Unauthorized`.
+1. Pengguna dapat mencabut pairing melalui `POST /api/v1/unpair` atau endpoint admin `DELETE /api/v1/devices/{id}`.
+2. Revokasi hanya dilaporkan berhasil setelah konfigurasi token registry berhasil disimpan atomik.
+3. Android hanya menghapus credential lokal setelah server merespons sukses.
+4. Jika revoke server gagal/offline, credential Android tetap tersimpan dan dapat dicoba kembali.
 
 ---
 

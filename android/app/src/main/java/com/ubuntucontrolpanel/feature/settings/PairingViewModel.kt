@@ -21,6 +21,7 @@ data class PairingUiState(
     val pin: String = "",
     val isPairing: Boolean = false,
     val isPaired: Boolean = false,
+    val isUnpairing: Boolean = false,
     val errorMessage: String? = null,
     val successMessage: String? = null
 )
@@ -121,18 +122,32 @@ class PairingViewModel @Inject constructor(
 
     fun unpair() {
         viewModelScope.launch {
+            val currentState = _uiState.value
+            _uiState.value = currentState.copy(isUnpairing = true, errorMessage = null)
             try {
-                apiService.unpair()
+                val response = apiService.unpair()
+                if (!response.isSuccessful || response.body()?.success != true) {
+                    _uiState.value = _uiState.value.copy(
+                        isUnpairing = false,
+                        errorMessage = "Pencabutan server gagal. Credential tetap tersimpan; tekan Unpair untuk mencoba lagi."
+                    )
+                    return@launch
+                }
+                keystoreStorage.clearAuthToken()
+                userPreferencesRepository.setPaired(false)
+                userPreferencesRepository.updateTlsFingerprint(null)
+                _uiState.value = _uiState.value.copy(
+                    isUnpairing = false,
+                    isPaired = false,
+                    successMessage = "Client berhasil di-unpair.",
+                    pin = ""
+                )
             } catch (e: Exception) {
-                // Ignore error on remote unpair
+                _uiState.value = _uiState.value.copy(
+                    isUnpairing = false,
+                    errorMessage = "Tidak dapat mencabut server. Credential tetap tersimpan; ulangi ketika koneksi tersedia."
+                )
             }
-            keystoreStorage.clearAuthToken()
-            userPreferencesRepository.setPaired(false)
-            _uiState.value = _uiState.value.copy(
-                isPaired = false,
-                successMessage = "Client berhasil di-unpair.",
-                pin = ""
-            )
         }
     }
 }

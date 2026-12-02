@@ -1,6 +1,10 @@
 package com.ubuntucontrolpanel.core.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
@@ -26,6 +30,30 @@ class NsdDiscoveryManager @Inject constructor(
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var isDiscovering = false
     private val scope = CoroutineScope(Dispatchers.IO)
+    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val capabilities = connectivityManager?.getNetworkCapabilities(network)
+            if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                restartDiscovery()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            stopDiscovery()
+        }
+    }
+
+    init {
+        try {
+            connectivityManager?.registerNetworkCallback(
+                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                networkCallback
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to register Wi-Fi lifecycle callback", e)
+        }
+    }
 
     fun startDiscovery() {
         if (isDiscovering || nsdManager == null) return
@@ -45,6 +73,10 @@ class NsdDiscoveryManager @Inject constructor(
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 Log.d(TAG, "mDNS service lost: ${serviceInfo.serviceName}")
+                scope.launch {
+                    kotlinx.coroutines.delay(1000)
+                    restartDiscovery()
+                }
             }
 
             override fun onDiscoveryStopped(serviceType: String) {
@@ -54,7 +86,11 @@ class NsdDiscoveryManager @Inject constructor(
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.e(TAG, "mDNS start discovery failed: $errorCode")
-                stopDiscovery()
+                isDiscovering = false
+                scope.launch {
+                    kotlinx.coroutines.delay(2000)
+                    restartDiscovery()
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -75,6 +111,10 @@ class NsdDiscoveryManager @Inject constructor(
         nsdManager?.resolveService(serviceInfo, object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Log.e(TAG, "mDNS resolve failed: $errorCode")
+                scope.launch {
+                    kotlinx.coroutines.delay(1000)
+                    restartDiscovery()
+                }
             }
 
             override fun onServiceResolved(resolvedServiceInfo: NsdServiceInfo) {
@@ -91,7 +131,10 @@ class NsdDiscoveryManager @Inject constructor(
     }
 
     fun stopDiscovery() {
-        if (!isDiscovering || nsdManager == null || discoveryListener == null) return
+        if (!isDiscovering || nsdManager == null || discoveryListener == null) {
+            discoveryListener = null
+            return
+        }
         try {
             nsdManager.stopServiceDiscovery(discoveryListener)
         } catch (e: Exception) {
@@ -100,5 +143,10 @@ class NsdDiscoveryManager @Inject constructor(
             isDiscovering = false
             discoveryListener = null
         }
+    }
+
+    private fun restartDiscovery() {
+        stopDiscovery()
+        startDiscovery()
     }
 }

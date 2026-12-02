@@ -31,9 +31,8 @@
 
 ## Debt yang Saling Terkait
 
-- Pairing tidak dapat diselesaikan sebelum secure transport dan persistence diputuskan.
-- Device management bergantung pada pairing identity dan revocation semantics.
+- Pairing telah diputuskan sebagai PIN 6-digit sekali pakai untuk P1/MVP.
+- Device management tersedia dengan list/rename/revoke per perangkat.
 - SSE reconnect bergantung pada server auth dan host discovery final.
 - Media/browser state UI bergantung pada API error contract yang konsisten.
 - Release systemd bergantung pada desktop session integration dan network policy.
-

@@ -27,6 +27,18 @@ type UnpairResponse struct {
 	Message string `json:"message"`
 }
 
+type DeviceNameRequest struct {
+	ClientName string `json:"client_name"`
+}
+
+type DeviceResponse struct {
+	ClientID      string `json:"client_id"`
+	ClientName    string `json:"client_name"`
+	PairedAt      int64  `json:"paired_at"`
+	LastSeenAt    int64  `json:"last_seen_at,omitempty"`
+	PairingMethod string `json:"pairing_method,omitempty"`
+}
+
 func PairHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method tidak diizinkan.")
@@ -91,31 +103,74 @@ func UnpairHandler(w http.ResponseWriter, r *http.Request) {
 
 	hash := auth.HashToken(token)
 
-	cfg, err := config.LoadConfig()
+	found, err := config.RevokePairedClientByTokenHash(hash)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal memuat konfigurasi server.")
+		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal menyimpan pencabutan pairing.")
 		return
 	}
-
-	filteredClients := make([]config.PairedClient, 0)
-	found := false
-	for _, c := range cfg.PairedClients {
-		if c.AuthTokenHash == hash {
-			found = true
-			continue
-		}
-		filteredClients = append(filteredClients, c)
-	}
-
 	if !found {
 		WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token tidak terdaftar.")
 		return
 	}
 
-	cfg.PairedClients = filteredClients
-	_ = config.SaveConfig(cfg)
-
 	WriteSuccess(w, http.StatusOK, UnpairResponse{Message: "Client successfully unpaired"})
+}
+
+func DevicesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method tidak diizinkan.")
+		return
+	}
+	clients, err := config.ListPairedClients()
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal memuat perangkat.")
+		return
+	}
+	devices := make([]DeviceResponse, 0, len(clients))
+	for _, client := range clients {
+		devices = append(devices, DeviceResponse{client.ClientID, client.ClientName, client.PairedAt, client.LastSeenAt, client.PairingMethod})
+	}
+	WriteSuccess(w, http.StatusOK, devices)
+}
+
+func RenameDeviceHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPatch {
+		WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method tidak diizinkan.")
+		return
+	}
+	clientID := r.PathValue("id")
+	var req DeviceNameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ClientName) == "" {
+		WriteError(w, http.StatusBadRequest, "INVALID_PARAMETER", "Nama perangkat tidak valid.")
+		return
+	}
+	client, err := config.RenamePairedClient(clientID, strings.TrimSpace(req.ClientName))
+	if err == config.ErrDeviceNotFound {
+		WriteError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", "Perangkat tidak ditemukan.")
+		return
+	}
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal menyimpan nama perangkat.")
+		return
+	}
+	WriteSuccess(w, http.StatusOK, DeviceResponse{client.ClientID, client.ClientName, client.PairedAt, client.LastSeenAt, client.PairingMethod})
+}
+
+func RevokeDeviceHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method tidak diizinkan.")
+		return
+	}
+	client, err := config.RevokePairedClient(r.PathValue("id"))
+	if err == config.ErrDeviceNotFound {
+		WriteError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", "Perangkat tidak ditemukan.")
+		return
+	}
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal mencabut perangkat.")
+		return
+	}
+	WriteSuccess(w, http.StatusOK, DeviceResponse{client.ClientID, client.ClientName, client.PairedAt, client.LastSeenAt, client.PairingMethod})
 }
 
 func cfgFingerprint() string {

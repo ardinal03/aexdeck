@@ -15,7 +15,9 @@ import com.ubuntucontrolpanel.core.model.SetVolumeRequest
 import com.ubuntucontrolpanel.core.model.SystemMetricsDto
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 
@@ -28,6 +30,15 @@ interface UcpApiService {
 
     @POST("unpair")
     suspend fun unpair(): Response<ApiResponse<Map<String, String>>>
+
+    @GET("devices")
+    suspend fun getDevices(): Response<ApiResponse<List<Map<String, Any>>>>
+
+    @PATCH("devices/{id}")
+    suspend fun renameDevice(@Path("id") id: String, @Body request: Map<String, String>): Response<ApiResponse<Map<String, Any>>>
+
+    @DELETE("devices/{id}")
+    suspend fun revokeDevice(@Path("id") id: String): Response<ApiResponse<Map<String, Any>>>
 
     @GET("system/snapshot")
     suspend fun getSystemSnapshot(): Response<ApiResponse<SystemMetricsDto>>
