@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"time"
 	"ubuntu-control-panel/internal/transport"
 )
 
@@ -61,3 +62,34 @@ func (l *IPListener) Close() error {
 	}
 	return l.listener.Close()
 }
+
+type IPDialer struct {
+	tlsConfig     *tls.Config
+	transportType transport.TransportType
+}
+
+func NewDialer(tlsConfig *tls.Config, ttype transport.TransportType) *IPDialer {
+	if ttype == "" {
+		ttype = transport.TransportWiFi
+	}
+	return &IPDialer{tlsConfig: tlsConfig, transportType: ttype}
+}
+
+func (d *IPDialer) Dial(address string, timeout time.Duration) (transport.Conn, error) {
+	dialer := &net.Dialer{Timeout: timeout}
+	var raw net.Conn
+	var err error
+	if d.tlsConfig != nil {
+		config := d.tlsConfig.Clone()
+		config.ServerName = ""
+		raw, err = tls.DialWithDialer(dialer, "tcp", address, config)
+	} else {
+		raw, err = dialer.Dial("tcp", address)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("IP dial failed for %s: %w", address, err)
+	}
+	return transport.NewFrameConn(raw, d.transportType), nil
+}
+
+func (d *IPDialer) TransportType() transport.TransportType { return d.transportType }

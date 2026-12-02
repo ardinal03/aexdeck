@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 type TransportType string
@@ -30,6 +31,12 @@ type Listener interface {
 	Accept() (Conn, error)
 	Close() error
 	Addr() string
+	TransportType() TransportType
+}
+
+// Dialer represents an abstract dialer for establishing connections to remote addresses.
+type Dialer interface {
+	Dial(address string, timeout time.Duration) (Conn, error)
 	TransportType() TransportType
 }
 

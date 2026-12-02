@@ -123,7 +123,11 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
-			return &transport.MacroCommandResponse{Success: true, Output: fmt.Sprintf("Executed action: %s", cmd.Action)}, nil
+			output, err := executeMacro(cmd.Action, cmd.MacroID)
+			if err != nil {
+				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
+			}
+			return &transport.MacroCommandResponse{Success: true, Output: output}, nil
 		},
 	}
 
