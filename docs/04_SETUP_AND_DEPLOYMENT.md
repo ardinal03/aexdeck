@@ -107,7 +107,7 @@ systemctl --user status ubuntu-agent.service
 ---
 
 ### Langkah 3: Konfigurasi UFW Firewall (Jika UFW Aktif)
-Buka port HTTP `8080` untuk akses dari subnet Wi-Fi lokal:
+Buka port HTTPS `8080` untuk akses dari subnet Wi-Fi lokal:
 
 ```bash
 # Opsi A: Buka port 8080 untuk semua LAN lokal

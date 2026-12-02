@@ -15,7 +15,9 @@ Meskipun sistem beroperasi di dalam jaringan Wi-Fi lokal (*home/private LAN*), k
 2. **Strict Command Allowlist:** Mencegah eksekusi perintah shell arbitrer (*arbitrary shell execution*).
 3. **Non-Root Execution:** Ubuntu Agent berjalan sebagai pengguna biasa (*user-level daemon*) via `systemd --user` tanpa hak akses root/sudo.
 4. **Isolasi Chrome CDP:** Port Remote Debugging Chrome (`9222`) terikat eksklusif ke `127.0.0.1` (loopback) dan hanya diakses secara internal oleh Ubuntu Agent.
-5. **Token-Based Authentication:** Seluruh endpoint kontrol dan stream SSE (kecuali `/health` dan `/pair`) wajib menyertakan token `Bearer` yang valid.
+5. **Transport Terenkripsi:** REST dan SSE memakai HTTPS TLS 1.2+ dengan sertifikat identity ECDSA persisten.
+6. **Certificate Identity Pinning:** Fingerprint SPKI SHA-256 dikirim saat pairing, disimpan di Android, dan diverifikasi pada setiap koneksi.
+7. **Token-Based Authentication:** Seluruh endpoint kontrol dan stream SSE (kecuali `/health` dan `/pair`) wajib menyertakan token `Bearer` yang valid melalui header.
 
 ---
 
@@ -37,13 +39,13 @@ sequenceDiagram
     User->>Agent: Jalankan Ubuntu Agent (Agent generate PIN 6-digit & cetak ke log)
     Agent-->>User: Tampilkan PIN di Terminal / Journalctl (Misal: 482910)
     User->>Android: Buka Layar Koneksi & Masukkan IP + Port + PIN
-    Android->>Agent: POST /api/v1/pair { "pin": "482910", "client_name": "Huawei MatePad 11.5" }
+    Android->>Agent: POST HTTPS /api/v1/pair { "pin": "482910", "client_name": "Huawei MatePad 11.5" }
     
     alt PIN Benar
         Agent->>Agent: Generasi Token Rahasia (ucp_tok_...)
         Agent->>Conf: Simpan SHA-256 Hash Token di ~/.config/ubuntu-control-panel/agent.json (Permission 0600)
         Agent-->>Android: Respons 200 OK { "auth_token": "ucp_tok_...", "client_id": "matepad-115-01" }
-        Android->>Keystore: Enkripsi & Simpan Token di Android Keystore
+        Android->>Keystore: Enkripsi & Simpan Token dan fingerprint SPKI di Android Keystore
         Android-->>User: Tampilkan Status "Terhubung & Paired"
     else PIN Salah
         Agent-->>Android: Respons 401 Unauthorized { "code": "INVALID_PIN" }
@@ -51,7 +53,7 @@ sequenceDiagram
     end
 
     Note over Android,Agent: Transaksi Perintah Selanjutnya
-    Android->>Agent: GET /api/v1/system/snapshot (Header: Authorization: Bearer ucp_tok_...)
+    Android->>Agent: GET HTTPS /api/v1/system/snapshot (Header: Authorization: Bearer ucp_tok_...)
     Agent->>Conf: Verifikasi Token Hash
     Agent-->>Android: Respons Data Metrik (200 OK)
 ```

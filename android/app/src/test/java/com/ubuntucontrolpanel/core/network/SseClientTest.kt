@@ -28,7 +28,7 @@ class SseClientTest {
     @Before
     fun setUp() {
         every { userPreferencesRepository.userSettingsFlow } returns flowOf(
-            UserSettings(hostIp = "127.0.0.1", port = 8080, isPaired = true, clientId = "test-client")
+            UserSettings(hostIp = "127.0.0.1", port = 8080, isPaired = true, clientId = "test-client", tlsFingerprint = null)
         )
         sseClient = SseClient(okHttpClient, userPreferencesRepository, keystoreStorage, json)
     }

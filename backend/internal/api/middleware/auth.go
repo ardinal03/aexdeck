@@ -19,13 +19,12 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Extract token from Authorization header or query parameter
+		// Bearer authentication is header-only. Tokens in URLs are disallowed
+		// because they may be persisted in logs and diagnostic artifacts.
 		var token string
 		authHeader := r.Header.Get("Authorization")
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			token = strings.TrimPrefix(authHeader, "Bearer ")
-		} else {
-			token = r.URL.Query().Get("token")
 		}
 
 		if token == "" {

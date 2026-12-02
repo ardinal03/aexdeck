@@ -17,9 +17,10 @@ type PairRequest struct {
 }
 
 type PairResponse struct {
-	AuthToken string `json:"auth_token"`
-	ClientID  string `json:"client_id"`
-	PairedAt  int64  `json:"paired_at"`
+	AuthToken      string `json:"auth_token"`
+	ClientID       string `json:"client_id"`
+	PairedAt       int64  `json:"paired_at"`
+	TLSFingerprint string `json:"tls_fingerprint"`
 }
 
 type UnpairResponse struct {
@@ -62,9 +63,10 @@ func PairHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := PairResponse{
-		AuthToken: token,
-		ClientID:  pairedClient.ClientID,
-		PairedAt:  pairedClient.PairedAt,
+		AuthToken:      token,
+		ClientID:       pairedClient.ClientID,
+		PairedAt:       pairedClient.PairedAt,
+		TLSFingerprint: cfgFingerprint(),
 	}
 
 	WriteSuccess(w, http.StatusOK, resp)
@@ -114,4 +116,12 @@ func UnpairHandler(w http.ResponseWriter, r *http.Request) {
 	_ = config.SaveConfig(cfg)
 
 	WriteSuccess(w, http.StatusOK, UnpairResponse{Message: "Client successfully unpaired"})
+}
+
+func cfgFingerprint() string {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return ""
+	}
+	return cfg.TLSFingerprint
 }

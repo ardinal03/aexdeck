@@ -20,7 +20,8 @@ data class UserSettings(
     val hostIp: String,
     val port: Int,
     val isPaired: Boolean,
-    val clientId: String?
+    val clientId: String?,
+    val tlsFingerprint: String?
 )
 
 @Singleton
@@ -32,6 +33,7 @@ class UserPreferencesRepository @Inject constructor(
         val SERVER_PORT = intPreferencesKey("server_port")
         val IS_PAIRED = booleanPreferencesKey("is_paired")
         val CLIENT_ID = stringPreferencesKey("client_id")
+        val TLS_FINGERPRINT = stringPreferencesKey("tls_fingerprint")
     }
 
     val userSettingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -39,7 +41,8 @@ class UserPreferencesRepository @Inject constructor(
             hostIp = prefs[Keys.HOST_IP] ?: "192.168.1.10",
             port = prefs[Keys.SERVER_PORT] ?: 8080,
             isPaired = prefs[Keys.IS_PAIRED] ?: false,
-            clientId = prefs[Keys.CLIENT_ID]
+            clientId = prefs[Keys.CLIENT_ID],
+            tlsFingerprint = prefs[Keys.TLS_FINGERPRINT]
         )
     }
 
@@ -58,6 +61,13 @@ class UserPreferencesRepository @Inject constructor(
             } else if (!isPaired) {
                 prefs.remove(Keys.CLIENT_ID)
             }
+        }
+    }
+
+    suspend fun updateTlsFingerprint(tlsFingerprint: String?) {
+        context.dataStore.edit { prefs ->
+            if (tlsFingerprint.isNullOrBlank()) prefs.remove(Keys.TLS_FINGERPRINT)
+            else prefs[Keys.TLS_FINGERPRINT] = tlsFingerprint
         }
     }
 }

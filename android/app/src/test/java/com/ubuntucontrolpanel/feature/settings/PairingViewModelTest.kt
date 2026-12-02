@@ -41,7 +41,7 @@ class PairingViewModelTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         every { userPreferencesRepository.userSettingsFlow } returns flowOf(
-            UserSettings(hostIp = "192.168.1.10", port = 8080, isPaired = false, clientId = null)
+            UserSettings(hostIp = "192.168.1.10", port = 8080, isPaired = false, clientId = null, tlsFingerprint = null)
         )
         every { keystoreStorage.getAuthToken() } returns null
         viewModel = PairingViewModel(apiService, userPreferencesRepository, keystoreStorage, nsdDiscoveryManager)

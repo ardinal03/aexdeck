@@ -15,7 +15,7 @@ class UcpApiServiceTest {
         val contentType = "application/json".toMediaType()
 
         val retrofit = Retrofit.Builder()
-            .baseUrl("http://127.0.0.1:8080/api/v1/")
+            .baseUrl("https://127.0.0.1:8080/api/v1/")
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
 

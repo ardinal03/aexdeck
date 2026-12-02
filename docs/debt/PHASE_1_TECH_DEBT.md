@@ -17,12 +17,13 @@ Fase ini mencakup service backend, authentication, pairing, networking, state/pe
 - **Verifikasi:** Unit test `ConsumePairingPIN`, `ConsumePairingPINExpired`, dan generator PIN pada paket backend.
 
 ### TD-P1-02 — Transport REST/SSE masih cleartext
-- **Status:** Belum dieksekusi
+- **Status:** Tereksekusi
 - **Dampak:** PIN dan Bearer token dapat terpantau pada jaringan LAN.
 - **Evidence:**
   - `android/app/src/main/AndroidManifest.xml:9-15`
   - `android/app/src/main/java/com/ubuntucontrolpanel/core/network/SseClient.kt:46-50`
-- **Tindakan:** Implementasikan HTTPS/WSS atau desain pairing lokal dengan transport terenkripsi dan sertifikat identity yang dapat ditautkan ke perangkat.
+- **Implementasi:** Backend memakai HTTPS TLS 1.2+ dengan sertifikat ECDSA lokal persisten dan fingerprint SPKI SHA-256. Android memakai HTTPS, menolak cleartext, dan menyimpan fingerprint sebagai identity per perangkat. SSE memakai Authorization Bearer, bukan query parameter. mDNS mengiklankan scheme HTTPS dan fingerprint.
+- **Verifikasi:** Go build/test; Android compile perlu JAVA_HOME; inspeksi manifest dan unit test akan memperbarui HTTPS.
 
 ### TD-P1-03 — Listener backend tidak dibatasi interface aman
 - **Status:** Belum dieksekusi

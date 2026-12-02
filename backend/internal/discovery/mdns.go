@@ -14,7 +14,7 @@ type MDNSService struct {
 }
 
 // StartMDNS registers the ubuntu-control-panel service on local mDNS.
-func StartMDNS(port int) (*MDNSService, error) {
+func StartMDNS(port int, tlsFingerprint ...string) (*MDNSService, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		hostname = "ubuntu"
@@ -26,8 +26,12 @@ func StartMDNS(port int) (*MDNSService, error) {
 
 	txtRecords := []string{
 		"version=1.0",
+		"scheme=https",
 		"name=Ubuntu Control Panel",
 		fmt.Sprintf("hostname=%s", hostname),
+	}
+	if len(tlsFingerprint) > 0 && tlsFingerprint[0] != "" {
+		txtRecords = append(txtRecords, fmt.Sprintf("tls_fingerprint=%s", tlsFingerprint[0]))
 	}
 
 	server, err := zeroconf.Register(instanceName, serviceType, domain, port, txtRecords, nil)

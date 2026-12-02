@@ -21,7 +21,7 @@ class DynamicHostInterceptor @Inject constructor(
 
         if (newHost.isNotBlank()) {
             val newUrl = originalRequest.url.newBuilder()
-                .scheme("http")
+                .scheme("https")
                 .host(newHost)
                 .port(newPort)
                 .build()

@@ -10,7 +10,7 @@ Primary target host device: **HP OMEN 15 Laptop** running **Ubuntu 26.04 LTS (GN
 ## Architecture Overview
 
 ```text
-┌──────────────────────────────────────┐       Local Wi-Fi (REST + SSE)       ┌─────────────────────────────────────┐
+┌──────────────────────────────────────┐       Local Wi-Fi HTTPS (REST + SSE)       ┌─────────────────────────────────────┐
 │    Android Client (MatePad 11.5)     │  ─────────────────────────────────►  │    Ubuntu Backend Agent (Go)       │
 │                                      │                                      │                                     │
 │  • Material 3 + Jetpack Compose UI   │  ◄─────────────────────────────────  │  • REST API (net/http + ServeMux)   │

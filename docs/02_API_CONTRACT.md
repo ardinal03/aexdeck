@@ -9,7 +9,7 @@ Dokumen ini menentukan spesifikasi lengkap REST API, stream real-time Server-Sen
 ## 1. Prinsip Umum Komunikasi API
 
 ### Prototipe Protokol & Port
-- **Protokol:** HTTP/1.1 over TCP.
+- **Protokol:** HTTPS (HTTP/1.1 over TLS 1.2+) dengan sertifikat identity LAN persisten. TLS minimum 1.2.
 - **Default Port Agent:** `8080`.
 - **Base Path:** `/api/v1`.
 - **Content-Type Request/Response:** `application/json; charset=utf-8`.
@@ -414,7 +414,7 @@ Mengontrol status pemutaran media (Spotify, Chrome YouTube, VLC, Rhythmbox).
 Endpoint stream real-time untuk memperbarui metrik UI Android secara kontinu.
 
 - **Method / Path:** `GET /api/v1/events`
-- **Auth Required:** Yes (`Authorization: Bearer <token>` atau via query param `?token=<token>`)
+- **Auth Required:** Ya (`Authorization: Bearer <token>`; query parameter token dilarang)
 - **Headers:** `Accept: text/event-stream`
 
 ### Tipe Event SSE:

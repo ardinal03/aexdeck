@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"ubuntu-control-panel/backend/internal/discovery"
 	"ubuntu-control-panel/backend/internal/media"
 	"ubuntu-control-panel/backend/internal/metrics"
+	"ubuntu-control-panel/backend/internal/tlsconfig"
 )
 
 func main() {
@@ -119,24 +122,47 @@ func main() {
 	}
 
 	addr := fmt.Sprintf(":%d", port)
+
+	cfgDir, err := config.GetConfigDir()
+	if err != nil {
+		slog.Error("Failed to resolve TLS certificate directory", "error", err)
+		os.Exit(1)
+	}
+	tlsDir := filepath.Join(cfgDir, "tls")
+	certPath, keyPath, fingerprint, err := tlsconfig.EnsureCertificate(tlsDir)
+	if err != nil {
+		slog.Error("Failed to initialize TLS certificate", "error", err)
+		os.Exit(1)
+	}
+	cfg.TLSCertPath = certPath
+	cfg.TLSKeyPath = keyPath
+	cfg.TLSFingerprint = fingerprint
+	if err := config.SaveConfig(cfg); err != nil {
+		slog.Error("Failed to save TLS configuration", "error", err)
+		os.Exit(1)
+	}
+
 	server := &http.Server{
 		Addr:         addr,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 0, // WriteTimeout 0 for SSE streaming support
+		WriteTimeout: 0,
 		IdleTimeout:  60 * time.Second,
+		TLSConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
 	}
 
 	// Start mDNS discovery advertisement
-	mdnsService, err := discovery.StartMDNS(port)
+	mdnsService, err := discovery.StartMDNS(port, fingerprint)
 	if err != nil {
 		slog.Warn("Failed to start mDNS discovery", "error", err)
 	}
 
 	go func() {
-		slog.Info(fmt.Sprintf("Ubuntu Agent listening on HTTP %s", addr))
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("HTTP server failed", "error", err)
+		slog.Info(fmt.Sprintf("Ubuntu Agent listening on HTTPS %s", addr), "tls_fingerprint", fingerprint)
+		if err := server.ListenAndServeTLS(certPath, keyPath); err != nil && err != http.ErrServerClosed {
+			slog.Error("HTTPS server failed", "error", err)
 			os.Exit(1)
 		}
 	}()

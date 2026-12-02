@@ -16,10 +16,13 @@ type PairedClient struct {
 }
 
 type AgentConfig struct {
-	ServerPort    int            `json:"server_port"`
-	PairingPIN    string         `json:"pairing_pin"`
-	PinExpiresAt  int64          `json:"pin_expires_at,omitempty"`
-	PairedClients []PairedClient `json:"paired_clients"`
+	ServerPort     int            `json:"server_port"`
+	TLSCertPath    string         `json:"tls_cert_path,omitempty"`
+	TLSKeyPath     string         `json:"tls_key_path,omitempty"`
+	TLSFingerprint string         `json:"tls_fingerprint,omitempty"`
+	PairingPIN     string         `json:"pairing_pin"`
+	PinExpiresAt   int64          `json:"pin_expires_at,omitempty"`
+	PairedClients  []PairedClient `json:"paired_clients"`
 }
 
 var (

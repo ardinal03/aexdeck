@@ -79,7 +79,8 @@ Untuk memverifikasi respons HTTP tanpa perlu membuka aplikasi Android, gunakan s
 #!/usr/bin/env bash
 set -e
 
-HOST="${HOST:-http://localhost:8080/api/v1}"
+HOST="${HOST:-https://localhost:8080/api/v1}"
+CURL_OPTS="${CURL_OPTS:--k}"
 CONFIG_FILE="$HOME/.config/ubuntu-control-panel/agent.json"
 
 # Deteksi PIN

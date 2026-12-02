@@ -92,6 +92,7 @@ class PairingViewModel @Inject constructor(
                     val pairData = response.body()?.data
                     if (pairData != null) {
                         keystoreStorage.saveAuthToken(pairData.authToken)
+                        userPreferencesRepository.updateTlsFingerprint(pairData.tlsFingerprint)
                         userPreferencesRepository.setPaired(true, pairData.clientId)
                         _uiState.value = _uiState.value.copy(
                             isPairing = false,

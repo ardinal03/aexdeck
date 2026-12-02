@@ -63,4 +63,12 @@ func TestAuthMiddleware(t *testing.T) {
 	if rrValid.Code != http.StatusOK {
 		t.Errorf("Expected status 200 with valid token, got %d", rrValid.Code)
 	}
+
+	// 4. Query-string bearer token is rejected.
+	reqQuery := httptest.NewRequest("GET", "/api/v1/events?token="+token, nil)
+	rrQuery := httptest.NewRecorder()
+	handler.ServeHTTP(rrQuery, reqQuery)
+	if rrQuery.Code != http.StatusUnauthorized {
+		t.Errorf("Expected status 401 for query-string token, got %d", rrQuery.Code)
+	}
 }

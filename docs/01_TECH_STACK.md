@@ -15,7 +15,7 @@ Sistem terdiri dari dua komponen utama:
 1. **Android Client:** Aplikasi APK native untuk pemantauan sistem dan kontrol jarak jauh.
 2. **Ubuntu Agent:** Layanan lokal ringan (*lightweight local service*) yang mengekspos API terbatas dan terintegrasi dengan layanan Linux, Chrome DevTools Protocol, audio, dan media.
 
-MVP berkomunikasi melalui jaringan Wi-Fi lokal (REST over HTTP dan SSE over HTTP). Sistem tetap berfungsi 100% tanpa koneksi internet setelah proses pairing selesai.
+MVP berkomunikasi melalui jaringan Wi-Fi lokal (REST/SSE over HTTPS TLS 1.2+). Sistem tetap berfungsi 100% tanpa koneksi internet setelah proses pairing selesai.
 
 ---
 
@@ -28,13 +28,13 @@ MVP berkomunikasi melalui jaringan Wi-Fi lokal (REST over HTTP dan SSE over HTTP
 | **Arsitektur Android** | MVVM + Clean Architecture | Pemisahan yang jelas antara antarmuka (Presentation), logika bisnis (Domain), dan data (Data). |
 | **Async / State Android** | Coroutines + StateFlow | Penanganan tugas asinkron yang *lifecycle-aware* dan state UI yang dapat diobservasi. |
 | **Dependency Injection** | Hilt | Manajemen dependensi yang terstandarisasi untuk Android. |
-| **Networking Android** | OkHttp + Retrofit | Client REST HTTP yang handal dengan dukungan *interceptor* autentikasi. |
+| **Networking Android** | OkHttp + Retrofit | Client REST HTTPS dengan TLS identity pinning dan interceptor autentikasi. |
 | **Live Monitoring** | Server-Sent Events (SSE) | Stream event satu arah (Ubuntu ke Android) via OkHttp EventSource; lebih sederhana dibanding WebSocket untuk metrik. |
 | **Serialisasi Data** | Kotlinx Serialization | Serialisasi JSON native Kotlin yang cepat dan *type-safe*. |
 | **Penyimpanan Lokal** | DataStore Preferences | Menyimpan preferensi aplikasi (IP host, port) secara terstruktur. |
 | **Penyimpanan Rahasia** | Android Keystore | Melindungi token autentikasi pairing agar tidak dapat diekstrak. |
 | **Bahasa Backend Ubuntu** | Go (Golang) | Executable tunggal tanpa runtime eksternal, sangat cepat, dan hemat memori. |
-| **HTTP Server Ubuntu** | Go standard library `net/http` | Menghindari framework berlebihan; cepat dan stabil. |
+| **HTTPS Server Ubuntu** | Go `net/http` + `crypto/tls` | Listener HTTPS TLS 1.2+ dengan sertifikat identity lokal persisten. |
 | **Routing API** | Go standard library `http.ServeMux` | Cukup powerful dan bawaan stdlib Go 1.22+. |
 | **Metrik Linux** | `github.com/shirou/gopsutil/v3` & `/proc` | Pengambilan metrik CPU, RAM, Disk, dan Uptime. |
 | **Metrik GPU NVIDIA** | Execution `nvidia-smi` | Akses data telemetri GPU NVIDIA RTX 2060. |

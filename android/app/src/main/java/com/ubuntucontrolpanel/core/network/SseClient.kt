@@ -43,10 +43,11 @@ class SseClient @Inject constructor(
             return@callbackFlow
         }
 
-        val url = "http://${settings.hostIp}:${settings.port}/api/v1/events?token=$token"
+        val url = "https://${settings.hostIp}:${settings.port}/api/v1/events"
         val request = Request.Builder()
             .url(url)
             .header("Accept", "text/event-stream")
+            .header("Authorization", "Bearer $token")
             .build()
 
         val factory = EventSources.createFactory(okHttpClient)

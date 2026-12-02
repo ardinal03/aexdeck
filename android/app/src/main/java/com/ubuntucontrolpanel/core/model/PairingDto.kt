@@ -13,5 +13,6 @@ data class PairRequest(
 data class PairResponse(
     @SerialName("auth_token") val authToken: String,
     @SerialName("client_id") val clientId: String,
-    @SerialName("paired_at") val pairedAt: Long
+    @SerialName("paired_at") val pairedAt: Long,
+    @SerialName("tls_fingerprint") val tlsFingerprint: String = ""
 )
