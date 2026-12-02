@@ -47,6 +47,7 @@ type Manager struct {
 	hostIdentity    *identity.HostIdentity
 	store           *identity.Store
 	listeners       []transport.Listener
+	dialers         map[transport.TransportType]transport.Dialer
 	activeSessions  map[string]*Session        // key: DeviceID
 	pendingPairings map[string]*PendingPairing // key: DeviceID
 	callbacks       Callbacks
@@ -58,6 +59,7 @@ func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, call
 	return &Manager{
 		hostIdentity:    hostIdentity,
 		store:           store,
+		dialers:         make(map[transport.TransportType]transport.Dialer),
 		activeSessions:  make(map[string]*Session),
 		pendingPairings: make(map[string]*PendingPairing),
 		callbacks:       callbacks,
@@ -329,7 +331,9 @@ func (m *Manager) registerSession(sess *Session) {
 func (m *Manager) sessionLoop(sess *Session) {
 	defer func() {
 		m.mu.Lock()
-		delete(m.activeSessions, sess.DeviceID)
+		if current, ok := m.activeSessions[sess.DeviceID]; ok && current == sess {
+			delete(m.activeSessions, sess.DeviceID)
+		}
 		m.mu.Unlock()
 
 		_ = sess.Conn.Close()
@@ -490,6 +494,28 @@ func (m *Manager) ListPendingPairings() []PendingPairing {
 		list = append(list, *p)
 	}
 	return list
+}
+
+// AddDialer registers a transport dialer for outbound connections.
+func (m *Manager) AddDialer(d transport.Dialer) {
+	if d == nil {
+		return
+	}
+	m.mu.Lock()
+	m.dialers[d.TransportType()] = d
+	m.mu.Unlock()
+}
+
+// Dial establishes a transport connection without starting a protocol session.
+// Discovery/UI code can supply an endpoint and transport explicitly.
+func (m *Manager) Dial(ttype transport.TransportType, address string, timeout time.Duration) (transport.Conn, error) {
+	m.mu.RLock()
+	dialer, ok := m.dialers[ttype]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("no dialer registered for transport %s", ttype)
+	}
+	return dialer.Dial(address, timeout)
 }
 
 func (m *Manager) Close() {

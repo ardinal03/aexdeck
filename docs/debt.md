@@ -19,22 +19,13 @@ Validation performed:
 
 The repository has a solid implementation foundation: host/device Ed25519 identity, trusted-device storage, challenge-based pairing, loopback/TCP incoming connections, GTK/AppIndicator lifecycle, single-instance protection, mDNS announcement, and UDP fallback responder.
 
-The major debt is in the parts required for a complete connection system: no real discovery client or outbound dialer, no real Bluetooth, no LAN-specific selection, no transport failover/recovery, no real macro execution, and incomplete package upgrade lifecycle. Consequently, most startup acceptance criteria are partially implemented, while the central connection-management acceptance criteria are mostly not implemented end to end.
+The major debt is in the parts required for a complete connection system: no discovery client or complete outbound connection manager, no LAN-specific selection, no transport failover/recovery, no real macro execution, and incomplete package upgrade lifecycle. Bluetooth is explicitly out of project scope. Consequently, most startup acceptance criteria are partially implemented, while the central connection-management acceptance criteria are mostly not implemented end to end.
 
 ## Priority Findings
 
 ### P0 — Blocks acceptance criteria
 
-#### 1. Real Bluetooth transport is missing
-
-- `internal/transport/bluetooth/bluetooth.go` is a loopback TCP listener on `127.0.0.1:19001` (or another local port).
-- It has no RFCOMM, BlueZ integration, Bluetooth discovery, pairing, or cross-device connection.
-- `internal/transport/bluetooth/bluetooth_test.go` only verifies TCP framing over loopback and does not test Bluetooth hardware.
-- `internal/service/background.go` starts this fake listener and labels it as Bluetooth.
-
-Impact: Bluetooth discovery and alternative transport acceptance criteria fail.
-
-#### 2. No discovery client or outbound connection implementation
+#### 1. No discovery client or outbound connection implementation
 
 - The discovery package only announces/responds:
   - `internal/discovery/mdns.go` announces `_ubuntu-control._tcp.local`.
@@ -45,7 +36,7 @@ Impact: Bluetooth discovery and alternative transport acceptance criteria fail.
 
 Impact: Users/Android clients cannot discover Ubuntu through a repository-hosted discovery client, and the Ubuntu UI cannot initiate connections.
 
-#### 3. Connection recovery and transport failover are missing
+#### 2. Connection recovery and transport failover are missing
 
 - `sessionLoop` detects read failures and closes only the current session in `internal/connmanager/manager.go`.
 - It does not rediscover the host/device, dial an alternate endpoint, retry, or migrate the session.
@@ -54,22 +45,22 @@ Impact: Users/Android clients cannot discover Ubuntu through a repository-hosted
 
 Impact: Connection Recovery and Offline/return-to-Connected behavior are not implemented.
 
-#### 4. Wi-Fi, LAN, and Bluetooth priority are not implemented
+#### 3. Wi-Fi and LAN priority are not implemented
 
 - Only `TransportWiFi` is registered for the IP listener in `internal/service/background.go`.
 - `TransportLAN` exists as an enum in `internal/transport/transport.go` but has no separate listener or transport selection policy.
-- There is no Wi-Fi > LAN > Bluetooth selector.
+- There is no Wi-Fi > LAN selector.
 
 Impact: LAN and transport priority acceptance criteria cannot pass.
 
-#### 5. Macro engine is a stub
+#### 4. Macro engine is a stub
 
 - `OnMacroCommand` in `internal/service/background.go` only logs the command and reports success text.
 - No macro lookup, execution, process/job runner, or real Ubuntu action implementation exists.
 
 Impact: The macro-engine boundary is connected to authenticated sessions, but no real command execution exists.
 
-#### 6. Package lifecycle does not safely handle upgrades/removal
+#### 5. Package lifecycle does not safely handle upgrades/removal
 
 - `packaging/root/DEBIAN/prerm` is a generated no-op (`scripts/package.sh`).
 - `postinst` only changes permissions and refreshes desktop database state.
@@ -80,19 +71,19 @@ Impact: Package upgrade/removal safety is not demonstrated.
 
 ### P1 — High-risk incomplete areas
 
-#### 7. Single tray label differs from spec
+#### 6. Single tray label differs from spec
 
 - Spec requires `Open GUI`.
 - Implementation shows `Open Control Panel` in `internal/desktop/desktop.go`.
 - This is the only tray menu item label mismatch found; the menu itself has exactly two items.
 
-#### 8. `Connect` action is missing from Known Devices UI
+#### 7. `Connect` action is missing from Known Devices UI
 
 - Known Devices shows name, short ID, status, and transport.
 - It provides Refresh, Disconnect, and Remove Device in `internal/desktop/desktop.go`.
 - No outbound `Connect` button or dial/discovery operation exists.
 
-#### 9. Mutual host authentication is incomplete
+#### 8. Mutual host authentication is incomplete
 
 - Host/private identity is persistent and the host signs challenge/handshake payloads.
 - The inbound test client does not cryptographically verify the handshake response or challenge host signature.
@@ -100,13 +91,13 @@ Impact: Package upgrade/removal safety is not demonstrated.
 
 Impact: Device-to-host key proof exists, but mutual authentication is not fully implemented by a complete client path.
 
-#### 10. Challenge timestamps are not fully validated
+#### 9. Challenge timestamps are not fully validated
 
 - Handshake request timestamps are checked against a ±5-minute window in `internal/connmanager/manager.go`.
 - Challenge `Timestamp` is signed in the host’s challenge payload but is not validated by `authenticateChallenge`.
 - Challenge replay protection relies on random 32-byte challenge values but lacks explicit nonce lifetime bookkeeping.
 
-#### 11. TLS certificate identity is weak
+#### 10. TLS certificate identity is weak
 
 - A persistent self-signed RSA certificate is created in `internal/service/background.go`.
 - Certificate SANs contain only `127.0.0.1`, `0.0.0.0`, and `localhost`.
@@ -115,7 +106,7 @@ Impact: Device-to-host key proof exists, but mutual authentication is not fully 
 
 Impact: TLS encryption is enabled, but transport trust is not tied consistently to cryptographic device identity.
 
-#### 12. Pending pairing lifecycle is not hardened
+#### 11. Pending pairing lifecycle is not hardened
 
 - Pending pairings have no timeout or stale-entry cleanup.
 - A duplicate request closes the previous pending connection.
@@ -124,36 +115,35 @@ Impact: TLS encryption is enabled, but transport trust is not tied consistently 
 
 ### P2 — Quality and verification debt
 
-#### 13. Shutdown uses `os.Exit` from the shutdown callback
+#### 12. Shutdown uses `os.Exit` from the shutdown callback
 
 - `main.go` calls `background.Shutdown()`, closes the instance, and immediately calls `os.Exit(0)`.
 - This prevents normal Go deferred cleanup and a fully ordinary GTK unwind.
 - Coordinated service and listener shutdown exists, but shutdown behavior is not directly unit-tested.
 
-#### 14. Single-instance startup race remains
+#### 13. Single-instance startup race remains
 
 - The Unix socket server is created before `desktop.Run`, but `ReceiveOpen` can be started after the second-launch check.
 - `OpenCurrent` safely does nothing before `current` is assigned, but an early repeated launch may therefore be lost.
 
-#### 15. Desktop startup is not environment-tested
+#### 14. Desktop startup is not environment-tested
 
 - No repository test verifies Wayland, X11, AppIndicator availability, logout/login autostart, or tray behavior in a real desktop session.
 - GTK initialization and AppIndicator CGo integration are compile/runtime concerns in these environments.
 
-#### 16. Discovery fallback is only a responder
+#### 15. Discovery fallback is only a responder
 
 - UDP fallback on port `8444` production / `18444` development exists.
 - There is no requester, broadcast/multicast policy, endpoint de-duplication, or transport switching consumer.
 - mDNS has announcement support but no browser/lookup implementation in this repository.
 
-#### 17. Credential storage is file-based
+#### 16. Credential storage is file-based
 
 - Private host key and stores use `0600` files where implemented.
 - Device public keys and trust records are JSON/file-based and are not protected by the OS keyring or hardware-backed storage.
 
-#### 18. Test coverage overstates transport coverage
+#### 17. Test coverage overstates transport coverage
 
-- Existing Bluetooth tests only test loopback TCP framing.
 - Discovery tests only test UDP request/response to `127.0.0.1`.
 - Connection tests use loopback TCP, not TLS, dynamic IP, alternate transports, or real reconnect.
 - Desktop, packaging, GTK, Wayland, X11, and AppIndicator behavior have no automated tests.
@@ -189,7 +179,6 @@ Impact: TLS encryption is enabled, but transport trust is not tied consistently 
 | Wi-Fi/LAN local connection | Partial | IP listener exists and is labeled Wi-Fi; LAN is not distinguished. |
 | mDNS discovery | Partial | Announcement exists; discovery lookup is missing. |
 | Discovery fallback | Partial | UDP responder exists; requester is missing. |
-| Bluetooth discovery/transport | Missing | Loopback TCP fake is not Bluetooth. |
 | PIN/QR-free first pairing | Implemented | User approves device through GTK dialog. |
 | First pairing requires approval | Implemented | Unknown devices become pending before approval. |
 | Cryptographic identity | Implemented | Persistent Ed25519 host identity and public-key-derived device IDs. |
@@ -203,7 +192,7 @@ Impact: TLS encryption is enabled, but transport trust is not tied consistently 
 | Disconnect | Implemented | Existing active session closure. |
 | Incoming pairing approval | Implemented | GTK pairing dialog invokes approve/reject. |
 | Macro authenticated dispatch | Partial | Only authenticated sessions can call the callback; no real macro execution. |
-| Transport priority Wi-Fi/LAN/Bluetooth | Missing | No selector or alternate endpoints. |
+| Transport priority Wi-Fi/LAN | Missing | No selector or alternate endpoints. |
 | Connection recovery | Missing | Session disconnect closes/clears state only. |
 | Mutual authentication | Partial | Device challenge proof is strong; host-side verification is incomplete end to end. |
 
@@ -219,22 +208,20 @@ Impact: TLS encryption is enabled, but transport trust is not tied consistently 
 
 ## Recommended Implementation Sequence
 
-1. Replace the Bluetooth loopback implementation with a real RFCOMM/BlueZ transport and discovery boundary.
-2. Implement mDNS browsing and UDP discovery requester, returning host ID, address, and port.
-3. Implement connection manager dialing, active transport selection, redial, and Wi-Fi/LAN/Bluetooth priority.
-4. Implement host public-key trust and complete mutual handshake validation in both host and Android client protocols.
-5. Add a real `Connect` UI action and dynamic Known Devices transport/status refresh.
-6. Implement real macro dispatch and explicit process/action allowlisting.
-7. Add pairing timeout, stale pending cleanup, and reconnect/session migration tests.
-8. Repair Debian `prerm/postinst` lifecycle, including controlled stop/restart and upgrade verification.
-9. Add Wayland/X11/AppIndicator integration tests and an Ubuntu desktop test matrix.
-10. Replace fake Bluetooth and loopback discovery tests with hardware/integration coverage.
+1. Implement mDNS browsing and UDP discovery requester, returning host ID, address, and port.
+2. Implement connection manager dialing, active transport selection, redial, and Wi-Fi/LAN priority.
+3. Implement host public-key trust and complete mutual handshake validation in both host and Android client protocols.
+4. Add a real `Connect` UI action and dynamic Known Devices transport/status refresh.
+5. Implement real macro dispatch and explicit process/action allowlisting.
+6. Add pairing timeout, stale pending cleanup, and reconnect/session migration tests.
+7. Repair Debian `prerm/postinst` lifecycle, including controlled stop/restart and upgrade verification.
+8. Add Wayland/X11/AppIndicator integration tests and an Ubuntu desktop test matrix.
+9. Add hardware and cross-device integration coverage for supported transports.
 
 ## Debt Metrics
 
-- P0 blocking findings: 6
+- P0 blocking findings: 5
 - P1 high-risk findings: 6
 - P2 quality/verification findings: 6
 - Existing unit test suite: passing
 - Real cross-device/end-to-end acceptance coverage: insufficient
-

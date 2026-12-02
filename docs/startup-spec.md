@@ -477,7 +477,7 @@ The following features are explicitly excluded from Phase 1:
 
 - Advanced Control Panel dashboard.
 - Android device pairing.
-- Bluetooth pairing.
+- Bluetooth pairing (excluded; project scope is Wi-Fi/LAN only).
 - Device discovery UI.
 - System monitoring widgets.
 - Hardware controls.

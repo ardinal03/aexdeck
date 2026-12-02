@@ -12,9 +12,8 @@ import (
 type TransportType string
 
 const (
-	TransportWiFi      TransportType = "wifi"
-	TransportLAN       TransportType = "lan"
-	TransportBluetooth TransportType = "bluetooth"
+	TransportWiFi TransportType = "wifi"
+	TransportLAN  TransportType = "lan"
 )
 
 // Conn represents an abstract bidirectional connection channel.

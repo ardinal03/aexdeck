@@ -7,7 +7,7 @@ Ubuntu Control Panel menyediakan sistem manajemen koneksi agar Huawei Android Cl
 Sistem dirancang agar tidak bergantung pada satu jenis transport koneksi tertentu.
 
 **Prinsip utama:**
-- Tidak mengunci koneksi pada Wi-Fi, LAN, atau Bluetooth.
+- Tidak mengunci koneksi pada satu jenis transport jaringan.
 - Tidak membutuhkan PIN atau QR Code.
 - Mendukung koneksi dari Ubuntu maupun Huawei.
 - Perangkat tepercaya dapat terhubung kembali tanpa pairing ulang.
@@ -36,7 +36,6 @@ Komponen utama:
 - Menemukan Ubuntu Control Panel melalui jaringan lokal.
 - Mendukung mDNS sebagai mekanisme utama discovery Wi-Fi/LAN.
 - Menyediakan mekanisme alternatif ketika mDNS tidak tersedia.
-- Mendukung discovery melalui Bluetooth ketika transport tersebut digunakan.
 
 ### 2.4 Macro Engine
 - Menerima perintah dari perangkat yang terautentikasi.
@@ -66,15 +65,6 @@ Contoh:
 Mendukung koneksi melalui jaringan kabel selama Ubuntu dan Huawei dapat berkomunikasi pada jaringan lokal yang sama.
 
 LAN dan Wi-Fi menggunakan mekanisme komunikasi jaringan lokal yang sama.
-
-### 3.3 Bluetooth
-
-Disediakan sebagai jalur alternatif ketika Wi-Fi tidak tersedia atau tidak dapat digunakan.
-
-Karakteristik:
-- Mendukung komunikasi antarperangkat melalui Bluetooth.
-- Menggunakan identitas perangkat yang sama dengan transport lainnya.
-- Tidak mengharuskan pairing ulang pada level aplikasi jika perangkat sudah dipercaya.
 
 ## 4. Device Identity Management
 
@@ -120,7 +110,6 @@ Identitas perangkat harus tetap konsisten pada seluruh transport.
 
 Contoh:
 - Huawei terhubung melalui Wi-Fi.
-- Huawei berpindah ke Bluetooth.
 - Huawei mendapatkan IP Address baru.
 - Huawei menggunakan MAC Address acak yang berbeda.
 
@@ -150,12 +139,6 @@ Jika mDNS tidak tersedia atau diblokir oleh jaringan:
 - Sistem dapat menggunakan mekanisme pencarian perangkat pada jaringan lokal.
 - Discovery alternatif tidak boleh mengubah identitas perangkat.
 - Pengguna tidak diwajibkan memasukkan IP Address secara manual sebagai mekanisme normal.
-
-### 5.3 Bluetooth Discovery
-
-Bluetooth menggunakan mekanisme discovery tersendiri.
-
-Identitas perangkat tetap diverifikasi menggunakan Cryptographic Device Identity setelah koneksi terbentuk.
 
 ## 6. Device Pairing and Trust
 
@@ -228,12 +211,10 @@ Prioritas koneksi:
 
 1. Wi-Fi / Local Network
 2. LAN
-3. Bluetooth
 
 Ketentuan:
 - Wi-Fi menjadi jalur utama ketika kedua perangkat berada di jaringan lokal yang sama.
 - LAN dapat digunakan ketika tersedia.
-- Bluetooth menjadi jalur alternatif.
 - Sistem tidak boleh mengunci identitas perangkat pada satu transport.
 - Perpindahan transport tidak membutuhkan pairing ulang.
 - Perubahan IP Address atau MAC Address tidak boleh memengaruhi autentikasi perangkat.
@@ -302,7 +283,6 @@ Tidak termasuk dalam spesifikasi ini:
 - [ ] mDNS dapat digunakan untuk discovery jaringan lokal.
 - [ ] Tersedia discovery fallback ketika mDNS tidak tersedia.
 - [ ] Wi-Fi menjadi transport utama pada jaringan lokal.
-- [ ] Bluetooth dapat digunakan sebagai transport alternatif.
 - [ ] LAN dapat digunakan sebagai transport jaringan lokal.
 - [ ] Connection Manager dapat mendeteksi koneksi terputus.
 - [ ] Known Devices menampilkan status dan transport aktif.
@@ -313,4 +293,4 @@ Tidak termasuk dalam spesifikasi ini:
 
 **Design Principle:**
 
-One Device Identity, Multiple Connection Transports, Dynamic Discovery, One Connection Manager.
+One Device Identity, Network Discovery, One Connection Manager.

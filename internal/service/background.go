@@ -23,7 +23,6 @@ import (
 	"ubuntu-control-panel/internal/discovery"
 	"ubuntu-control-panel/internal/identity"
 	"ubuntu-control-panel/internal/transport"
-	"ubuntu-control-panel/internal/transport/bluetooth"
 	"ubuntu-control-panel/internal/transport/ip"
 )
 
@@ -140,14 +139,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		log.Printf("Warning: failed to start IP transport listener: %v", err)
 	} else {
 		b.connManager.AddListener(ipListener)
-	}
-
-	// Bluetooth Transport
-	btListener, err := bluetooth.Listen(1)
-	if err != nil {
-		log.Printf("Warning: failed to start bluetooth transport listener: %v", err)
-	} else {
-		b.connManager.AddListener(btListener)
+		b.connManager.AddDialer(ip.NewDialer(tlsCfg, transport.TransportWiFi))
 	}
 
 	// 5. Setup Status/Control HTTP Server
