@@ -32,14 +32,20 @@ packaging/root/
 # Android / Kotlin / Gradle
 # ------------------------------------------
 .gradle/
+.kotlin/
 android/.gradle/
+android/.kotlin/
+android/.idea/
 android/build/
 android/app/build/
-android/*/build/
+android/app/release/
+android/**/build/
+local.properties
 android/local.properties
 android/captures/
 android/.cxx/
 android/.externalNativeBuild/
+*.hprof
 
 # Android generated outputs & keys
 *.apk
@@ -71,4 +77,8 @@ backend/ubuntu-control-panel
 .env.*
 !.env.example
 *.log
+*.pem
+*.key
+known_devices.json
+host_identity.key
 agent.json

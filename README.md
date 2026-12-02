@@ -13,6 +13,7 @@ Single-binary Go desktop daemon for Ubuntu GNOME (Wayland/X11) with AppIndicator
 | Run (dev) | `./scripts/run.sh` | Builds and runs foreground with `UCP_DEV=1` |
 | Restart (dev) | `./scripts/restart.sh` | Stops prior dev instance, launches background (`UCP_DEV=1`) |
 | Build `.deb` | `./scripts/package.sh` | Outputs `dist/ubuntu-control-panel_<ver>_<arch>.deb` |
+| Build Android APK | `cd android && ./gradlew testDebugUnitTest assembleDebug` | Outputs `android/app/build/outputs/apk/debug/app-debug.apk` |
 
 Runtime env overrides: `UCP_DEV=1` (isolated dev dirs/ports), `UCP_HTTPS_PORT=<port>`.
 
@@ -28,6 +29,7 @@ Runtime env overrides: `UCP_DEV=1` (isolated dev dirs/ports), `UCP_HTTPS_PORT=<p
 - `internal/transport/` — 4-byte length-prefixed JSON framing, `ucp-1` schemas, IP/TLS listener & dialer
 - `internal/desktop/` — GTK3 Known Devices window, pairing dialog, AppIndicator tray (CGo)
 - `packaging/` & `scripts/` — `.desktop` files, Debian control, dev/package scripts (dev-only)
+- `android/` — Minimal Android client (Jetpack Compose, Hilt, Clean Architecture, `ucp-1` over TLS + Ed25519)
 
 ## Documentation
 
