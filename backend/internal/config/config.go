@@ -159,9 +159,14 @@ func SaveConfig(cfg *AgentConfig) error {
 	return saveConfigLocked(path, cfg)
 }
 
-// ConsumePairingPIN atomically validates and consumes the active PIN.
-// It also clears an expired PIN so it cannot be reused.
+// ConsumePairingPIN retains the backward-compatible PIN behavior.
 func ConsumePairingPIN(pin, clientID, clientName, authTokenHash string, now int64) (*PairedClient, error) {
+	return ConsumePairingPINForMethod(pin, clientID, clientName, authTokenHash, "PIN", now)
+}
+
+// ConsumePairingPINForMethod atomically validates and consumes the active PIN.
+// It records whether the pairing was initiated manually (PIN) or from QR.
+func ConsumePairingPINForMethod(pin, clientID, clientName, authTokenHash, pairingMethod string, now int64) (*PairedClient, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -187,13 +192,16 @@ func ConsumePairingPIN(pin, clientID, clientName, authTokenHash string, now int6
 		return nil, ErrPairingPINExpired
 	}
 
+	if pairingMethod != "QR" {
+		pairingMethod = "PIN"
+	}
 	client := PairedClient{
 		ClientID:      clientID,
 		ClientName:    clientName,
 		AuthTokenHash: authTokenHash,
 		PairedAt:      now,
 		LastSeenAt:    now,
-		PairingMethod: "PIN",
+		PairingMethod: pairingMethod,
 	}
 	cfg.PairedClients = append(cfg.PairedClients, client)
 	cfg.PairingPIN = ""

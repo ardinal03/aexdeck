@@ -12,8 +12,9 @@ import (
 )
 
 type PairRequest struct {
-	PIN        string `json:"pin"`
-	ClientName string `json:"client_name"`
+	PIN           string `json:"pin"`
+	ClientName    string `json:"client_name"`
+	PairingMethod string `json:"pairing_method,omitempty"`
 }
 
 type PairResponse struct {
@@ -51,6 +52,21 @@ func PairHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pairingMethod := strings.ToUpper(strings.TrimSpace(req.PairingMethod))
+	if pairingMethod == "" {
+		pairingMethod = "PIN"
+	}
+	if pairingMethod != "PIN" && pairingMethod != "QR" {
+		WriteError(w, http.StatusBadRequest, "INVALID_PARAMETER", "Metode pairing tidak valid.")
+		return
+	}
+
+	pin := strings.TrimSpace(req.PIN)
+	if !isSixDigitPIN(pin) {
+		WriteError(w, http.StatusBadRequest, "INVALID_PARAMETER", "PIN pairing harus 6 digit angka.")
+		return
+	}
+
 	token := auth.GenerateToken()
 	tokenHash := auth.HashToken(token)
 
@@ -61,7 +77,7 @@ func PairHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 
-	pairedClient, err := config.ConsumePairingPIN(req.PIN, clientID, clientName, tokenHash, now)
+	pairedClient, err := config.ConsumePairingPINForMethod(pin, clientID, clientName, tokenHash, pairingMethod, now)
 	if err != nil {
 		switch err {
 		case config.ErrPairingPINExpired:
@@ -179,4 +195,16 @@ func cfgFingerprint() string {
 		return ""
 	}
 	return cfg.TLSFingerprint
+}
+
+func isSixDigitPIN(pin string) bool {
+	if len(pin) != 6 {
+		return false
+	}
+	for _, ch := range pin {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }

@@ -132,3 +132,168 @@ Content-Type: application/json; charset=utf-8
 - **`POST /api/v1/audio/volume`**: `{"volume_percent": 75}` or `{"step": 5}` / `{"step": -5}`.
 - **`POST /api/v1/audio/mute`**: `{"mute": true}` or toggle.
 - **`POST /api/v1/media/control`**: `{"action": "play_pause"}` (Actions: `play_pause`, `next`, `previous`).
+
+---
+
+## 4. QR Pairing Strategy
+
+QR pairing is the preferred first-time pairing experience while retaining the existing 6-digit PIN as a manual fallback. A QR code does not replace Bearer authentication: it only transports the connection bootstrap data and the one-time PIN needed to call `POST /api/v1/pair`.
+
+### Goals
+
+1. Remove manual entry of host IP, port, and PIN.
+2. Bind the Android client to the exact Ubuntu agent and TLS certificate advertised by the QR code.
+3. Preserve the existing Bearer token, token hashing, revocation, and Android Keystore model.
+4. Prevent replay, stale QR, and credential leakage across untrusted networks.
+5. Keep mDNS discovery and manual PIN pairing available as fallbacks.
+
+### QR Content
+
+QR payloads should use a versioned URI and never contain the resulting Bearer token:
+
+```text
+ucp://pair/v1?host=<ip-or-dns-name>&port=8080&pin=123456&fp=sha256%2F...&expires=<unix-epoch>&nonce=<random-id>
+```
+
+Recommended fields:
+
+| Field | Required | Purpose |
+| :--- | :--- | :--- |
+| `scheme` / prefix | Yes | Identifies the protocol as `ucp://pair/v1`. |
+| `host` | Yes | Agent IPv4, IPv6, or `.local` hostname reachable by the phone. |
+| `port` | Yes | HTTPS port; default `8080`. |
+| `pin` | Yes | Existing single-use 6-digit pairing PIN. |
+| `fp` | Yes | TLS SPKI fingerprint in the existing `sha256/<base64>` format. |
+| `expires` | Yes | Unix expiry time. QR should expire sooner than the PIN, normally 5–10 minutes. |
+| `nonce` | Recommended | Random non-secret session identifier for logging and replay diagnostics. |
+| `name` | Optional | Human-readable agent name. |
+
+The URI must be percent-encoded and must not include the PIN in a non-QR endpoint, URL in logs, analytics, crash reports, or screenshots. The Android app should treat the payload as untrusted input and validate every field before network use.
+
+### Recommended End-to-End Flow
+
+1. The Ubuntu agent has a persistent TLS certificate and fingerprint.
+2. At startup or when the user explicitly chooses **Show Pairing QR**, the agent renews a one-time PIN if none is active or expired.
+3. The local agent UI or CLI detects all plausible LAN addresses, selects an address reachable from the phone, and renders the QR payload containing that address, the HTTPS port, PIN, TLS fingerprint, expiry, and nonce.
+4. Android opens the camera, requests `CAMERA` permission explicitly, and scans with CameraX plus ML Kit Barcode Scanning or an equivalent maintained QR library.
+5. Android parses and validates `ucp://pair/v1`, checks the nonce length and expiry, rejects unknown protocol versions, hostnames, ports outside `1–65535`, and malformed fingerprints.
+6. Android stores the QR host and port in the temporary pairing screen, uses the PIN, and begins the existing `/api/v1/pair` transaction.
+7. Android performs certificate bootstrap against the exact fingerprint supplied by the QR. The app must refuse to continue if the TLS fingerprint presented by the connection differs.
+8. On success, Android replaces temporary QR state with the returned `auth_token`, `client_id`, and TLS fingerprint, stores the token in Android Keystore-backed storage, and marks the client paired.
+9. The PIN is consumed immediately by the backend. Both QR and PIN become unusable for subsequent pairing attempts.
+10. Android may fall back to mDNS or manual host/PIN entry if QR is unavailable, mismatched, expired, or fails validation.
+
+### Host and Network Rules
+
+- The QR should advertise only an address that is reachable on the same LAN; it must never advertise `127.0.0.1`, `0.0.0.0`, Docker bridge addresses, or the public internet.
+- A hostname must preferably be a `.local` mDNS name or an RFC 1918/ULA address selected by route reachability checks.
+- IPv6 zone identifiers, embedded credentials, redirects, alternate protocols, and custom ports outside the agent configuration must be rejected.
+- If multiple addresses are available, the Android app should try candidate addresses only after validation and use bounded connection timeouts.
+- QR pairing remains LAN-only. It must not send pairing traffic through any cloud relay or public endpoint.
+
+### Security and Anti-Replay Requirements
+
+- The PIN remains cryptographically random and at least 6 digits. QR expiry should be 5–10 minutes, while the existing persisted 24-hour fallback PIN may remain for compatibility.
+- The backend must validate and consume the PIN atomically. Two concurrent pair requests must result in only one success.
+- Invalid PIN attempts should be rate-limited by source address and return `INVALID_PIN`. Excessive attempts should trigger a temporary backoff.
+- The TLS fingerprint is a pinning requirement. QR bootstrap trust must not trust every self-signed certificate on the network.
+- QR payload data is sensitive only for its short lifetime. The backend must not log the PIN or nonce as plain text.
+- Pairing must require the PIN as a second user-confirmed factor even when QR is used. A QR containing only a host and fingerprint is insufficient to create a Bearer credential.
+- On success, store only the SHA-256 hash of the Bearer token. The raw token must remain only on Android.
+- The pair endpoint must always set `PairingMethod: "QR"` when the request is initiated by QR. The existing PIN fallback must retain `PairingMethod: "PIN"`.
+- Revocation and unpair behavior are unchanged. Revoking a device deletes its server-side token hash and rejects future requests with `UNAUTHORIZED`.
+- The QR payload must not include an Android device name, Bearer token, state file contents, private TLS key, or certificate private key.
+
+### Implementation Model
+
+#### Ubuntu Agent
+
+Recommended backend additions:
+
+- Add an agent-local pairing-session helper, rather than exposing the active PIN through a public unauthenticated HTTP endpoint.
+- Add `GET /api/v1/pairing/status` only if local/device UI integration requires it, but do not include a raw PIN in normal unauthenticated mDNS or health responses.
+- If an endpoint is added to support a desktop UI, require a local loopback-only listener or authenticated local IPC and bind no PIN endpoint to `0.0.0.0`.
+- Regenerate or expire QR/PIN state in the same atomic configuration operation used by `ConsumePairingPIN`.
+- Advertise TLS fingerprint through mDNS as an independent discovery aid. A QR fingerprint is authoritative for bootstrap and must be compared against the live certificate.
+- Add a `PairingMethod` field to pair requests:
+
+```json
+{
+  "pin": "123456",
+  "client_name": "Android Device",
+  "pairing_method": "QR"
+}
+```
+
+`pairing_method` is optional for compatibility. Accepted values are `QR` and `PIN`; unknown values must return `INVALID_PARAMETER`.
+
+#### Android App
+
+Recommended Android implementation:
+
+- Add CameraX preview and image analysis, ML Kit Barcode Scanning, or another maintained QR decoder.
+- Add `CAMERA` permission and a `PermissionDenied`/`Unavailable` state to the pairing UI.
+- Add `PairingPayloadParser` with strict URI parsing and unit tests.
+- Update `PairingViewModel` to accept `host`, `port`, `pin`, `fingerprint`, and expiry values, and to call the existing pairing operation.
+- Update `PairingScreen` to offer **Scan QR** as the primary action and retain manual IP/port/PIN fields.
+- Preserve automatic mDNS pairing discovery, but do not auto-pair from discovery alone because discovery data may not prove user presence at the host.
+- Never save an invalid QR host or TLS fingerprint into the general connection configuration.
+- Once paired, the existing encrypted token storage and Bearer interceptor require no QR-specific credentials.
+
+### Pairing State Machine
+
+```text
+IDLE
+  -> SCAN_STARTED
+  -> QR_DETECTED
+  -> QR_VALIDATED
+  -> TLS_BOOTSTRAP
+  -> PAIR_REQUEST_SENT
+  -> PAIRED
+
+Any validation, camera, expiry, network, TLS, or server error:
+  -> QR_FAILED -> SCAN_AGAIN or MANUAL_PAIRING
+
+Expired or revoked credentials:
+  -> UNPAIR_REQUIRED
+```
+
+QR parsing and network pairing should be separate phases. A malformed QR must never trigger a network request; an expired QR must never reach `/pair`.
+
+### Failure and User Messaging
+
+| Failure | Required behavior |
+| :--- | :--- |
+| Unknown QR/protocol | Show a clear unsupported-code message; do not use any decoded text as a URL. |
+| Expired QR | Tell the user to generate a fresh QR on the Ubuntu host. |
+| Invalid/missing PIN or fingerprint | Reject locally and do not save connection settings. |
+| Phone/host different networks | Explain that both devices must join the same LAN and offer manual discovery. |
+| TLS mismatch | Abort pairing and warn that the host may have changed or been impersonated. |
+| Pair endpoint invalid PIN | Mark QR consumed/invalid and require a newly generated QR. |
+| Camera denied | Keep manual and mDNS pairing available. |
+| Pairing interrupted | Clear temporary QR secrets while retaining already stored credentials. |
+
+### Delivery Phases
+
+1. **Protocol and parser**: Define the URI, strict parser, expiry, and payload validation tests.
+2. **Backend state**: Add short-lived QR/PIN state, atomic consume, `QR` pairing method, and rate limiting.
+3. **Ubuntu presentation**: Generate QR locally from agent address, PIN, port, fingerprint, expiry, and nonce.
+4. **Android scanner**: CameraX/ML Kit scanner and Camera permission UX.
+5. **TLS integration**: QR bootstrap, mismatch handling, and pinning persistence.
+6. **Fallback and recovery**: mDNS, manual pairing, unpair/re-pair, expiration and revocation flows.
+7. **Hardening**: Security review, abuse/rate-limit tests, log review, and certificate replacement tests.
+
+### Acceptance Criteria
+
+- A successful QR contains no Bearer token, private key, or credential that remains useful after pairing.
+- Android can pair by scanning in under a few seconds on a working LAN without manual IP/port/PIN entry.
+- Wrong-network, malformed, unsupported, expired, and replayed QR attempts are rejected safely.
+- QR pairing creates one paired device and consumes the PIN atomically.
+- QR pairing records `pairing_method = "QR"`; manual pairing records `pairing_method = "PIN"`.
+- A revoked QR-paired device is rejected as `UNAUTHORIZED` and can be re-paired only with a fresh QR/PIN.
+- TLS certificate mismatch aborts bootstrap and never stores an unrelated token or fingerprint.
+- The camera path does not require nearby/full internet access and remains unavailable gracefully when permission is denied.
+- Existing installs, manual PIN pairing, mDNS discovery, SSE, device management, and unpair behavior remain compatible.
+
+---
+

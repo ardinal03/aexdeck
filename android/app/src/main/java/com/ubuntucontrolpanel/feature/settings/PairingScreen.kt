@@ -1,5 +1,11 @@
 package com.ubuntucontrolpanel.feature.settings
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,10 +33,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.ubuntucontrolpanel.core.designsystem.theme.AccentCyan
 import com.ubuntucontrolpanel.core.designsystem.theme.AccentGreen
 import com.ubuntucontrolpanel.core.designsystem.theme.AccentRed
@@ -38,6 +47,7 @@ import com.ubuntucontrolpanel.core.designsystem.theme.DarkBackground
 import com.ubuntucontrolpanel.core.designsystem.theme.DarkSurface
 import com.ubuntucontrolpanel.core.designsystem.theme.TextPrimary
 import com.ubuntucontrolpanel.core.designsystem.theme.TextSecondary
+import androidx.core.content.ContextCompat
 
 @Composable
 fun PairingScreen(
@@ -46,6 +56,27 @@ fun PairingScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+
+    val context = LocalContext.current
+    val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents
+        if (!raw.isNullOrBlank()) viewModel.onQrPayloadScanned(raw)
+    }
+
+    fun startQrScan() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Pindai QR Ubuntu Control Panel")
+            setBeepEnabled(true)
+            setOrientationLocked(false)
+        }
+        qrLauncher.launch(options)
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startQrScan()
+        else viewModel.showCameraPermissionError()
+    }
 
     Box(
         modifier = modifier
@@ -157,8 +188,28 @@ fun PairingScreen(
                     }
                 }
             } else {
+                OutlinedButton(
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            startQrScan()
+                        } else {
+                            permissionLauncher.launch(android.Manifest.permission.CAMERA)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentCyan),
+                    enabled = !uiState.isPairing
+                ) {
+                    Text("Scan QR", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
                 Button(
-                    onClick = viewModel::pair,
+                    onClick = {
+                        val payload = uiState.qrPayload
+                        if (payload != null) viewModel.pairQr(payload) else viewModel.pair()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),

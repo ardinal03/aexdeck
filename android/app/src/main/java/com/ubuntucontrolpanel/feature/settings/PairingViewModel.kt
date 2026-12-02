@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.ubuntucontrolpanel.core.database.KeystoreStorage
 import com.ubuntucontrolpanel.core.database.UserPreferencesRepository
 import com.ubuntucontrolpanel.core.model.PairRequest
+import com.ubuntucontrolpanel.core.model.PairingPayload
+import com.ubuntucontrolpanel.core.model.parsePairingQrPayload
 import com.ubuntucontrolpanel.core.network.NsdDiscoveryManager
 import com.ubuntucontrolpanel.core.network.UcpApiService
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -20,6 +22,7 @@ data class PairingUiState(
     val hostIp: String = "192.168.1.10",
     val port: String = "8080",
     val pin: String = "",
+    val qrPayload: PairingPayload? = null,
     val isPairing: Boolean = false,
     val isPaired: Boolean = false,
     val isUnpairing: Boolean = false,
@@ -62,20 +65,51 @@ class PairingViewModel @Inject constructor(
     }
 
     fun onHostIpChanged(ip: String) {
-        _uiState.value = _uiState.value.copy(hostIp = ip, errorMessage = null)
+        _uiState.value = _uiState.value.copy(hostIp = ip, qrPayload = null, errorMessage = null)
     }
 
     fun onPortChanged(port: String) {
-        _uiState.value = _uiState.value.copy(port = port, errorMessage = null)
+        _uiState.value = _uiState.value.copy(port = port, qrPayload = null, errorMessage = null)
     }
 
     fun onPinChanged(pin: String) {
         if (pin.length <= 6) {
-            _uiState.value = _uiState.value.copy(pin = pin, errorMessage = null)
+            _uiState.value = _uiState.value.copy(pin = pin, qrPayload = null, errorMessage = null)
         }
     }
 
-    fun pair() {
+    fun onQrPayloadScanned(raw: String) {
+        val parsed = parsePairingQrPayload(raw)
+        if (parsed.isFailure) {
+            _uiState.value = _uiState.value.copy(errorMessage = parsed.exceptionOrNull()?.message)
+            return
+        }
+        val payload = parsed.getOrThrow()
+        _uiState.value = _uiState.value.copy(
+            hostIp = payload.host,
+            port = payload.port.toString(),
+            pin = payload.pin,
+            qrPayload = payload,
+            errorMessage = null,
+            successMessage = null
+        )
+        viewModelScope.launch {
+            userPreferencesRepository.updateConnectionConfig(payload.host, payload.port)
+            userPreferencesRepository.updateTlsFingerprint(payload.fingerprint)
+        }
+    }
+
+    fun pairQr(payload: PairingPayload) {
+        if (System.currentTimeMillis() / 1000 >= payload.expires) {
+            _uiState.value = _uiState.value.copy(errorMessage = "Kode QR telah kedaluwarsa.")
+            return
+        }
+        pair(pairingMethod = "QR")
+    }
+
+    fun pair() = pair(pairingMethod = "PIN")
+
+    private fun pair(pairingMethod: String) {
         val currentState = _uiState.value
         val portInt = currentState.port.toIntOrNull() ?: 8080
 
@@ -92,7 +126,8 @@ class PairingViewModel @Inject constructor(
                 val response = apiService.pair(
                     PairRequest(
                         pin = currentState.pin,
-                        clientName = deviceName()
+                        clientName = deviceName(),
+                        pairingMethod = pairingMethod
                     )
                 )
                 if (response.isSuccessful && response.body()?.success == true) {
@@ -164,6 +199,10 @@ class PairingViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun showCameraPermissionError() {
+        _uiState.value = _uiState.value.copy(errorMessage = "Izin kamera ditolak. Pairing manual atau mDNS tetap tersedia.")
     }
 
     private fun deviceName(): String = try {

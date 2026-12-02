@@ -6,7 +6,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class PairRequest(
     @SerialName("pin") val pin: String,
-    @SerialName("client_name") val clientName: String = "Huawei MatePad 11.5"
+    @SerialName("client_name") val clientName: String = "Huawei MatePad 11.5",
+    @SerialName("pairing_method") val pairingMethod: String = "PIN"
 )
 
 @Serializable
