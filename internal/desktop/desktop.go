@@ -56,25 +56,57 @@ type Desktop struct {
 	once          sync.Once
 }
 
-var current *Desktop
+var (
+	currentMu sync.RWMutex
+	current   *Desktop
+)
+
+func getCurrent() *Desktop {
+	currentMu.RLock()
+	defer currentMu.RUnlock()
+	return current
+}
 
 func OpenCurrent() {
-	if current != nil {
-		current.Open()
+	if d := getCurrent(); d != nil {
+		d.Open()
 	}
 }
 
 func GetWindow() *gtk.Window {
-	if current != nil {
-		return current.window
+	if d := getCurrent(); d != nil {
+		return d.window
 	}
 	return nil
+}
+
+// QuitCurrent schedules a clean GTK teardown on the main loop.
+// Returns false if the desktop loop has not initialized yet.
+func QuitCurrent() bool {
+	d := getCurrent()
+	if d == nil {
+		return false
+	}
+	glib.IdleAdd(func() bool {
+		d.quit()
+		return false
+	})
+	return true
 }
 
 func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func()) {
 	gtk.Init(nil)
 	d := &Desktop{connMgr: connMgr, identityStore: identityStore, onQuit: onQuit}
+	currentMu.Lock()
 	current = d
+	currentMu.Unlock()
+	defer func() {
+		currentMu.Lock()
+		if current == d {
+			current = nil
+		}
+		currentMu.Unlock()
+	}()
 
 	d.createWindow()
 	d.createTray(runtimeName)
@@ -299,7 +331,7 @@ func (d *Desktop) createTray(runtimeName string) {
 	if err != nil {
 		return
 	}
-	openItem, _ := gtk.MenuItemNewWithLabel("Open Control Panel")
+	openItem, _ := gtk.MenuItemNewWithLabel("Open GUI")
 	quitItem, _ := gtk.MenuItemNewWithLabel("Quit")
 	openItem.Connect("activate", d.Open)
 	quitItem.Connect("activate", d.quit)
@@ -318,14 +350,16 @@ func (d *Desktop) quit() {
 		if d.window != nil {
 			d.window.Destroy()
 		}
-		d.onQuit()
-		glib.IdleAdd(func() bool { gtk.MainQuit(); return false })
+		if d.onQuit != nil {
+			d.onQuit()
+		}
+		gtk.MainQuit()
 	})
 }
 
 // RefreshCurrent schedules a GTK thread-safe refresh.
 func RefreshCurrent() {
-	if current != nil {
-		current.RefreshDevices()
+	if d := getCurrent(); d != nil {
+		d.RefreshDevices()
 	}
 }

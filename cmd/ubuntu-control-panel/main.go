@@ -57,9 +57,9 @@ func main() {
 			log.Printf("shutting down")
 			background.Shutdown()
 			_ = instance.Close()
-			os.Exit(0)
 		})
 	}
+	defer shutdown()
 
 	instance.ReceiveOpen(desktop.OpenCurrent)
 
@@ -67,7 +67,10 @@ func main() {
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-signals
-		shutdown()
+		if !desktop.QuitCurrent() {
+			shutdown()
+			os.Exit(0)
+		}
 	}()
 
 	log.Printf("background services ready; HTTPS port: %d", cfg.HTTPSPort)

@@ -647,6 +647,31 @@ func (m *Manager) AddDiscovery(mgr *discovery.Manager, udpPort int) {
 	m.mu.Unlock()
 }
 
+var transportPriority = []transport.TransportType{
+	transport.TransportWiFi,
+	transport.TransportLAN,
+}
+
+func (m *Manager) orderedDialTransports() []transport.TransportType {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	ordered := make([]transport.TransportType, 0, len(m.dialers))
+	seen := make(map[transport.TransportType]bool, len(m.dialers))
+	for _, ttype := range transportPriority {
+		if _, ok := m.dialers[ttype]; ok {
+			ordered = append(ordered, ttype)
+			seen[ttype] = true
+		}
+	}
+	for ttype := range m.dialers {
+		if !seen[ttype] {
+			ordered = append(ordered, ttype)
+		}
+	}
+	return ordered
+}
+
 // ConnectDevice discovers, dials, mutually authenticates, and starts a session.
 func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout time.Duration) (*Session, error) {
 	dev, found := m.store.Get(deviceID)
@@ -660,6 +685,11 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 	remotePub, err := dev.GetPublicKey()
 	if err != nil {
 		return nil, err
+	}
+
+	transports := m.orderedDialTransports()
+	if len(transports) == 0 {
+		return nil, fmt.Errorf("could not connect to device %s: no outbound dialers registered", deviceID)
 	}
 
 	candidates := make([]discovery.Endpoint, 0)
@@ -677,33 +707,43 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 		}
 	}
 
-	seen := make(map[string]bool)
-	var lastErr error
+	uniqueEndpoints := make([]discovery.Endpoint, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
 	for _, endpoint := range candidates {
 		address := net.JoinHostPort(endpoint.Address, fmt.Sprintf("%d", endpoint.Port))
-		key := address
-		if seen[key] {
+		if seen[address] {
 			continue
 		}
-		seen[key] = true
+		seen[address] = true
+		uniqueEndpoints = append(uniqueEndpoints, endpoint)
+	}
 
-		conn, dialErr := m.Dial(transport.TransportWiFi, address, timeout)
-		if dialErr != nil {
-			lastErr = dialErr
-			continue
+	var lastErr error
+	for _, ttype := range transports {
+		for _, endpoint := range uniqueEndpoints {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, ctx.Err())
+			}
+			address := net.JoinHostPort(endpoint.Address, fmt.Sprintf("%d", endpoint.Port))
+
+			conn, dialErr := m.Dial(ttype, address, timeout)
+			if dialErr != nil {
+				lastErr = dialErr
+				continue
+			}
+
+			sess, authErr := m.authenticateOutbound(conn, dev, remotePub, endpoint)
+			if authErr != nil {
+				_ = conn.Close()
+				lastErr = authErr
+				continue
+			}
+
+			_ = m.store.UpdateEndpoint(deviceID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
+			m.registerSession(sess)
+			go m.sessionLoop(sess)
+			return sess, nil
 		}
-
-		sess, authErr := m.authenticateOutbound(conn, dev, remotePub, endpoint)
-		if authErr != nil {
-			_ = conn.Close()
-			lastErr = authErr
-			continue
-		}
-
-		_ = m.store.UpdateEndpoint(deviceID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
-		m.registerSession(sess)
-		go m.sessionLoop(sess)
-		return sess, nil
 	}
 
 	if lastErr == nil {

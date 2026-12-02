@@ -43,7 +43,7 @@ Excluded from Phase 1 foundation: advanced system dashboards, hardware/volume/br
 - [x] Native GTK3 window titled `Ubuntu Control Panel` with hide-on-close (`delete-event`)
 - [x] Single-instance protection via Unix socket (`internal/singleinstance`)
 - [x] Dev workflow scripts (`build.sh`, `run.sh`, `restart.sh`, `package.sh`) excluded from `.deb`
-- [~] System tray with 2 items *(implemented, but label is `Open Control Panel` instead of `Open GUI`)*
-- [~] Graceful shutdown *(closes services, but calls `os.Exit(0)` directly before normal GTK unwind)*
-- [~] `.deb` install, autostart, launcher, upgrade/removal hooks *(implemented in `scripts/package.sh`, not yet verified end-to-end on target Ubuntu)*
+- [x] System tray with exact 2 items (`Open GUI`, `Quit`)
+- [x] Graceful shutdown via `QuitCurrent()` + `gtk.MainQuit()` + `defer` cleanup
+- [~] `.deb` install, autostart, launcher, upgrade/removal hooks *(built & verified contents in `dist/*.deb`; live `apt` install/upgrade untested on target Ubuntu)*
 - [ ] Real desktop verification matrix: GNOME Wayland, GNOME X11, AppIndicator visibility, logout/login autostart

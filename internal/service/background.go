@@ -164,6 +164,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	} else {
 		b.connManager.AddListener(ipListener)
 		b.connManager.AddDialer(ip.NewDialer(tlsCfg, transport.TransportWiFi))
+		b.connManager.AddDialer(ip.NewDialer(tlsCfg, transport.TransportLAN))
 	}
 
 	// 5. Setup Status/Control HTTP Server

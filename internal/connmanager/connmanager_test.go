@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -661,5 +662,113 @@ func TestPendingPairingTimeout(t *testing.T) {
 	}
 	if err := mgr.ApprovePairing(clientID); err == nil {
 		t.Fatalf("expected ApprovePairing on expired device to return error")
+	}
+}
+
+type switchableDialer struct {
+	mu     sync.Mutex
+	ttype  transport.TransportType
+	fail   bool
+	inner  transport.Dialer
+}
+
+func (d *switchableDialer) Dial(address string, timeout time.Duration) (transport.Conn, error) {
+	d.mu.Lock()
+	shouldFail := d.fail
+	d.mu.Unlock()
+	if shouldFail {
+		return nil, errors.New("simulated transport unavailable")
+	}
+	return d.inner.Dial(address, timeout)
+}
+
+func (d *switchableDialer) TransportType() transport.TransportType {
+	return d.ttype
+}
+
+func (d *switchableDialer) setFail(fail bool) {
+	d.mu.Lock()
+	d.fail = fail
+	d.mu.Unlock()
+}
+
+func TestTransportPriorityAndFailover(t *testing.T) {
+	hostDir := t.TempDir()
+	remoteDir := t.TempDir()
+
+	hostIdent, _ := identity.EnsureHostIdentity(hostDir)
+	remoteIdent, _ := identity.EnsureHostIdentity(remoteDir)
+	hostStore, _ := identity.NewStore(hostDir)
+	remoteStore, _ := identity.NewStore(remoteDir)
+
+	_ = remoteStore.AddOrUpdate(identity.Device{
+		ID:              hostIdent.ID,
+		Name:            "Ubuntu Control Panel",
+		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
+		Trusted:         true,
+	})
+
+	remoteMgr := NewManager(remoteIdent, remoteStore, Callbacks{})
+	defer remoteMgr.Close()
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	remoteMgr.AddListener(listener)
+
+	host, portStr, _ := net.SplitHostPort(listener.Addr())
+	port, _ := strconv.Atoi(portStr)
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              remoteIdent.ID,
+		Name:            "Huawei Client",
+		PublicKeyBase64: identity.EncodePublicKey(remoteIdent.PublicKey),
+		Trusted:         true,
+		EndpointAddress: host,
+		EndpointPort:    port,
+	})
+
+	reconnectedCh := make(chan transport.TransportType, 4)
+	hostMgr := NewManager(hostIdent, hostStore, Callbacks{
+		OnSessionStart: func(s *Session) {
+			reconnectedCh <- s.ActiveTransport
+		},
+	})
+	defer hostMgr.Close()
+
+	wifiDialer := &switchableDialer{ttype: transport.TransportWiFi, inner: ip.NewDialer(nil, transport.TransportWiFi)}
+	lanDialer := &switchableDialer{ttype: transport.TransportLAN, inner: ip.NewDialer(nil, transport.TransportLAN)}
+	// Register LAN before Wi-Fi to prove priority does not depend on insertion order.
+	hostMgr.AddDialer(lanDialer)
+	hostMgr.AddDialer(wifiDialer)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Both available -> must prefer Wi-Fi over LAN
+	sess, err := hostMgr.ConnectDevice(ctx, remoteIdent.ID, 2*time.Second)
+	if err != nil {
+		t.Fatalf("ConnectDevice failed: %v", err)
+	}
+	if sess.ActiveTransport != transport.TransportWiFi {
+		t.Fatalf("expected Wi-Fi priority, got %s", sess.ActiveTransport)
+	}
+	<-reconnectedCh
+
+	// 2. Simulate Wi-Fi failure + active connection drop -> must automatically fail over to LAN
+	wifiDialer.setFail(true)
+	_ = sess.Conn.Close()
+
+	select {
+	case gotTransport := <-reconnectedCh:
+		if gotTransport != transport.TransportLAN {
+			t.Fatalf("expected automatic failover to LAN, got %s", gotTransport)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for automatic reconnect failover to LAN")
+	}
+
+	dev, ok := hostStore.Get(remoteIdent.ID)
+	if !ok || dev.ActiveTransport != string(transport.TransportLAN) {
+		t.Fatalf("expected persisted active transport %s, got %+v", transport.TransportLAN, dev)
 	}
 }
