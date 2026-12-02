@@ -114,10 +114,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnSessionStart: func(sess *connmanager.Session) {
 			log.Printf("Device connected: %s (%s) via %s", sess.DeviceName, sess.DeviceID[:8], sess.ActiveTransport)
+			desktop.RefreshCurrent()
 			desktop.OpenCurrent()
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
+			desktop.RefreshCurrent()
 			desktop.OpenCurrent()
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
@@ -177,8 +179,14 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		log.Printf("Warning: discovery manager startup issue: %v", err)
 	}
 	b.discovery = discMgr
+	b.connManager.AddDiscovery(discMgr, udpPort)
 
 	return b, nil
+}
+
+// GetDiscovery returns the discovery manager used for mDNS and UDP fallback.
+func (b *Background) GetDiscovery() *discovery.Manager {
+	return b.discovery
 }
 
 func (b *Background) GetConnManager() *connmanager.Manager {

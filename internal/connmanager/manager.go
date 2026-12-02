@@ -1,6 +1,8 @@
 package connmanager
 
 import (
+	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -8,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"sync"
 	"time"
 
+	"ubuntu-control-panel/internal/discovery"
 	"ubuntu-control-panel/internal/identity"
 	"ubuntu-control-panel/internal/transport"
 )
@@ -33,6 +37,7 @@ type Session struct {
 	RemoteAddr      string
 	Conn            transport.Conn
 	ConnectedAt     time.Time
+	Reconnectable   bool
 }
 
 type Callbacks struct {
@@ -43,16 +48,18 @@ type Callbacks struct {
 }
 
 type Manager struct {
-	mu              sync.RWMutex
-	hostIdentity    *identity.HostIdentity
-	store           *identity.Store
-	listeners       []transport.Listener
-	dialers         map[transport.TransportType]transport.Dialer
-	activeSessions  map[string]*Session        // key: DeviceID
-	pendingPairings map[string]*PendingPairing // key: DeviceID
-	callbacks       Callbacks
-	stopCh          chan struct{}
-	wg              sync.WaitGroup
+	mu               sync.RWMutex
+	hostIdentity     *identity.HostIdentity
+	store            *identity.Store
+	listeners        []transport.Listener
+	dialers          map[transport.TransportType]transport.Dialer
+	discovery        *discovery.Manager
+	udpDiscoveryPort int
+	activeSessions   map[string]*Session        // key: DeviceID
+	pendingPairings  map[string]*PendingPairing // key: DeviceID
+	callbacks        Callbacks
+	stopCh           chan struct{}
+	wg               sync.WaitGroup
 }
 
 func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, callbacks Callbacks) *Manager {
@@ -334,6 +341,7 @@ func (m *Manager) sessionLoop(sess *Session) {
 		if current, ok := m.activeSessions[sess.DeviceID]; ok && current == sess {
 			delete(m.activeSessions, sess.DeviceID)
 		}
+		reconnectable := sess.Reconnectable
 		m.mu.Unlock()
 
 		_ = sess.Conn.Close()
@@ -341,6 +349,9 @@ func (m *Manager) sessionLoop(sess *Session) {
 
 		if m.callbacks.OnSessionEnd != nil {
 			m.callbacks.OnSessionEnd(sess.DeviceID)
+		}
+		if reconnectable {
+			go m.reconnectSession(sess.DeviceID)
 		}
 	}()
 
@@ -448,6 +459,7 @@ func (m *Manager) RemoveDevice(deviceID string) error {
 	m.mu.Lock()
 	if sess, ok := m.activeSessions[deviceID]; ok {
 		delete(m.activeSessions, deviceID)
+		sess.Reconnectable = false
 		_ = sess.Conn.Close()
 	}
 	if pending, ok := m.pendingPairings[deviceID]; ok {
@@ -469,6 +481,9 @@ func (m *Manager) DisconnectSession(deviceID string) error {
 	m.mu.Unlock()
 
 	if ok && sess != nil {
+		m.mu.Lock()
+		sess.Reconnectable = false
+		m.mu.Unlock()
 		_ = sess.Conn.Close()
 	}
 	return nil
@@ -518,6 +533,199 @@ func (m *Manager) Dial(ttype transport.TransportType, address string, timeout ti
 	return dialer.Dial(address, timeout)
 }
 
+// AddDiscovery registers discovery used by outbound ConnectDevice calls.
+func (m *Manager) AddDiscovery(mgr *discovery.Manager, udpPort int) {
+	m.mu.Lock()
+	m.discovery = mgr
+	m.udpDiscoveryPort = udpPort
+	m.mu.Unlock()
+}
+
+// ConnectDevice discovers, dials, mutually authenticates, and starts a session.
+func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout time.Duration) (*Session, error) {
+	dev, found := m.store.Get(deviceID)
+	if !found {
+		return nil, fmt.Errorf("device %s not found", deviceID)
+	}
+	if !dev.Trusted {
+		return nil, fmt.Errorf("device %s is not trusted", deviceID)
+	}
+
+	remotePub, err := dev.GetPublicKey()
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := make([]discovery.Endpoint, 0)
+	if dev.EndpointAddress != "" && dev.EndpointPort > 0 {
+		candidates = append(candidates, discovery.Endpoint{HostID: dev.EndpointHostID, Address: dev.EndpointAddress, Port: dev.EndpointPort})
+	}
+
+	m.mu.RLock()
+	disc := m.discovery
+	udpPort := m.udpDiscoveryPort
+	m.mu.RUnlock()
+	if disc != nil {
+		if discovered, discoverErr := disc.Discover(ctx, udpPort); discoverErr == nil {
+			candidates = append(candidates, discovered...)
+		}
+	}
+
+	seen := make(map[string]bool)
+	var lastErr error
+	for _, endpoint := range candidates {
+		address := net.JoinHostPort(endpoint.Address, fmt.Sprintf("%d", endpoint.Port))
+		key := address
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		conn, dialErr := m.Dial(transport.TransportWiFi, address, timeout)
+		if dialErr != nil {
+			lastErr = dialErr
+			continue
+		}
+
+		sess, authErr := m.authenticateOutbound(conn, dev, remotePub, endpoint)
+		if authErr != nil {
+			_ = conn.Close()
+			lastErr = authErr
+			continue
+		}
+
+		_ = m.store.UpdateEndpoint(deviceID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
+		m.registerSession(sess)
+		go m.sessionLoop(sess)
+		return sess, nil
+	}
+
+	if lastErr == nil {
+		lastErr = errors.New("no discovered or persisted endpoints")
+	}
+	return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, lastErr)
+}
+
+func (m *Manager) authenticateOutbound(conn transport.Conn, dev identity.Device, remotePub ed25519.PublicKey, endpoint discovery.Endpoint) (*Session, error) {
+	timestamp := time.Now().Unix()
+	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        m.hostIdentity.ID,
+		DeviceName:      "Ubuntu Control Panel",
+		PublicKeyBase64: identity.EncodePublicKey(m.hostIdentity.PublicKey),
+		Timestamp:       timestamp,
+	}
+	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(m.hostIdentity.PrivateKey, handshakeRequestSigningPayload(req)))
+	payload, _ := json.Marshal(req)
+	if err := conn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload)); err != nil {
+		return nil, err
+	}
+
+	challengeData, err := conn.ReadMessage()
+	if err != nil {
+		return nil, err
+	}
+	var challengeMsg transport.Message
+	if err := json.Unmarshal(challengeData, &challengeMsg); err != nil || challengeMsg.Type != transport.TypeChallengeReq {
+		return nil, errors.New("invalid challenge request")
+	}
+	var challenge transport.AuthChallengeRequest
+	if err := json.Unmarshal(challengeMsg.Payload, &challenge); err != nil {
+		return nil, errors.New("invalid challenge payload")
+	}
+	if challenge.ProtocolVersion != transport.ProtocolVersion {
+		return nil, errors.New("unsupported challenge protocol version")
+	}
+	if challenge.Timestamp < time.Now().Add(-5*time.Minute).Unix() || challenge.Timestamp > time.Now().Add(5*time.Minute).Unix() {
+		return nil, errors.New("challenge timestamp outside acceptable window")
+	}
+
+	challengeSignaturePayload := []byte(fmt.Sprintf("%s\n%s\n%d", transport.ProtocolVersion, challenge.ChallengeHex, challenge.Timestamp))
+	if challenge.HostSignature != "" {
+		hostSig, decodeErr := base64.StdEncoding.DecodeString(challenge.HostSignature)
+		if decodeErr != nil || !identity.Verify(remotePub, challengeSignaturePayload, hostSig) {
+			return nil, errors.New("invalid remote host challenge signature")
+		}
+	}
+
+	clientResponseSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(challenge.ChallengeHex))
+	challengeResp, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(clientResponseSignature),
+	})
+	if err := conn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, challengeResp)); err != nil {
+		return nil, err
+	}
+
+	responseData, err := conn.ReadMessage()
+	if err != nil {
+		return nil, err
+	}
+	var responseMsg transport.Message
+	if err := json.Unmarshal(responseData, &responseMsg); err != nil || responseMsg.Type != transport.TypeHandshakeResp {
+		return nil, errors.New("invalid handshake response")
+	}
+	var response transport.HandshakeResponse
+	if err := json.Unmarshal(responseMsg.Payload, &response); err != nil {
+		return nil, errors.New("invalid handshake response payload")
+	}
+	if response.ProtocolVersion != transport.ProtocolVersion {
+		return nil, errors.New("unsupported handshake protocol version")
+	}
+	if response.Timestamp < time.Now().Add(-5*time.Minute).Unix() || response.Timestamp > time.Now().Add(5*time.Minute).Unix() {
+		return nil, errors.New("handshake timestamp outside acceptable window")
+	}
+
+	responsePub, err := identity.DecodePublicKey(response.HostPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	if identity.DeviceID(responsePub) != response.HostID {
+		return nil, errors.New("host ID mismatch")
+	}
+	if !identity.Verify(responsePub, handshakeResponseSigningPayload(response), mustDecodeBase64(response.Signature)) {
+		return nil, errors.New("invalid handshake response signature")
+	}
+	if len(remotePub) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid trusted device public key")
+	}
+	if response.HostPublicKey != dev.PublicKeyBase64 {
+		return nil, errors.New("remote host public key differs from trusted device key")
+	}
+
+	switch response.Status {
+	case transport.StatusApproved:
+		return &Session{
+			DeviceID:        dev.ID,
+			DeviceName:      dev.Name,
+			PublicKeyBase64: dev.PublicKeyBase64,
+			ActiveTransport: conn.TransportType(),
+			RemoteAddr:      conn.RemoteAddr(),
+			Conn:            conn,
+			ConnectedAt:     time.Now(),
+			Reconnectable:   true,
+		}, nil
+	case transport.StatusRejected:
+		return nil, errors.New("connection rejected")
+	case transport.StatusPendingApproval:
+		return nil, errors.New("remote device requires pairing approval")
+	case transport.StatusError:
+		return nil, fmt.Errorf("remote handshake error: %s", response.Error)
+	default:
+		return nil, fmt.Errorf("unknown handshake status: %s", response.Status)
+	}
+}
+
+func mustMarshalMessage(messageType string, payload []byte) []byte {
+	data, _ := json.Marshal(transport.Message{Type: messageType, Payload: payload})
+	return data
+}
+
+func mustDecodeBase64(value string) []byte {
+	decoded, _ := base64.StdEncoding.DecodeString(value)
+	return decoded
+}
+
 func (m *Manager) Close() {
 	close(m.stopCh)
 	m.mu.Lock()
@@ -540,4 +748,21 @@ func handshakeRequestSigningPayload(req transport.HandshakeRequest) []byte {
 
 func handshakeResponseSigningPayload(resp transport.HandshakeResponse) []byte {
 	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%d", resp.ProtocolVersion, resp.Status, resp.HostID, resp.HostPublicKey, resp.Timestamp))
+}
+
+// sessionLoopMonitor remains in the existing sessionLoop. Reconnect is attempted only for outbound sessions.
+func (m *Manager) reconnectSession(deviceID string) {
+	for attempt := 1; attempt <= 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := m.ConnectDevice(ctx, deviceID, 2*time.Second)
+		cancel()
+		if err == nil {
+			return
+		}
+		select {
+		case <-m.stopCh:
+			return
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
+	}
 }

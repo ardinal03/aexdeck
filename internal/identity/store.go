@@ -17,6 +17,9 @@ type Device struct {
 	PublicKeyBase64 string    `json:"public_key"`
 	Trusted         bool      `json:"trusted"`
 	ActiveTransport string    `json:"active_transport,omitempty"`
+	EndpointAddress string    `json:"endpoint_address,omitempty"`
+	EndpointPort    int       `json:"endpoint_port,omitempty"`
+	EndpointHostID  string    `json:"endpoint_host_id,omitempty"`
 	LastSeen        time.Time `json:"last_seen"`
 	CreatedAt       time.Time `json:"created_at"`
 }
@@ -151,6 +154,14 @@ func (s *Store) AddOrUpdate(device Device) error {
 		if device.Name == "" {
 			device.Name = existing.Name
 		}
+		if device.EndpointAddress == "" {
+			device.EndpointAddress = existing.EndpointAddress
+			device.EndpointPort = existing.EndpointPort
+			device.EndpointHostID = existing.EndpointHostID
+		}
+		if device.ActiveTransport == "" {
+			device.ActiveTransport = existing.ActiveTransport
+		}
 		if existing.Trusted {
 			device.Trusted = true
 		}
@@ -207,6 +218,25 @@ func (s *Store) UpdateTransport(id string, transport string) error {
 		return fmt.Errorf("device %s not found", id)
 	}
 
+	d.ActiveTransport = transport
+	d.LastSeen = time.Now()
+	s.devices[id] = d
+	return s.saveLocked()
+}
+
+// UpdateEndpoint persists the latest discovered network endpoint for a device.
+func (s *Store) UpdateEndpoint(id, address string, port int, transport, hostID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[id]
+	if !ok {
+		return fmt.Errorf("device %s not found", id)
+	}
+
+	d.EndpointAddress = address
+	d.EndpointPort = port
+	d.EndpointHostID = hostID
 	d.ActiveTransport = transport
 	d.LastSeen = time.Now()
 	s.devices[id] = d

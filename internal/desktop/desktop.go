@@ -32,8 +32,10 @@ static void ucp_destroy(void) {
 import "C"
 
 import (
+	"context"
 	"fmt"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/gotk3/gotk3/glib"
@@ -141,6 +143,9 @@ func (d *Desktop) createWindow() {
 	refreshBtn, _ := gtk.ButtonNewWithLabel("Refresh")
 	refreshBtn.Connect("clicked", d.RefreshDevices)
 
+	connectBtn, _ := gtk.ButtonNewWithLabel("Connect")
+	connectBtn.Connect("clicked", d.onConnectSelected)
+
 	disconnectBtn, _ := gtk.ButtonNewWithLabel("Disconnect")
 	disconnectBtn.Connect("clicked", d.onDisconnectSelected)
 
@@ -150,6 +155,7 @@ func (d *Desktop) createWindow() {
 	btnBox.PackStart(refreshBtn, false, false, 0)
 	btnBox.PackEnd(removeBtn, false, false, 0)
 	btnBox.PackEnd(disconnectBtn, false, false, 0)
+	btnBox.PackEnd(connectBtn, false, false, 0)
 
 	devicesBox.PackStart(btnBox, false, false, 0)
 	devicesFrame.Add(devicesBox)
@@ -261,6 +267,22 @@ func (d *Desktop) onRemoveSelected() {
 	}
 }
 
+func (d *Desktop) onConnectSelected() {
+	id := d.getSelectedDeviceID()
+	if id == "" || d.connMgr == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = d.connMgr.ConnectDevice(ctx, id, 3*time.Second)
+		glib.IdleAdd(func() bool {
+			d.RefreshDevices()
+			return false
+		})
+	}()
+}
+
 func (d *Desktop) Open() {
 	if d.window == nil {
 		return
@@ -299,4 +321,11 @@ func (d *Desktop) quit() {
 		d.onQuit()
 		glib.IdleAdd(func() bool { gtk.MainQuit(); return false })
 	})
+}
+
+// RefreshCurrent schedules a GTK thread-safe refresh.
+func RefreshCurrent() {
+	if current != nil {
+		current.RefreshDevices()
+	}
 }

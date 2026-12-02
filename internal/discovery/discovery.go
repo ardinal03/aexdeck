@@ -25,9 +25,10 @@ type Manager struct {
 }
 
 type Endpoint struct {
-	HostID  string
-	Address string
-	Port    int
+	HostID    string
+	Address   string
+	Port      int
+	Transport string
 }
 
 func Start(cfg Config) (*Manager, error) {
@@ -86,12 +87,12 @@ func (m *Manager) Discover(ctx context.Context, udpPort int) ([]Endpoint, error)
 				}
 				for _, ip := range entry.AddrIPv4 {
 					key := fmt.Sprintf("%s:%d", ip, entry.Port)
-					results[key] = Endpoint{HostID: hostID, Address: ip.String(), Port: entry.Port}
+					results[key] = Endpoint{HostID: hostID, Address: ip.String(), Port: entry.Port, Transport: "mdns"}
 				}
 				if len(entry.AddrIPv6) > 0 {
 					for _, ip := range entry.AddrIPv6 {
 						key := fmt.Sprintf("[%s]:%d", ip, entry.Port)
-						results[key] = Endpoint{HostID: hostID, Address: ip.String(), Port: entry.Port}
+						results[key] = Endpoint{HostID: hostID, Address: ip.String(), Port: entry.Port, Transport: "mdns"}
 					}
 				}
 			case <-done:
@@ -151,7 +152,7 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 		if json.Unmarshal(buf[:n], &resp) != nil || resp.Type != "discover_resp" {
 			continue
 		}
-		endpoint := Endpoint{HostID: resp.HostID, Address: remote.IP.String(), Port: resp.TCPPort}
+		endpoint := Endpoint{HostID: resp.HostID, Address: remote.IP.String(), Port: resp.TCPPort, Transport: "udp"}
 		seen[remote.IP.String()+fmt.Sprintf(":%d", resp.TCPPort)] = endpoint
 	}
 	out := make([]Endpoint, 0, len(seen))
