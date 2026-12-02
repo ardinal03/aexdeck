@@ -160,3 +160,13 @@ func SetVolume(percent int) error {
 
 1. Pengguna dapat mencabut pairing kapan saja melalui tombol **Unpair** di aplikasi Android (`POST /api/v1/unpair`) atau dengan menghapus token dari `agent.json` di Ubuntu.
 2. Jika token dicabut, seluruh koneksi REST & stream SSE dari client tersebut akan langsung ditolak dengan status HTTP `401 Unauthorized`.
+
+---
+
+## 7. Aturan Lifecycle PIN
+
+- Agent membuat PIN 6-digit acak melalui `crypto/rand` pada setiap startup.
+- Masa berlaku PIN adalah **24 jam** sejak dibuat (`pin_expires_at`).
+- Validasi dan konsumsi PIN dilakukan secara atomik pada konfigurasi agar dua request simultan tidak dapat memakai PIN yang sama.
+- PIN berhasil atau kedaluwarsa dibersihkan dari `agent.json`; PIN yang sudah dipakai atau kedaluwarsa mengembalikan `INVALID_PIN`.
+- Jika pembangkitan randomness gagal, agent gagal startup dan tidak menggunakan fallback PIN statis.

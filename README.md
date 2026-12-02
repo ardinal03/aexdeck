@@ -118,6 +118,7 @@ cd android && ./gradlew assembleRelease
 - **Strict Allowlist**: No arbitrary shell command execution; only pre-approved system utilities and binaries are invoked.
 - **Non-Root Daemon**: Agent executes as a standard user daemon via `systemd --user`.
 - **Chrome CDP Isolation**: Port `9222` bound strictly to `127.0.0.1` loopback.
+- **PIN Pairing One-Time**: PIN 6-digit acak berlaku selama 24 jam dan dibatalkan setelah pairing berhasil.
 
 ---
 
@@ -129,4 +130,3 @@ ubuntu-control-panel/
 ├── backend/                 # Go lightweight backend agent
 └── docs/                    # Architecture, API contract, and deployment docs
 ```
-# ubuntu-control-panel

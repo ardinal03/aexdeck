@@ -35,6 +35,18 @@ fi
 echo "[SUCCESS] Token Berhasil Diperoleh: $TOKEN"
 
 echo ""
+echo "=== 2b. Pengujian penggunaan ulang PIN ==="
+PAIR_REUSE=$(curl -s -X POST "$HOST/pair" \
+  -H "Content-Type: application/json" \
+  -d "{\"pin\":\"$TEST_PIN\", \"client_name\":\"ReuseTest\"}")
+echo "$PAIR_REUSE" | jq . 2>/dev/null || echo "$PAIR_REUSE"
+if ! echo "$PAIR_REUSE" | grep -q 'INVALID_PIN'; then
+  echo "[ERROR] PIN masih dapat dipakai ulang!"
+  exit 1
+fi
+echo "[SUCCESS] PIN ditolak setelah digunakan sekali"
+
+echo ""
 echo "=== 3. Pengujian Snapshot Metrik System ==="
 curl -s "$HOST/system/snapshot" \
   -H "Authorization: Bearer $TOKEN" | jq . 2>/dev/null || true

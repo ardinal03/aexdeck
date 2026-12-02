@@ -38,17 +38,6 @@ func PairHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal memuat konfigurasi server.")
-		return
-	}
-
-	if cfg.PairingPIN == "" || req.PIN != cfg.PairingPIN {
-		WriteError(w, http.StatusUnauthorized, "INVALID_PIN", "PIN pairing yang dimasukkan tidak valid.")
-		return
-	}
-
 	token := auth.GenerateToken()
 	tokenHash := auth.HashToken(token)
 
@@ -59,23 +48,23 @@ func PairHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 
-	pairedClient := config.PairedClient{
-		ClientID:      clientID,
-		ClientName:    clientName,
-		AuthTokenHash: tokenHash,
-		PairedAt:      now,
-	}
-
-	cfg.PairedClients = append(cfg.PairedClients, pairedClient)
-	if err := config.SaveConfig(cfg); err != nil {
-		WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal menyimpan data pairing.")
+	pairedClient, err := config.ConsumePairingPIN(req.PIN, clientID, clientName, tokenHash, now)
+	if err != nil {
+		switch err {
+		case config.ErrPairingPINExpired:
+			WriteError(w, http.StatusUnauthorized, "INVALID_PIN", "PIN pairing telah kedaluwarsa.")
+		case config.ErrInvalidPairingPIN:
+			WriteError(w, http.StatusUnauthorized, "INVALID_PIN", "PIN pairing yang dimasukkan tidak valid.")
+		default:
+			WriteError(w, http.StatusInternalServerError, "COMMAND_FAILED", "Gagal menyimpan data pairing.")
+		}
 		return
 	}
 
 	resp := PairResponse{
 		AuthToken: token,
-		ClientID:  clientID,
-		PairedAt:  now,
+		ClientID:  pairedClient.ClientID,
+		PairedAt:  pairedClient.PairedAt,
 	}
 
 	WriteSuccess(w, http.StatusOK, resp)

@@ -10,13 +10,13 @@ import (
 	"ubuntu-control-panel/backend/internal/config"
 )
 
-// GeneratePIN creates a secure 6-digit numeric PIN string
-func GeneratePIN() string {
+// GeneratePIN creates a secure 6-digit numeric PIN string.
+func GeneratePIN() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
-		return "482910"
+		return "", err
 	}
-	return fmt.Sprintf("%06d", n.Int64())
+	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 // GenerateToken generates a random Bearer auth token with "ucp_tok_" prefix

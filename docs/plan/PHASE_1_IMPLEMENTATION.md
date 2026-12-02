@@ -14,7 +14,7 @@ Phase 1 berfokus pada pembangunan **fondasi utama** sistem komunikasi dua arah a
 1. **Backend Daemon (Go Agent):**
    - Struktur proyek Go modular menggunakan Go 1.22+ (`http.ServeMux`).
    - Manajemen konfigurasi & penyimpanan hash token terenkripsi lokal (`~/.config/ubuntu-control-panel/agent.json` dengan izin `0600`).
-   - Alur pembuatan 6-digit PIN acak pada saat agent pertama kali dijalankan.
+   - Alur pembuatan 6-digit PIN acak pada saat agent pertama kali dijalankan, berlaku 24 jam dan hanya sekali pakai.
    - Autentikasi HTTP Bearer Token dengan SHA-256 hash validation middleware.
    - Pengumpul metrik sistem terpadu (`gopsutil` untuk CPU, RAM, Disk, Uptime, serta `nvidia-smi` untuk GPU NVIDIA RTX 2060).
    - Engine **Server-Sent Events (SSE)** Broadcaster dengan fan-out pattern untuk stream metrik real-time setiap 1-2 detik.

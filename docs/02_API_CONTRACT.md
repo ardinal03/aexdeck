@@ -88,7 +88,10 @@ Memeriksa status keaktifan agent tanpa perlu autentikasi.
 ---
 
 ### B. Pairing Client
-Melakukan handshake pairing menggunakan PIN 6-digit yang ditampilkan oleh agent.
+Melakukan handshake pairing menggunakan PIN 6-digit yang ditampilkan oleh agent. PIN dibuat secara acak pada startup, berlaku selama **24 jam**, dan hanya dapat digunakan sekali.
+
+Setelah berhasil atau kedaluwarsa, PIN dibersihkan dari konfigurasi. Sebuah PIN yang sudah dipakai atau kedaluwarsa mengembalikan `INVALID_PIN` dengan HTTP `401 Unauthorized`.
+
 
 - **Method / Path:** `POST /api/v1/pair`
 - **Auth Required:** No
@@ -761,4 +764,3 @@ data class AppLaunchDto(
     @SerialName("pid") val pid: Int
 )
 ```
-

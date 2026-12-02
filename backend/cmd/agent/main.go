@@ -36,9 +36,14 @@ func main() {
 	}
 
 	// Generate fresh PIN on startup
-	pin := auth.GeneratePIN()
+	pin, err := auth.GeneratePIN()
+	if err != nil {
+		slog.Error("Failed to generate pairing PIN", "error", err)
+		os.Exit(1)
+	}
 	cfg.PairingPIN = pin
 	cfg.PinExpiresAt = time.Now().Add(24 * time.Hour).Unix()
+
 	if err := config.SaveConfig(cfg); err != nil {
 		slog.Error("Failed to save startup configuration", "error", err)
 		os.Exit(1)

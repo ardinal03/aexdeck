@@ -24,6 +24,9 @@ type AgentConfig struct {
 
 var (
 	mu sync.RWMutex
+
+	ErrInvalidPairingPIN = errors.New("INVALID_PAIRING_PIN")
+	ErrPairingPINExpired = errors.New("PAIRING_PIN_EXPIRED")
 )
 
 // GetConfigDir resolves the directory used for storing configuration and persistent state.
@@ -152,5 +155,83 @@ func SaveConfig(cfg *AgentConfig) error {
 		return err
 	}
 
+	return os.WriteFile(path, data, 0600)
+}
+
+// ConsumePairingPIN atomically validates and consumes the active PIN.
+// It also clears an expired PIN so it cannot be reused.
+func ConsumePairingPIN(pin, clientID, clientName, authTokenHash string, now int64) (*PairedClient, error) {
+	mu.Lock()
+	defer mu.Unlock()
+
+	path, err := GetConfigPath()
+	if err != nil {
+		return nil, err
+	}
+
+	cfg, err := loadConfigLocked(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if cfg.PairingPIN == "" || pin != cfg.PairingPIN {
+		return nil, ErrInvalidPairingPIN
+	}
+	if cfg.PinExpiresAt <= 0 || now >= cfg.PinExpiresAt {
+		cfg.PairingPIN = ""
+		cfg.PinExpiresAt = 0
+		if err := saveConfigLocked(path, cfg); err != nil {
+			return nil, err
+		}
+		return nil, ErrPairingPINExpired
+	}
+
+	client := PairedClient{
+		ClientID:      clientID,
+		ClientName:    clientName,
+		AuthTokenHash: authTokenHash,
+		PairedAt:      now,
+	}
+	cfg.PairedClients = append(cfg.PairedClients, client)
+	cfg.PairingPIN = ""
+	cfg.PinExpiresAt = 0
+
+	if err := saveConfigLocked(path, cfg); err != nil {
+		return nil, err
+	}
+	return &client, nil
+}
+
+func loadConfigLocked(path string) (*AgentConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &AgentConfig{ServerPort: 8080, PairedClients: []PairedClient{}}, nil
+		}
+		return nil, err
+	}
+
+	var cfg AgentConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.ServerPort == 0 {
+		cfg.ServerPort = 8080
+	}
+	if cfg.PairedClients == nil {
+		cfg.PairedClients = []PairedClient{}
+	}
+	return &cfg, nil
+}
+
+func saveConfigLocked(path string, cfg *AgentConfig) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(path, data, 0600)
 }

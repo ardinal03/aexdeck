@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,5 +56,72 @@ func TestGetConfigPath(t *testing.T) {
 	}
 	if path != configPath {
 		t.Errorf("Expected %s, got %s", configPath, path)
+	}
+}
+
+func TestConsumePairingPIN(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "agent.json")
+	t.Setenv("UCP_CONFIG_PATH", configPath)
+
+	cfg := &AgentConfig{
+		ServerPort:    8080,
+		PairingPIN:    "123456",
+		PinExpiresAt:  200,
+		PairedClients: []PairedClient{},
+	}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	client, err := ConsumePairingPIN("123456", "client-1", "Test Device", "hash-1", 100)
+	if err != nil {
+		t.Fatalf("ConsumePairingPIN failed: %v", err)
+	}
+	if client.ClientID != "client-1" {
+		t.Errorf("Unexpected client ID: %s", client.ClientID)
+	}
+
+	loaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.PairingPIN != "" || loaded.PinExpiresAt != 0 {
+		t.Errorf("PIN was not consumed: %+v", loaded)
+	}
+	if len(loaded.PairedClients) != 1 {
+		t.Errorf("Expected one paired client, got %d", len(loaded.PairedClients))
+	}
+
+	if _, err := ConsumePairingPIN("123456", "client-2", "Second Device", "hash-2", 101); !errors.Is(err, ErrInvalidPairingPIN) {
+		t.Errorf("Expected invalid PIN after consumption, got %v", err)
+	}
+}
+
+func TestConsumePairingPINExpired(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "agent.json")
+	t.Setenv("UCP_CONFIG_PATH", configPath)
+
+	cfg := &AgentConfig{
+		ServerPort:    8080,
+		PairingPIN:    "654321",
+		PinExpiresAt:  100,
+		PairedClients: []PairedClient{},
+	}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	if _, err := ConsumePairingPIN("654321", "client-1", "Test Device", "hash-1", 100); !errors.Is(err, ErrPairingPINExpired) {
+		t.Errorf("Expected expired PIN error, got %v", err)
+	}
+
+	loaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.PairingPIN != "" || loaded.PinExpiresAt != 0 {
+		t.Errorf("Expired PIN was not cleared: %+v", loaded)
 	}
 }

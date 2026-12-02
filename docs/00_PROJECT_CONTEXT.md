@@ -133,7 +133,7 @@ Android APK → Local Wi-Fi (HTTP REST / SSE) → Ubuntu Backend (Go Agent) → 
 
 ## 6. Security
 - Local network only (Home/Private LAN)
-- Authenticated communication (6-digit PIN pairing & Bearer tokens)
+- Authenticated communication (6-digit PIN pairing yang berlaku 24 jam dan sekali pakai & Bearer tokens)
 - Strict command allowlist (no arbitrary shell execution)
 - No root privileges (`systemd --user`)
 - CDP isolation (`127.0.0.1:9222`)

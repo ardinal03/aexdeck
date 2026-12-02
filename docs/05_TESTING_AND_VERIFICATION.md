@@ -31,9 +31,11 @@ go test -v -cover ./...
 
 ### B. Cakupan Modul Utama
 1. **`internal/auth`**:
-   - Memastikan PIN acak 6-digit dibuat dengan benar.
+   - Memastikan PIN acak 6-digit dibuat dengan benar melalui `crypto/rand`.
+   - Memastikan kegagalan generator PIN ditangani sebagai error, tanpa fallback PIN statis.
+   - Memastikan PIN kedaluwarsa ditolak dan dibersihkan.
+   - Memastikan PIN berhasil dipakai hanya sekali dan penggunaan ulang ditolak.
    - Memastikan token Bearer yang di-hash cocok saat verifikasi.
-   - Memastikan request tanpa header `Authorization` ditolak dengan kode `401 Unauthorized`.
 2. **`internal/applications`**:
    - Memastikan hanya `appID` terdaftar (`chrome`, `terminal`, `files`, `system-monitor`) yang dapat dieksekusi.
    - Memastikan perintah arbitrer (misal `rm -rf /` atau `bash -c ...`) ditolak dengan error `APP_NOT_ALLOWED`.
