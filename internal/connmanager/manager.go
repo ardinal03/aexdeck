@@ -19,6 +19,11 @@ import (
 	"ubuntu-control-panel/internal/transport"
 )
 
+const (
+	defaultChallengeTTL      = 30 * time.Second
+	defaultPendingPairingTTL = 2 * time.Minute
+)
+
 type PendingPairing struct {
 	DeviceID        string
 	DeviceName      string
@@ -27,6 +32,7 @@ type PendingPairing struct {
 	RemoteAddr      string
 	Conn            transport.Conn
 	RequestedAt     time.Time
+	timer           *time.Timer
 }
 
 type Session struct {
@@ -48,30 +54,56 @@ type Callbacks struct {
 }
 
 type Manager struct {
-	mu               sync.RWMutex
-	hostIdentity     *identity.HostIdentity
-	store            *identity.Store
-	listeners        []transport.Listener
-	dialers          map[transport.TransportType]transport.Dialer
-	discovery        *discovery.Manager
-	udpDiscoveryPort int
-	activeSessions   map[string]*Session        // key: DeviceID
-	pendingPairings  map[string]*PendingPairing // key: DeviceID
-	callbacks        Callbacks
-	stopCh           chan struct{}
-	wg               sync.WaitGroup
+	mu                sync.RWMutex
+	hostIdentity      *identity.HostIdentity
+	store             *identity.Store
+	listeners         []transport.Listener
+	dialers           map[transport.TransportType]transport.Dialer
+	discovery         *discovery.Manager
+	udpDiscoveryPort  int
+	activeSessions    map[string]*Session        // key: DeviceID
+	pendingPairings   map[string]*PendingPairing // key: DeviceID
+	activeChallenges  map[string]time.Time       // key: challengeHex -> expiresAt
+	challengeTTL      time.Duration
+	pendingPairingTTL time.Duration
+	callbacks         Callbacks
+	stopCh            chan struct{}
+	wg                sync.WaitGroup
 }
 
 func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, callbacks Callbacks) *Manager {
 	return &Manager{
-		hostIdentity:    hostIdentity,
-		store:           store,
-		dialers:         make(map[transport.TransportType]transport.Dialer),
-		activeSessions:  make(map[string]*Session),
-		pendingPairings: make(map[string]*PendingPairing),
-		callbacks:       callbacks,
-		stopCh:          make(chan struct{}),
+		hostIdentity:      hostIdentity,
+		store:             store,
+		dialers:           make(map[transport.TransportType]transport.Dialer),
+		activeSessions:    make(map[string]*Session),
+		pendingPairings:   make(map[string]*PendingPairing),
+		activeChallenges:  make(map[string]time.Time),
+		challengeTTL:      defaultChallengeTTL,
+		pendingPairingTTL: defaultPendingPairingTTL,
+		callbacks:         callbacks,
+		stopCh:            make(chan struct{}),
 	}
+}
+
+// SetChallengeTTL overrides the inbound challenge validity duration.
+func (m *Manager) SetChallengeTTL(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.challengeTTL = d
+	m.mu.Unlock()
+}
+
+// SetPendingPairingTTL overrides the pending pairing expiration duration.
+func (m *Manager) SetPendingPairingTTL(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.pendingPairingTTL = d
+	m.mu.Unlock()
 }
 
 // AddListener registers and starts accepting connections on a network transport listener.
@@ -236,8 +268,18 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	m.mu.Lock()
 	// Disconnect existing pending pairing if any
 	if existing, ok := m.pendingPairings[req.DeviceID]; ok {
+		if existing.timer != nil {
+			existing.timer.Stop()
+		}
 		_ = existing.Conn.Close()
 	}
+	ttl := m.pendingPairingTTL
+	if ttl <= 0 {
+		ttl = defaultPendingPairingTTL
+	}
+	pending.timer = time.AfterFunc(ttl, func() {
+		m.expirePendingPairing(req.DeviceID, pending)
+	})
 	m.pendingPairings[req.DeviceID] = pending
 	m.mu.Unlock()
 
@@ -248,6 +290,54 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	}
 }
 
+func (m *Manager) registerChallenge(nonce string) {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, exp := range m.activeChallenges {
+		if now.After(exp) {
+			delete(m.activeChallenges, k)
+		}
+	}
+	ttl := m.challengeTTL
+	if ttl <= 0 {
+		ttl = defaultChallengeTTL
+	}
+	m.activeChallenges[nonce] = now.Add(ttl)
+}
+
+func (m *Manager) consumeChallenge(nonce string) bool {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	exp, ok := m.activeChallenges[nonce]
+	if !ok {
+		return false
+	}
+	delete(m.activeChallenges, nonce)
+	return !now.After(exp)
+}
+
+func (m *Manager) deleteChallenge(nonce string) {
+	m.mu.Lock()
+	delete(m.activeChallenges, nonce)
+	m.mu.Unlock()
+}
+
+func (m *Manager) expirePendingPairing(deviceID string, target *PendingPairing) {
+	m.mu.Lock()
+	current, ok := m.pendingPairings[deviceID]
+	if !ok || current != target {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.pendingPairings, deviceID)
+	m.mu.Unlock()
+
+	m.sendHandshakeResponse(target.Conn, transport.StatusError, "pairing request expired")
+	_ = target.Conn.Close()
+}
+
 func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte) error {
 	challenge := make([]byte, 32)
 	if _, err := rand.Read(challenge); err != nil {
@@ -256,6 +346,9 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 	challengeHex := hex.EncodeToString(challenge)
 	timestamp := time.Now().Unix()
 	hostSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(fmt.Sprintf("%s\n%s\n%d", transport.ProtocolVersion, challengeHex, timestamp)))
+
+	m.registerChallenge(challengeHex)
+	defer m.deleteChallenge(challengeHex)
 
 	reqPayload, _ := json.Marshal(transport.AuthChallengeRequest{
 		ProtocolVersion: transport.ProtocolVersion,
@@ -275,6 +368,10 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 	respData, err := conn.ReadMessage()
 	if err != nil {
 		return err
+	}
+
+	if !m.consumeChallenge(challengeHex) {
+		return errors.New("challenge expired or already consumed")
 	}
 
 	var msg transport.Message
@@ -404,6 +501,9 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 	m.mu.Lock()
 	pending, ok := m.pendingPairings[deviceID]
 	if ok {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
 		delete(m.pendingPairings, deviceID)
 	}
 	m.mu.Unlock()
@@ -441,6 +541,9 @@ func (m *Manager) RejectPairing(deviceID string) error {
 	m.mu.Lock()
 	pending, ok := m.pendingPairings[deviceID]
 	if ok {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
 		delete(m.pendingPairings, deviceID)
 	}
 	m.mu.Unlock()
@@ -463,6 +566,9 @@ func (m *Manager) RemoveDevice(deviceID string) error {
 		_ = sess.Conn.Close()
 	}
 	if pending, ok := m.pendingPairings[deviceID]; ok {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
 		delete(m.pendingPairings, deviceID)
 		_ = pending.Conn.Close()
 	}
@@ -640,12 +746,16 @@ func (m *Manager) authenticateOutbound(conn transport.Conn, dev identity.Device,
 		return nil, errors.New("challenge timestamp outside acceptable window")
 	}
 
+	if challenge.ChallengeHex == "" {
+		return nil, errors.New("empty challenge nonce")
+	}
+	if challenge.HostSignature == "" {
+		return nil, errors.New("missing remote host challenge signature")
+	}
 	challengeSignaturePayload := []byte(fmt.Sprintf("%s\n%s\n%d", transport.ProtocolVersion, challenge.ChallengeHex, challenge.Timestamp))
-	if challenge.HostSignature != "" {
-		hostSig, decodeErr := base64.StdEncoding.DecodeString(challenge.HostSignature)
-		if decodeErr != nil || !identity.Verify(remotePub, challengeSignaturePayload, hostSig) {
-			return nil, errors.New("invalid remote host challenge signature")
-		}
+	hostSig, decodeErr := base64.StdEncoding.DecodeString(challenge.HostSignature)
+	if decodeErr != nil || !identity.Verify(remotePub, challengeSignaturePayload, hostSig) {
+		return nil, errors.New("invalid remote host challenge signature")
 	}
 
 	clientResponseSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(challenge.ChallengeHex))
@@ -735,8 +845,12 @@ func (m *Manager) Close() {
 	for _, s := range m.activeSessions {
 		_ = s.Conn.Close()
 	}
-	for _, p := range m.pendingPairings {
+	for id, p := range m.pendingPairings {
+		if p.timer != nil {
+			p.timer.Stop()
+		}
 		_ = p.Conn.Close()
+		delete(m.pendingPairings, id)
 	}
 	m.mu.Unlock()
 	m.wg.Wait()

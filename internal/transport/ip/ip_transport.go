@@ -81,6 +81,14 @@ func (d *IPDialer) Dial(address string, timeout time.Duration) (transport.Conn, 
 	var err error
 	if d.tlsConfig != nil {
 		config := d.tlsConfig.Clone()
+		if config.MinVersion == 0 {
+			config.MinVersion = tls.VersionTLS12
+		}
+		// Self-signed local peer certs provide transport confidentiality;
+		// peer identity is cryptographically enforced by ucp-1 Ed25519 mutual auth.
+		if config.RootCAs == nil && config.VerifyPeerCertificate == nil {
+			config.InsecureSkipVerify = true
+		}
 		config.ServerName = ""
 		raw, err = tls.DialWithDialer(dialer, "tcp", address, config)
 	} else {

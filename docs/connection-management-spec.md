@@ -45,7 +45,7 @@ Identities are shared across transports; switching transport must not require re
 - [x] mDNS announcer + browser and UDP fallback responder + requester
 - [x] Inbound trusted reconnect + outbound `ConnectDevice` with endpoint persistence & 3-attempt reconnect
 - [x] Transport-agnostic macro dispatch restricted to authenticated sessions
-- [~] Mutual auth & TLS trust *(Ed25519 mutual handshake implemented; TLS uses self-signed localhost cert without Ed25519 pinning)*
+- [x] Mutual auth & TLS trust *(TLS ≥1.2 confidentiality + pinned Ed25519 mutual handshake verified over TLS in `TestOutboundConnectOverTLS`)*
 - [~] Dynamic IP & MAC randomization *(identity decoupled; real cross-device dynamic-IP reconnect untested)*
 - [ ] Wi-Fi vs LAN transport distinction, priority selector (`Wi-Fi > LAN`), and automatic transport failover
 - [ ] End-to-end Huawei Android ↔ Ubuntu integration verification

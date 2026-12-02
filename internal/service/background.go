@@ -51,7 +51,7 @@ func ensureCertificate(dir string) (string, string, error) {
 		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("0.0.0.0")},
+		IPAddresses:  localCertIPs(),
 		DNSNames:     []string{"localhost"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
@@ -72,6 +72,28 @@ func ensureCertificate(dir string) (string, string, error) {
 	_ = pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	_ = keyFile.Close()
 	return certPath, keyPath, nil
+}
+
+func localCertIPs() []net.IP {
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("0.0.0.0")}
+	seen := map[string]bool{"127.0.0.1": true, "0.0.0.0": true}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ips
+	}
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		if ip4 := ipNet.IP.To4(); ip4 != nil {
+			if s := ip4.String(); !seen[s] {
+				seen[s] = true
+				ips = append(ips, ip4)
+			}
+		}
+	}
+	return ips
 }
 
 func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, error) {

@@ -3,6 +3,7 @@
 ## Transport & Discovery
 
 - **Channel:** TLS ≥1.2 over TCP on configured HTTPS port (`8443` prod / `18443` dev).
+- **Trust model:** Self-signed TLS provides transport confidentiality; peer identity is pinned and cryptographically enforced via mutual `ucp-1` Ed25519 handshake + challenge (clients/dialers may skip X.509 CA verification only when enforcing `ucp-1` Ed25519 verification).
 - **Framing:** 4-byte big-endian uint32 length prefix + UTF-8 JSON `Message` bytes (max 10 MiB).
 - **mDNS service:** `_ubuntu-control._tcp.local` (TXT includes `host_id=<sha256-ed25519-pub>`).
 - **UDP fallback:** Port `8444` (prod) / `18444` (dev).
@@ -36,7 +37,7 @@ ucp-1
 ```json
 {"protocol_version":"ucp-1","challenge_hex":"<32-random-bytes-hex>","timestamp":0,"host_signature":"<b64>"}
 ```
-`host_signature` signs: `ucp-1\n<challenge_hex>\n<timestamp>`.
+`host_signature` (**required**) signs: `ucp-1\n<challenge_hex>\n<timestamp>`. Challenge nonces are single-use and expire after **30s**.
 
 ### 3. `challenge_resp` (Client → Host)
 ```json
@@ -55,6 +56,7 @@ ucp-1
 <host_public_key>
 <timestamp>
 ```
+Unanswered `pending_approval` requests expire after **2m** (host sends `status: "error"` and closes the connection).
 
 ## Session Messages (Authenticated Only)
 

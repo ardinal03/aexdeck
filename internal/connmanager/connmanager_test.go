@@ -1,12 +1,20 @@
 package connmanager
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -318,5 +326,340 @@ func TestMacroCommandExecution(t *testing.T) {
 
 	if !macroResp.Success || macroResp.Output != "screen locked" {
 		t.Fatalf("macro execution failed or unexpected output: %+v", macroResp)
+	}
+}
+
+func newSelfSignedTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa key gen failed: %v", err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-ucp"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("cert gen failed: %v", err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
+func TestOutboundConnectOverTLS(t *testing.T) {
+	hostDir := t.TempDir()
+	remoteDir := t.TempDir()
+
+	hostIdent, err := identity.EnsureHostIdentity(hostDir)
+	if err != nil {
+		t.Fatalf("host identity failed: %v", err)
+	}
+	remoteIdent, err := identity.EnsureHostIdentity(remoteDir)
+	if err != nil {
+		t.Fatalf("remote identity failed: %v", err)
+	}
+
+	hostStore, err := identity.NewStore(hostDir)
+	if err != nil {
+		t.Fatalf("host store failed: %v", err)
+	}
+	remoteStore, err := identity.NewStore(remoteDir)
+	if err != nil {
+		t.Fatalf("remote store failed: %v", err)
+	}
+
+	// Remote peer trusts host
+	_ = remoteStore.AddOrUpdate(identity.Device{
+		ID:              hostIdent.ID,
+		Name:            "Ubuntu Control Panel",
+		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
+		Trusted:         true,
+	})
+
+	tlsCfg := newSelfSignedTLSConfig(t)
+	remoteMgr := NewManager(remoteIdent, remoteStore, Callbacks{})
+	defer remoteMgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", tlsCfg, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("TLS listen failed: %v", err)
+	}
+	remoteMgr.AddListener(listener)
+
+	host, portStr, err := net.SplitHostPort(listener.Addr())
+	if err != nil {
+		t.Fatalf("split host port failed: %v", err)
+	}
+	port, _ := strconv.Atoi(portStr)
+
+	// Host trusts remote peer with persisted endpoint
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              remoteIdent.ID,
+		Name:            "Huawei Client",
+		PublicKeyBase64: identity.EncodePublicKey(remoteIdent.PublicKey),
+		Trusted:         true,
+		EndpointAddress: host,
+		EndpointPort:    port,
+		EndpointHostID:  remoteIdent.ID,
+	})
+
+	hostMgr := NewManager(hostIdent, hostStore, Callbacks{})
+	defer hostMgr.Close()
+	hostMgr.AddDialer(ip.NewDialer(tlsCfg, transport.TransportWiFi))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := hostMgr.ConnectDevice(ctx, remoteIdent.ID, 3*time.Second)
+	if err != nil {
+		t.Fatalf("ConnectDevice over TLS failed: %v", err)
+	}
+	if sess.DeviceID != remoteIdent.ID || sess.ActiveTransport != transport.TransportWiFi {
+		t.Fatalf("unexpected TLS session: %+v", sess)
+	}
+
+	// Verify mismatched pinned public key is rejected even over valid TLS
+	wrongPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	wrongID := identity.DeviceID(wrongPub)
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              wrongID,
+		Name:            "Impostor",
+		PublicKeyBase64: identity.EncodePublicKey(wrongPub),
+		Trusted:         true,
+		EndpointAddress: host,
+		EndpointPort:    port,
+	})
+	if _, err := hostMgr.ConnectDevice(ctx, wrongID, 3*time.Second); err == nil {
+		t.Fatalf("expected ConnectDevice to reject peer with mismatched Ed25519 key")
+	}
+}
+
+func TestOutboundRejectsEmptyHostSignature(t *testing.T) {
+	hostDir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(hostDir)
+	if err != nil {
+		t.Fatalf("host identity failed: %v", err)
+	}
+	hostStore, err := identity.NewStore(hostDir)
+	if err != nil {
+		t.Fatalf("host store failed: %v", err)
+	}
+
+	remotePub, _, _ := ed25519.GenerateKey(rand.Reader)
+	remoteID := identity.DeviceID(remotePub)
+
+	// Stub TCP listener returning a challenge_req with empty host_signature
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		raw, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer raw.Close()
+		fc := transport.NewFrameConn(raw, transport.TransportWiFi)
+		_, _ = fc.ReadMessage() // handshake_req
+		chPayload, _ := json.Marshal(transport.AuthChallengeRequest{
+			ProtocolVersion: transport.ProtocolVersion,
+			ChallengeHex:    "0123456789abcdef0123456789abcdef",
+			Timestamp:       time.Now().Unix(),
+			HostSignature:   "",
+		})
+		_ = fc.WriteMessage(mustMarshalMessage(transport.TypeChallengeReq, chPayload))
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              remoteID,
+		Name:            "Unsigned Peer",
+		PublicKeyBase64: identity.EncodePublicKey(remotePub),
+		Trusted:         true,
+		EndpointAddress: host,
+		EndpointPort:    port,
+	})
+
+	hostMgr := NewManager(hostIdent, hostStore, Callbacks{})
+	defer hostMgr.Close()
+	hostMgr.AddDialer(ip.NewDialer(nil, transport.TransportWiFi))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = hostMgr.ConnectDevice(ctx, remoteID, 2*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "missing remote host challenge signature") {
+		t.Fatalf("expected missing remote host challenge signature error, got: %v", err)
+	}
+}
+
+func TestChallengeExpiry(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	mgr.SetChallengeTTL(40 * time.Millisecond)
+	defer mgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+
+	netConn, err := net.Dial("tcp", listener.Addr())
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
+	defer clientConn.Close()
+
+	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        clientID,
+		DeviceName:      "Slow Client",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Timestamp:       time.Now().Unix(),
+	}
+	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(clientPriv, handshakeRequestSigningPayload(req)))
+	payload, _ := json.Marshal(req)
+	_ = clientConn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload))
+
+	chData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read challenge failed: %v", err)
+	}
+	var chMsg transport.Message
+	_ = json.Unmarshal(chData, &chMsg)
+	var chReq transport.AuthChallengeRequest
+	_ = json.Unmarshal(chMsg.Payload, &chReq)
+
+	// Wait past challenge TTL before replying
+	time.Sleep(70 * time.Millisecond)
+
+	sig := identity.Sign(clientPriv, []byte(chReq.ChallengeHex))
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(sig),
+	})
+	_ = clientConn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, respPayload))
+
+	respData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected handshake error response, got err: %v", err)
+	}
+	var respMsg transport.Message
+	_ = json.Unmarshal(respData, &respMsg)
+	var hsResp transport.HandshakeResponse
+	_ = json.Unmarshal(respMsg.Payload, &hsResp)
+	if hsResp.Status != transport.StatusError {
+		t.Fatalf("expected status %s for expired challenge, got %s", transport.StatusError, hsResp.Status)
+	}
+}
+
+func TestPendingPairingTimeout(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	pendingReady := make(chan struct{}, 1)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnPendingPairing: func(p PendingPairing) {
+			pendingReady <- struct{}{}
+		},
+	})
+	mgr.SetPendingPairingTTL(80 * time.Millisecond)
+	defer mgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+
+	netConn, err := net.Dial("tcp", listener.Addr())
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
+	defer clientConn.Close()
+
+	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        clientID,
+		DeviceName:      "Unapproved Device",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Timestamp:       time.Now().Unix(),
+	}
+	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(clientPriv, handshakeRequestSigningPayload(req)))
+	payload, _ := json.Marshal(req)
+	_ = clientConn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload))
+
+	// Answer challenge promptly
+	chData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read challenge failed: %v", err)
+	}
+	var chMsg transport.Message
+	_ = json.Unmarshal(chData, &chMsg)
+	var chReq transport.AuthChallengeRequest
+	_ = json.Unmarshal(chMsg.Payload, &chReq)
+
+	sig := identity.Sign(clientPriv, []byte(chReq.ChallengeHex))
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(sig),
+	})
+	_ = clientConn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, respPayload))
+
+	// First handshake_resp should be pending_approval
+	pendingData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read pending_approval failed: %v", err)
+	}
+	var pendingMsg transport.Message
+	_ = json.Unmarshal(pendingData, &pendingMsg)
+	var pendingResp transport.HandshakeResponse
+	_ = json.Unmarshal(pendingMsg.Payload, &pendingResp)
+	if pendingResp.Status != transport.StatusPendingApproval {
+		t.Fatalf("expected pending_approval, got %s", pendingResp.Status)
+	}
+	<-pendingReady
+
+	// Next handshake_resp should be error ("pairing request expired") after TTL
+	expData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected expiration message, got err: %v", err)
+	}
+	var expMsg transport.Message
+	_ = json.Unmarshal(expData, &expMsg)
+	var expResp transport.HandshakeResponse
+	_ = json.Unmarshal(expMsg.Payload, &expResp)
+	if expResp.Status != transport.StatusError || !strings.Contains(expResp.Error, "expired") {
+		t.Fatalf("expected expired error response, got status=%s err=%q", expResp.Status, expResp.Error)
+	}
+
+	if got := mgr.ListPendingPairings(); len(got) != 0 {
+		t.Fatalf("expected 0 pending pairings after timeout, got %d", len(got))
+	}
+	if err := mgr.ApprovePairing(clientID); err == nil {
+		t.Fatalf("expected ApprovePairing on expired device to return error")
 	}
 }
