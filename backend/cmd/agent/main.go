@@ -39,14 +39,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Generate fresh PIN on startup
-	pin, err := auth.GeneratePIN()
-	if err != nil {
-		slog.Error("Failed to generate pairing PIN", "error", err)
-		os.Exit(1)
+	// Generate a PIN only when none is active or the previous PIN has expired.
+	if cfg.PairingPIN == "" || cfg.PinExpiresAt <= 0 || time.Now().Unix() >= cfg.PinExpiresAt {
+		pin, err := auth.GeneratePIN()
+		if err != nil {
+			slog.Error("Failed to generate pairing PIN", "error", err)
+			os.Exit(1)
+		}
+		cfg.PairingPIN = pin
+		cfg.PinExpiresAt = time.Now().Add(24 * time.Hour).Unix()
 	}
-	cfg.PairingPIN = pin
-	cfg.PinExpiresAt = time.Now().Add(24 * time.Hour).Unix()
 
 	if err := config.SaveConfig(cfg); err != nil {
 		slog.Error("Failed to save startup configuration", "error", err)
@@ -54,7 +56,7 @@ func main() {
 	}
 
 	slog.Info("==========================================")
-	slog.Info(fmt.Sprintf("=== PAIRING PIN: %s ===", pin))
+	slog.Info(fmt.Sprintf("=== PAIRING PIN: %s ===", cfg.PairingPIN))
 	slog.Info("==========================================")
 
 	collector := metrics.NewMetricsCollector()
@@ -130,7 +132,7 @@ func main() {
 		listenHost = envHost
 	}
 	if listenHost == "" {
-		listenHost = "127.0.0.1"
+		listenHost = "0.0.0.0"
 	}
 	if ip := net.ParseIP(listenHost); ip == nil {
 		slog.Error("Invalid UCP_LISTEN_HOST/listen_host", "host", listenHost)
