@@ -1,0 +1,67 @@
+# ==========================================
+# Ubuntu Control Panel - Root .gitignore
+# ==========================================
+
+# Task & AI Agent Artifacts
+.artifacts/
+
+# JetBrains IDEs (Android Studio / IntelliJ / GoLand)
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# VS Code & Other Editors
+.vscode/
+*.code-workspace
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# ------------------------------------------
+# Android / Kotlin / Gradle
+# ------------------------------------------
+.gradle/
+build/
+android/.gradle/
+android/build/
+android/app/build/
+android/*/build/
+android/local.properties
+android/captures/
+android/.cxx/
+android/.externalNativeBuild/
+
+# Android generated outputs & keys
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.keystore
+*.jks
+
+# ------------------------------------------
+# Go / Backend
+# ------------------------------------------
+backend/bin/
+backend/ubuntu-control-panel
+*.exe
+*.exe?
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.prof
+
+# ------------------------------------------
+# Environment & Logs
+# ------------------------------------------
+.env
+.env.*
+!.env.example
+*.log
+agent.json

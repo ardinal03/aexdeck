@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"ubuntu-control-panel/backend/internal/api/handlers"
+	"ubuntu-control-panel/backend/internal/api/middleware"
+	"ubuntu-control-panel/backend/internal/api/sse"
+	"ubuntu-control-panel/backend/internal/applications"
+	"ubuntu-control-panel/backend/internal/audio"
+	"ubuntu-control-panel/backend/internal/auth"
+	"ubuntu-control-panel/backend/internal/browser"
+	"ubuntu-control-panel/backend/internal/config"
+	"ubuntu-control-panel/backend/internal/discovery"
+	"ubuntu-control-panel/backend/internal/media"
+	"ubuntu-control-panel/backend/internal/metrics"
+)
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	slog.Info("Starting Ubuntu Control Panel Agent Daemon...")
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		slog.Error("Failed to load configuration", "error", err)
+		os.Exit(1)
+	}
+
+	// Generate fresh PIN on startup
+	pin := auth.GeneratePIN()
+	cfg.PairingPIN = pin
+	cfg.PinExpiresAt = time.Now().Add(24 * time.Hour).Unix()
+	if err := config.SaveConfig(cfg); err != nil {
+		slog.Error("Failed to save startup configuration", "error", err)
+		os.Exit(1)
+	}
+
+	slog.Info("==========================================")
+	slog.Info(fmt.Sprintf("=== PAIRING PIN: %s ===", pin))
+	slog.Info("==========================================")
+
+	collector := metrics.NewMetricsCollector()
+	broadcaster := sse.NewSSEBroadcaster(collector)
+	systemHandler := handlers.NewSystemHandler(collector)
+
+	chromeClient := browser.NewChromeClient()
+	browserHandler := handlers.NewBrowserHandler(chromeClient)
+
+	appHandler := handlers.NewApplicationsHandler()
+
+	audioController := audio.NewAudioController()
+	audioHandler := handlers.NewAudioHandler(audioController)
+
+	mediaController := media.NewMediaController()
+	mediaHandler := handlers.NewMediaHandler(mediaController)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Start SSE Broadcaster in background
+	go broadcaster.Start(ctx)
+
+	mux := http.NewServeMux()
+
+	// Unauthenticated routes
+	mux.HandleFunc("GET /api/v1/health", handlers.HealthHandler)
+	mux.HandleFunc("POST /api/v1/pair", handlers.PairHandler)
+
+	// Authenticated routes
+	mux.HandleFunc("POST /api/v1/unpair", handlers.UnpairHandler)
+	mux.HandleFunc("GET /api/v1/system/snapshot", systemHandler.SnapshotHandler)
+	mux.Handle("GET /api/v1/events", broadcaster)
+
+	// Phase 2 Routes - Chrome Browser
+	mux.HandleFunc("GET /api/v1/browser/tabs", browserHandler.GetTabsHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs", browserHandler.NewTabHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/{id}/activate", browserHandler.ActivateTabHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/index/{index}/activate", browserHandler.ActivateTabIndexHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/next", browserHandler.NextTabHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/previous", browserHandler.PreviousTabHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/close-active", browserHandler.CloseActiveTabHandler)
+	mux.HandleFunc("POST /api/v1/browser/tabs/reload-active", browserHandler.ReloadActiveTabHandler)
+
+	// Applications
+	mux.HandleFunc("POST /api/v1/applications/{appID}/launch", appHandler.LaunchHandler)
+
+	// Audio
+	mux.HandleFunc("GET /api/v1/audio/status", audioHandler.GetStatusHandler)
+	mux.HandleFunc("POST /api/v1/audio/volume", audioHandler.SetVolumeHandler)
+	mux.HandleFunc("POST /api/v1/audio/mute", audioHandler.SetMuteHandler)
+
+	// Media
+	mux.HandleFunc("GET /api/v1/media/status", mediaHandler.GetStatusHandler)
+	mux.HandleFunc("POST /api/v1/media/{action}", mediaHandler.ActionHandler)
+
+	// Silence unused package import warning
+	_ = applications.ApplicationCandidates
+
+	// Wrap entire mux with AuthMiddleware
+	handler := middleware.AuthMiddleware(mux)
+
+	port := cfg.ServerPort
+	if port == 0 {
+		port = 8080
+	}
+
+	addr := fmt.Sprintf(":%d", port)
+	server := &http.Server{
+		Addr:         addr,
+		Handler:      handler,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 0, // WriteTimeout 0 for SSE streaming support
+		IdleTimeout:  60 * time.Second,
+	}
+
+	// Start mDNS discovery advertisement
+	mdnsService, err := discovery.StartMDNS(port)
+	if err != nil {
+		slog.Warn("Failed to start mDNS discovery", "error", err)
+	}
+
+	go func() {
+		slog.Info(fmt.Sprintf("Ubuntu Agent listening on HTTP %s", addr))
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("HTTP server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	// Graceful Shutdown
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	slog.Info("Shutting down Ubuntu Agent server gracefully...")
+
+	if mdnsService != nil {
+		mdnsService.Stop()
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		slog.Error("Server forced to shutdown", "error", err)
+	}
+
+	slog.Info("Ubuntu Agent stopped.")
+}

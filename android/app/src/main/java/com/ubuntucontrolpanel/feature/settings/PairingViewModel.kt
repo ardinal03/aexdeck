@@ -1,0 +1,137 @@
+package com.ubuntucontrolpanel.feature.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.ubuntucontrolpanel.core.database.KeystoreStorage
+import com.ubuntucontrolpanel.core.database.UserPreferencesRepository
+import com.ubuntucontrolpanel.core.model.PairRequest
+import com.ubuntucontrolpanel.core.network.NsdDiscoveryManager
+import com.ubuntucontrolpanel.core.network.UcpApiService
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class PairingUiState(
+    val hostIp: String = "192.168.1.10",
+    val port: String = "8080",
+    val pin: String = "",
+    val isPairing: Boolean = false,
+    val isPaired: Boolean = false,
+    val errorMessage: String? = null,
+    val successMessage: String? = null
+)
+
+@HiltViewModel
+class PairingViewModel @Inject constructor(
+    private val apiService: UcpApiService,
+    private val userPreferencesRepository: UserPreferencesRepository,
+    private val keystoreStorage: KeystoreStorage,
+    private val nsdDiscoveryManager: NsdDiscoveryManager
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(PairingUiState())
+    val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            userPreferencesRepository.userSettingsFlow.collectLatest { settings ->
+                val hasToken = !keystoreStorage.getAuthToken().isNullOrEmpty()
+                _uiState.value = _uiState.value.copy(
+                    hostIp = settings.hostIp,
+                    port = settings.port.toString(),
+                    isPaired = settings.isPaired && hasToken
+                )
+            }
+        }
+        startDiscovery()
+    }
+
+    fun startDiscovery() {
+        nsdDiscoveryManager.startDiscovery()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        nsdDiscoveryManager.stopDiscovery()
+    }
+
+    fun onHostIpChanged(ip: String) {
+        _uiState.value = _uiState.value.copy(hostIp = ip, errorMessage = null)
+    }
+
+    fun onPortChanged(port: String) {
+        _uiState.value = _uiState.value.copy(port = port, errorMessage = null)
+    }
+
+    fun onPinChanged(pin: String) {
+        if (pin.length <= 6) {
+            _uiState.value = _uiState.value.copy(pin = pin, errorMessage = null)
+        }
+    }
+
+    fun pair() {
+        val currentState = _uiState.value
+        val portInt = currentState.port.toIntOrNull() ?: 8080
+
+        if (currentState.pin.length != 6) {
+            _uiState.value = currentState.copy(errorMessage = "PIN harus 6 digit angka.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isPairing = true, errorMessage = null)
+            userPreferencesRepository.updateConnectionConfig(currentState.hostIp, portInt)
+
+            try {
+                val response = apiService.pair(PairRequest(pin = currentState.pin))
+                if (response.isSuccessful && response.body()?.success == true) {
+                    val pairData = response.body()?.data
+                    if (pairData != null) {
+                        keystoreStorage.saveAuthToken(pairData.authToken)
+                        userPreferencesRepository.setPaired(true, pairData.clientId)
+                        _uiState.value = _uiState.value.copy(
+                            isPairing = false,
+                            isPaired = true,
+                            successMessage = "Berhasil terhubung ke Ubuntu Agent!",
+                            pin = ""
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isPairing = false,
+                            errorMessage = "Respons server kosong."
+                        )
+                    }
+                } else {
+                    val errorMsg = response.body()?.error?.message ?: "Gagal pairing. Cek PIN dan koneksi LAN."
+                    _uiState.value = _uiState.value.copy(isPairing = false, errorMessage = errorMsg)
+                }
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isPairing = false,
+                    errorMessage = "Gagal terhubung ke host: ${e.localizedMessage}"
+                )
+            }
+        }
+    }
+
+    fun unpair() {
+        viewModelScope.launch {
+            try {
+                apiService.unpair()
+            } catch (e: Exception) {
+                // Ignore error on remote unpair
+            }
+            keystoreStorage.clearAuthToken()
+            userPreferencesRepository.setPaired(false)
+            _uiState.value = _uiState.value.copy(
+                isPaired = false,
+                successMessage = "Client berhasil di-unpair.",
+                pin = ""
+            )
+        }
+    }
+}

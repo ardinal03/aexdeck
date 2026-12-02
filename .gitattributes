@@ -1,0 +1,10 @@
+# Set default behavior to automatic text conversion
+* text=auto
+
+# Ensure shell scripts always use LF line endings
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Ensure Windows batch scripts always use CRLF line endings
+*.bat text eol=crlf
+*.cmd text eol=crlf

@@ -1,0 +1,104 @@
+package com.ubuntucontrolpanel.core.network
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.util.Log
+import com.ubuntucontrolpanel.core.database.UserPreferencesRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private const val TAG = "NsdDiscoveryManager"
+private const val SERVICE_TYPE = "_ubuntu-control-panel._tcp."
+
+@Singleton
+class NsdDiscoveryManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val userPreferencesRepository: UserPreferencesRepository
+) {
+    private val nsdManager: NsdManager? =
+        context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var isDiscovering = false
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    fun startDiscovery() {
+        if (isDiscovering || nsdManager == null) return
+
+        discoveryListener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {
+                Log.d(TAG, "mDNS discovery started for type: $regType")
+                isDiscovering = true
+            }
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                Log.d(TAG, "mDNS service found: ${serviceInfo.serviceName}")
+                if (serviceInfo.serviceType.contains("_ubuntu-control-panel")) {
+                    resolveService(serviceInfo)
+                }
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                Log.d(TAG, "mDNS service lost: ${serviceInfo.serviceName}")
+            }
+
+            override fun onDiscoveryStopped(serviceType: String) {
+                Log.d(TAG, "mDNS discovery stopped: $serviceType")
+                isDiscovering = false
+            }
+
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                Log.e(TAG, "mDNS start discovery failed: $errorCode")
+                stopDiscovery()
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                Log.e(TAG, "mDNS stop discovery failed: $errorCode")
+                stopDiscovery()
+            }
+        }
+
+        try {
+            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initiate mDNS discovery", e)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveService(serviceInfo: NsdServiceInfo) {
+        nsdManager?.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Log.e(TAG, "mDNS resolve failed: $errorCode")
+            }
+
+            override fun onServiceResolved(resolvedServiceInfo: NsdServiceInfo) {
+                val host = resolvedServiceInfo.host?.hostAddress ?: return
+                val port = resolvedServiceInfo.port
+
+                Log.d(TAG, "mDNS service resolved: $host:$port")
+
+                scope.launch {
+                    userPreferencesRepository.updateConnectionConfig(host, port)
+                }
+            }
+        })
+    }
+
+    fun stopDiscovery() {
+        if (!isDiscovering || nsdManager == null || discoveryListener == null) return
+        try {
+            nsdManager.stopServiceDiscovery(discoveryListener)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping mDNS service discovery", e)
+        } finally {
+            isDiscovering = false
+            discoveryListener = null
+        }
+    }
+}
