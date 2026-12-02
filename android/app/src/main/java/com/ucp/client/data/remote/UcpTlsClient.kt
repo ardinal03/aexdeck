@@ -20,11 +20,14 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -264,10 +267,16 @@ class UcpTlsClient @Inject constructor(
       try {
         val startMs = System.currentTimeMillis()
         FrameCodec.writeFrame(s.outputStream, UcpProtocol.encodeEnvelope(UcpProtocol.TYPE_PING))
-        withTimeout(COMMAND_TIMEOUT_MS) {
-          deferred.await()
+        withContext(NonCancellable) {
+          withTimeout(COMMAND_TIMEOUT_MS) {
+            deferred.await()
+          }
         }
         Result.success(System.currentTimeMillis() - startMs)
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(e)
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         if (e is IOException) {
           disconnectInternal(intentional = false)
@@ -298,9 +307,17 @@ class UcpTlsClient @Inject constructor(
           params = params,
         )
         FrameCodec.writeFrame(s.outputStream, req)
-        withTimeout(COMMAND_TIMEOUT_MS) {
-          deferred.await()
+        // Once written to the TCP stream, always drain the matching response (or disconnect/timeout)
+        // before releasing ioMutex so request/response framing never desynchronizes.
+        withContext(NonCancellable) {
+          withTimeout(COMMAND_TIMEOUT_MS) {
+            deferred.await()
+          }
         }
+      } catch (e: TimeoutCancellationException) {
+        MacroResult(success = false, error = e.message ?: "Macro dispatch timed out")
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         if (e is IOException) {
           disconnectInternal(intentional = false)
@@ -390,6 +407,7 @@ class UcpTlsClient @Inject constructor(
       .filter { it == "TLSv1.2" || it == "TLSv1.3" }
       .toTypedArray()
     tlsSocket.keepAlive = true
+    tlsSocket.tcpNoDelay = true
     tlsSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
     tlsSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
     tlsSocket.startHandshake()

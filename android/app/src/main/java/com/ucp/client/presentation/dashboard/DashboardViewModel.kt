@@ -18,6 +18,7 @@ import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 
 data class DashboardUiState(
   val connectionState: ConnectionState = ConnectionState.Disconnected,
@@ -58,10 +60,19 @@ class DashboardViewModel @Inject constructor(
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
-  private var volumeSendJob: Job? = null
-  private var pendingDragVolume: Int? = null
-  private var lastDispatchedVolume: Int? = null
-  private var lastDispatchTimeMs: Long = 0L
+  private var volumeDispatchJob: Job? = null
+  private var volumeSettleJob: Job? = null
+  private var muteToggleJob: Job? = null
+  private var paceGateJob: Job? = null
+  private var wakeDispatchWait: CompletableDeferred<Unit>? = null
+
+  private var desiredVolume: Int? = null
+  private var lastConfirmedVolume: Int? = macroRepository.volumeState.value
+    .takeIf { it.synced }
+    ?.displayVolume
+  private var isSliderPressed: Boolean = false
+  private var isVolumeInteractionLocked: Boolean = false
+  private var interactionGeneration: Long = 0L
 
   init {
     viewModelScope.launch {
@@ -73,10 +84,14 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       connectionRepository.connectionState.collect { state ->
+        if (state !is ConnectionState.Connected) {
+          resetVolumeInteractionState()
+        }
         _uiState.update { current ->
           current.copy(
             connectionState = state,
             lastPingMs = if (state is ConnectionState.Connected) current.lastPingMs else null,
+            isDraggingVolume = if (state is ConnectionState.Connected) current.isDraggingVolume else false,
           )
         }
         if (state is ConnectionState.Connected) {
@@ -93,14 +108,12 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       macroRepository.volumeState.collect { remoteVolume ->
+        // Prevent external Ubuntu audio events or delayed echoes from fighting active slider drags
+        // or the post-release settle window.
+        if (isVolumeInteractionLocked) return@collect
+        lastConfirmedVolume = remoteVolume.displayVolume
         _uiState.update { current ->
-          // Prevent external Ubuntu audio events from fighting active slider drags.
-          if (current.isDraggingVolume) {
-            current
-          } else {
-            lastDispatchedVolume = remoteVolume.displayVolume
-            current.copy(volumeState = remoteVolume)
-          }
+          current.copy(volumeState = remoteVolume)
         }
       }
     }
@@ -127,9 +140,8 @@ class DashboardViewModel @Inject constructor(
 
   fun disconnect() {
     viewModelScope.launch {
-      volumeSendJob?.cancel()
-      pendingDragVolume = null
-      lastDispatchedVolume = null
+      resetVolumeInteractionState()
+      _uiState.update { it.copy(isDraggingVolume = false) }
       disconnectHostUseCase()
     }
   }
@@ -183,17 +195,29 @@ class DashboardViewModel @Inject constructor(
 
   fun onVolumeSliderChange(rawLevel: Int) {
     val level = rawLevel.coerceIn(0, 100)
-    val currentVol = _uiState.value.volumeState
-    val nextLastNonZero = when {
-      level > 0 -> level
-      currentVol.volume > 0 -> currentVol.volume
-      else -> currentVol.lastNonZeroVolume
-    }
 
-    _uiState.update {
-      it.copy(
+    // Cancel any pending post-release settle timer immediately so an earlier drag can never
+    // unlock or overwrite the new drag with a stale remote snapshot.
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+
+    interactionGeneration++
+    isSliderPressed = true
+    isVolumeInteractionLocked = true
+    desiredVolume = level
+
+    _uiState.update { current ->
+      val currentVol = current.volumeState
+      val confirmedNonZero = lastConfirmedVolume?.takeIf { it > 0 }
+      val nextLastNonZero = when {
+        level > 0 -> level
+        confirmedNonZero != null -> confirmedNonZero
+        currentVol.volume > 0 -> currentVol.volume
+        else -> currentVol.lastNonZeroVolume
+      }
+      current.copy(
         isDraggingVolume = true,
-        volumeState = it.volumeState.copy(
+        volumeState = currentVol.copy(
           volume = level,
           muted = level == 0,
           lastNonZeroVolume = nextLastNonZero,
@@ -202,37 +226,28 @@ class DashboardViewModel @Inject constructor(
       )
     }
 
-    if (level == lastDispatchedVolume) return
-    pendingDragVolume = level
-
-    val now = System.currentTimeMillis()
-    if (volumeSendJob?.isActive != true) {
-      val waitMs = (VOLUME_THROTTLE_MS - (now - lastDispatchTimeMs)).coerceAtLeast(0L)
-      volumeSendJob = viewModelScope.launch {
-        if (waitMs > 0L) delay(waitMs)
-        flushPendingDragVolume()
-      }
-    }
+    ensureVolumeDispatchLoopRunning()
   }
 
   fun onVolumeSliderChangeFinished() {
+    if (!isSliderPressed && !isVolumeInteractionLocked) return
     val settledLevel = _uiState.value.volumeState.displayVolume
-    volumeSendJob?.cancel()
-    pendingDragVolume = null
-    viewModelScope.launch {
-      if (settledLevel != lastDispatchedVolume) {
-        lastDispatchedVolume = settledLevel
-        lastDispatchTimeMs = System.currentTimeMillis()
-        setVolumeUseCase(settledLevel)
-      }
-      delay(VOLUME_SETTLE_GRACE_MS)
-      _uiState.update { current ->
-        val remote = macroRepository.volumeState.value
-        current.copy(
-          isDraggingVolume = false,
-          volumeState = if (remote.synced) remote else current.volumeState,
-        )
-      }
+    isSliderPressed = false
+    desiredVolume = settledLevel
+
+    // Wake up any coalesce wait immediately so the final settled value dispatches right away
+    // without cancelling an in-flight RPC on the TLS stream.
+    wakeDispatchWait?.complete(Unit)
+
+    if (volumeDispatchJob?.isActive == true) {
+      return
+    }
+
+    if (settledLevel != lastConfirmedVolume) {
+      ensureVolumeDispatchLoopRunning()
+    } else {
+      desiredVolume = null
+      scheduleVolumeSettle(interactionGeneration)
     }
   }
 
@@ -242,6 +257,15 @@ class DashboardViewModel @Inject constructor(
       refreshVolume()
       return
     }
+
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+    val generation = ++interactionGeneration
+    isSliderPressed = false
+    desiredVolume = null
+    wakeDispatchWait?.complete(Unit)
+    isVolumeInteractionLocked = true
+
     val currentlyMuted = current.muted || current.volume == 0
     val optimisticNext = if (currentlyMuted) {
       val restore = current.lastNonZeroVolume.takeIf { it > 0 } ?: DEFAULT_FALLBACK_VOLUME
@@ -250,34 +274,152 @@ class DashboardViewModel @Inject constructor(
       val saved = current.volume.takeIf { it > 0 } ?: current.lastNonZeroVolume
       current.copy(muted = true, lastNonZeroVolume = saved, synced = true)
     }
-    _uiState.update { it.copy(volumeState = optimisticNext) }
+    _uiState.update { it.copy(isDraggingVolume = false, volumeState = optimisticNext) }
 
-    viewModelScope.launch {
+    val inFlightVolumeDispatch = volumeDispatchJob
+    muteToggleJob?.cancel()
+    muteToggleJob = viewModelScope.launch {
+      inFlightVolumeDispatch?.join()
+      if (generation != interactionGeneration) return@launch
       val res = toggleMuteUseCase()
+      if (generation != interactionGeneration) return@launch
       if (!res.success) {
+        isVolumeInteractionLocked = false
         _uiState.update { it.copy(lastMessage = "Volume toggle failed: ${res.error}") }
         refreshVolume()
+      } else {
+        val remote = macroRepository.volumeState.value
+        if (res.output.isNotBlank() && remote.synced) {
+          lastConfirmedVolume = remote.displayVolume
+          _uiState.update { it.copy(volumeState = remote) }
+        } else {
+          lastConfirmedVolume = optimisticNext.displayVolume
+        }
+        scheduleVolumeSettle(generation)
+      }
+      muteToggleJob = null
+    }
+  }
+
+  private fun ensureVolumeDispatchLoopRunning() {
+    if (volumeDispatchJob?.isActive == true) return
+    volumeDispatchJob = viewModelScope.launch {
+      var lastDispatchFailed = false
+      while (true) {
+        // If a previous dispatch happened within the minimum pace interval and the user is still
+        // dragging, wait only for the remaining pace window (waking immediately on release).
+        val activeGate = paceGateJob
+        if (activeGate != null && activeGate.isActive && isSliderPressed) {
+          val wakeSignal = CompletableDeferred<Unit>()
+          wakeDispatchWait = wakeSignal
+          try {
+            select<Unit> {
+              activeGate.onJoin { }
+              wakeSignal.onAwait { }
+            }
+          } finally {
+            if (wakeDispatchWait === wakeSignal) {
+              wakeDispatchWait = null
+            }
+          }
+        }
+
+        val target = desiredVolume ?: break
+        desiredVolume = null
+
+        if (target == lastConfirmedVolume) {
+          lastDispatchFailed = false
+          continue
+        }
+
+        // Dispatch immediately on the leading edge (0ms artificial wait), while running the
+        // minimum interval gate concurrently with the RPC. Fast RTTs stay smoothly paced without
+        // flooding pactl, and slower RTTs (>= 25ms) send the next coalesced target with 0ms wait.
+        paceGateJob?.cancel()
+        paceGateJob = viewModelScope.launch { delay(VOLUME_MIN_DISPATCH_INTERVAL_MS) }
+
+        val res = setVolumeUseCase(target)
+        if (res.success) {
+          lastConfirmedVolume = target
+          lastDispatchFailed = false
+          val remote = macroRepository.volumeState.value
+          if (res.output.isNotBlank() && remote.synced && remote.displayVolume == target) {
+            _uiState.update { current ->
+              if (current.volumeState.displayVolume == target) {
+                current.copy(
+                  volumeState = current.volumeState.copy(
+                    lastNonZeroVolume = remote.lastNonZeroVolume,
+                    sinkName = remote.sinkName.ifBlank { current.volumeState.sinkName },
+                  ),
+                )
+              } else {
+                current
+              }
+            }
+          }
+        } else {
+          lastDispatchFailed = true
+        }
+      }
+
+      if (!isSliderPressed && muteToggleJob?.isActive != true) {
+        if (lastDispatchFailed) {
+          isVolumeInteractionLocked = false
+          _uiState.update { it.copy(isDraggingVolume = false) }
+          refreshVolume()
+        } else {
+          scheduleVolumeSettle(interactionGeneration)
+        }
       }
     }
   }
 
-  private suspend fun flushPendingDragVolume() {
-    while (true) {
-      val target = pendingDragVolume ?: break
-      pendingDragVolume = null
-      if (target == lastDispatchedVolume) continue
-      lastDispatchedVolume = target
-      lastDispatchTimeMs = System.currentTimeMillis()
-      setVolumeUseCase(target)
-      if (pendingDragVolume != null) {
-        delay(VOLUME_THROTTLE_MS)
+  private fun scheduleVolumeSettle(expectedGeneration: Long) {
+    volumeSettleJob?.cancel()
+    volumeSettleJob = viewModelScope.launch {
+      delay(VOLUME_SETTLE_GRACE_MS)
+      if (expectedGeneration != interactionGeneration || isSliderPressed) return@launch
+      isVolumeInteractionLocked = false
+      _uiState.update { current ->
+        val remote = macroRepository.volumeState.value
+        val reconciled = if (
+          remote.synced &&
+          (!remote.available || remote.displayVolume == current.volumeState.displayVolume)
+        ) {
+          remote
+        } else {
+          current.volumeState
+        }
+        current.copy(
+          isDraggingVolume = false,
+          volumeState = reconciled,
+        )
       }
+      volumeSettleJob = null
     }
+  }
+
+  private fun resetVolumeInteractionState() {
+    volumeDispatchJob?.cancel()
+    volumeDispatchJob = null
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+    muteToggleJob?.cancel()
+    muteToggleJob = null
+    paceGateJob?.cancel()
+    paceGateJob = null
+    wakeDispatchWait?.cancel()
+    wakeDispatchWait = null
+    desiredVolume = null
+    lastConfirmedVolume = null
+    isSliderPressed = false
+    isVolumeInteractionLocked = false
+    interactionGeneration++
   }
 
   private companion object {
-    const val VOLUME_THROTTLE_MS = 50L
-    const val VOLUME_SETTLE_GRACE_MS = 180L
+    const val VOLUME_MIN_DISPATCH_INTERVAL_MS = 25L
+    const val VOLUME_SETTLE_GRACE_MS = 220L
     const val DEFAULT_FALLBACK_VOLUME = 50
   }
 }

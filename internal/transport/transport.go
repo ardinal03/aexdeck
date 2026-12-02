@@ -80,6 +80,13 @@ func (f *FrameConn) WriteMessage(data []byte) error {
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 
+	if len(data) <= 64*1024 {
+		frame := make([]byte, 4+len(data))
+		binary.BigEndian.PutUint32(frame[:4], uint32(len(data)))
+		copy(frame[4:], data)
+		return writeFull(f.netConn, frame)
+	}
+
 	var lengthBuf [4]byte
 	binary.BigEndian.PutUint32(lengthBuf[:], uint32(len(data)))
 	if err := writeFull(f.netConn, lengthBuf[:]); err != nil {

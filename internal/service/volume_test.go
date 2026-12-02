@@ -16,6 +16,7 @@ type fakeVolumeBackend struct {
 	muted          bool
 	sinkName       string
 	err            error
+	getStateCalls  int
 	setVolumeCalls []int
 	setMuteCalls   []bool
 }
@@ -23,6 +24,7 @@ type fakeVolumeBackend struct {
 func (f *fakeVolumeBackend) GetState(_ context.Context) (int, bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getStateCalls++
 	if f.err != nil {
 		return 0, true, "", f.err
 	}
@@ -168,5 +170,31 @@ func TestVolumeControllerFallbackAndUnavailable(t *testing.T) {
 	}
 	if decoded.Volume != 42 || decoded.Muted || !decoded.Available || decoded.SinkName != "Headphones" {
 		t.Fatalf("unexpected decoded macro state: %+v", decoded)
+	}
+}
+
+func TestVolumeControllerRapidSetVolumeUsesWarmCacheFastPath(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeVolumeBackend{volume: 50, muted: false, sinkName: "Speakers"}
+	ctrl := NewVolumeController(fake, nil)
+
+	// Warm initial state via GetState.
+	_ = ctrl.GetState(ctx)
+	if fake.getStateCalls != 1 {
+		t.Fatalf("expected 1 GetState call, got %d", fake.getStateCalls)
+	}
+
+	// Rapid consecutive SetVolume calls must NOT re-query GetState on every step.
+	for _, target := range []int{55, 65, 80, 40, 25} {
+		s, err := ctrl.SetVolume(ctx, target)
+		if err != nil {
+			t.Fatalf("SetVolume(%d) error: %v", target, err)
+		}
+		if s.Volume != target || s.Muted || s.SinkName != "Speakers" {
+			t.Fatalf("unexpected state after SetVolume(%d): %+v", target, s)
+		}
+	}
+	if fake.getStateCalls != 1 {
+		t.Fatalf("expected rapid SetVolume calls to reuse warm cache (1 GetState), got %d", fake.getStateCalls)
 	}
 }

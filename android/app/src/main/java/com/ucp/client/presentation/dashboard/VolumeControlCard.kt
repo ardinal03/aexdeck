@@ -1,5 +1,10 @@
 package com.ucp.client.presentation.dashboard
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,9 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +30,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +77,26 @@ fun VolumeControlCard(
   onToggleMute: () -> Unit,
   onRetryUnavailable: () -> Unit,
   modifier: Modifier = Modifier,
+  isDraggingVolume: Boolean = false,
 ) {
   val haptics = LocalHapticFeedback.current
-  val effectiveLevel = volumeState.displayVolume
-  val isMuted = volumeState.muted || effectiveLevel == 0
+  var isLocalDragging by remember { mutableStateOf(false) }
+  var localSliderPosition by remember { mutableFloatStateOf(volumeState.displayVolume.toFloat()) }
+  var lastEmittedLevel by remember { mutableIntStateOf(volumeState.displayVolume) }
+
+  LaunchedEffect(volumeState.displayVolume, volumeState.muted, volumeState.available) {
+    if (!volumeState.available) {
+      isLocalDragging = false
+    }
+    if (!isLocalDragging) {
+      localSliderPosition = volumeState.displayVolume.toFloat()
+      lastEmittedLevel = volumeState.displayVolume
+    }
+  }
+
+  val effectiveLevel = localSliderPosition.roundToInt().coerceIn(0, 100)
+  val isMuted = effectiveLevel == 0 ||
+    (!isLocalDragging && volumeState.muted && volumeState.displayVolume == effectiveLevel)
 
   Column(
     modifier = modifier
@@ -178,76 +204,106 @@ fun VolumeControlCard(
     }
 
     // Interactive Control Row: Mute Toggle Icon Button + Real-Time 0..100 Slider
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      val iconAccent = when {
-        !volumeState.available -> UcpColors.TextMuted
-        isMuted -> UcpColors.RoseError
-        else -> UcpColors.UbuntuCoral
-      }
-
-      Box(
-        modifier = Modifier
-          .size(48.dp)
-          .clip(CircleShape)
-          .background(
-            if (isMuted || !volumeState.available) {
-              UcpColors.SlateBg
-            } else {
-              UcpColors.UbuntuOrange.copy(alpha = 0.16f)
-            },
-          )
-          .border(
-            width = 1.dp,
-            color = if (isMuted || !volumeState.available) {
-              UcpColors.SlateBorder
-            } else {
-              UcpColors.UbuntuOrange.copy(alpha = 0.5f)
-            },
-            shape = CircleShape,
-          )
-          .clickable(enabled = volumeState.available) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            onToggleMute()
-          },
-        contentAlignment = Alignment.Center,
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Icon(
-          imageVector = volumeIconFor(effectiveLevel, isMuted),
-          contentDescription = if (isMuted) "Unmute Ubuntu audio" else "Mute Ubuntu audio",
-          tint = iconAccent,
-          modifier = Modifier.size(24.dp),
+        val iconAccent = when {
+          !volumeState.available -> UcpColors.TextMuted
+          isMuted -> UcpColors.RoseError
+          else -> UcpColors.UbuntuCoral
+        }
+
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(
+              if (isMuted || !volumeState.available) {
+                UcpColors.SlateBg
+              } else {
+                UcpColors.UbuntuOrange.copy(alpha = 0.16f)
+              },
+            )
+            .border(
+              width = 1.dp,
+              color = if (isMuted || !volumeState.available) {
+                UcpColors.SlateBorder
+              } else {
+                UcpColors.UbuntuOrange.copy(alpha = 0.5f)
+              },
+              shape = CircleShape,
+            )
+            .clickable(enabled = volumeState.available) {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              isLocalDragging = false
+              onToggleMute()
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = volumeIconFor(effectiveLevel, isMuted),
+            contentDescription = if (isMuted) "Unmute Ubuntu audio" else "Mute Ubuntu audio",
+            tint = iconAccent,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+
+        Slider(
+          value = localSliderPosition,
+          onValueChange = { raw ->
+            val clamped = raw.coerceIn(0f, 100f)
+            val rounded = clamped.roundToInt()
+            val wasDragging = isLocalDragging
+            isLocalDragging = true
+            localSliderPosition = clamped
+            if (!wasDragging || rounded != lastEmittedLevel) {
+              lastEmittedLevel = rounded
+              onSliderChange(rounded)
+            }
+          },
+          onValueChangeFinished = {
+            val finalLevel = localSliderPosition.roundToInt().coerceIn(0, 100)
+            localSliderPosition = finalLevel.toFloat()
+            if (finalLevel != lastEmittedLevel) {
+              lastEmittedLevel = finalLevel
+              onSliderChange(finalLevel)
+            }
+            isLocalDragging = false
+            onSliderChangeFinished()
+          },
+          valueRange = 0f..100f,
+          enabled = volumeState.available,
+          modifier = Modifier.weight(1f),
+          colors = SliderDefaults.colors(
+            thumbColor = if (isMuted) UcpColors.TextSecondary else UcpColors.UbuntuCoral,
+            activeTrackColor = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange,
+            inactiveTrackColor = UcpColors.SlateSurfaceHigh,
+            disabledThumbColor = UcpColors.TextMuted,
+            disabledActiveTrackColor = UcpColors.SlateBorder,
+            disabledInactiveTrackColor = UcpColors.SlateBg,
+          ),
         )
       }
 
-      Slider(
-        value = effectiveLevel.toFloat(),
-        onValueChange = { raw -> onSliderChange(raw.roundToInt()) },
-        onValueChangeFinished = onSliderChangeFinished,
-        valueRange = 0f..100f,
-        enabled = volumeState.available,
-        modifier = Modifier.weight(1f),
-        colors = SliderDefaults.colors(
-          thumbColor = if (isMuted) UcpColors.TextSecondary else UcpColors.UbuntuCoral,
-          activeTrackColor = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange,
-          inactiveTrackColor = UcpColors.SlateSurfaceHigh,
-          disabledThumbColor = UcpColors.TextMuted,
-          disabledActiveTrackColor = UcpColors.SlateBorder,
-          disabledInactiveTrackColor = UcpColors.SlateBg,
-        ),
-      )
-    }
-
-    if (volumeState.available && isMuted && volumeState.lastNonZeroVolume > 0) {
-      Spacer(modifier = Modifier.height(0.dp))
-      Text(
-        text = "Tap the icon to restore ${volumeState.lastNonZeroVolume}%, or drag slider to unmute",
-        style = MaterialTheme.typography.bodySmall,
-        color = UcpColors.TextMuted,
-      )
+      AnimatedVisibility(
+        visible = volumeState.available &&
+          isMuted &&
+          !isLocalDragging &&
+          !isDraggingVolume &&
+          volumeState.lastNonZeroVolume > 0,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+      ) {
+        Text(
+          text = "Tap the icon to restore ${volumeState.lastNonZeroVolume}%, or drag slider to unmute",
+          style = MaterialTheme.typography.bodySmall,
+          color = UcpColors.TextMuted,
+          modifier = Modifier.padding(top = 8.dp),
+        )
+      }
     }
   }
 }

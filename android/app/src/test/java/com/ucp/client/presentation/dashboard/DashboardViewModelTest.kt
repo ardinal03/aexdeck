@@ -19,6 +19,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -106,6 +107,188 @@ class DashboardViewModelTest {
     vm.onVolumeSliderChangeFinished()
     advanceUntilIdle()
     coVerify { macroRepo.setVolume(0) }
+    assertEquals(0, vm.uiState.value.volumeState.displayVolume)
+    assertFalse(vm.uiState.value.isDraggingVolume)
+  }
+
+  @Test
+  fun rapidUpAndDownReturningToConfirmedVolumeDuringPaceWindowSkipsStalePeak() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Int>()
+    coEvery { macroRepo.setVolume(any()) } coAnswers {
+      val target = firstArg<Int>()
+      dispatched += target
+      delay(5)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Leading-edge first move dispatches immediately with 0ms artificial debounce delay.
+    vm.onVolumeSliderChange(70)
+    advanceTimeBy(6)
+    assertEquals(listOf(70), dispatched)
+
+    // While inside the 25ms pace window (t=6..25ms), rapidly spike to 95 and return to 70.
+    vm.onVolumeSliderChange(95)
+    advanceTimeBy(5)
+    vm.onVolumeSliderChange(70)
+    assertEquals(70, vm.uiState.value.volumeState.displayVolume)
+
+    vm.onVolumeSliderChangeFinished()
+    advanceUntilIdle()
+
+    // Stale intermediate peak 95 must never be dispatched after returning to confirmed 70.
+    assertEquals(listOf(70), dispatched)
+    assertEquals(70, vm.uiState.value.volumeState.displayVolume)
+    assertFalse(vm.uiState.value.isDraggingVolume)
+  }
+
+  @Test
+  fun rapidRepeatedDragsCancelPreviousSettleTimerAndNeverJumpBack() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Int>()
+    coEvery { macroRepo.setVolume(any()) } coAnswers {
+      val target = firstArg<Int>()
+      dispatched += target
+      volumeFlow.value = VolumeState(
+        volume = target,
+        muted = target == 0,
+        available = true,
+        lastNonZeroVolume = if (target > 0) target else 60,
+        synced = true,
+      )
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // First quick raise to 85 and release.
+    vm.onVolumeSliderChange(85)
+    vm.onVolumeSliderChangeFinished()
+    advanceTimeBy(100)
+    assertEquals(listOf(85), dispatched)
+
+    // Immediately start lowering to 25 before the first drag's settle window expires.
+    vm.onVolumeSliderChange(25)
+    // Advance past the first drag's 300ms settle window while still holding Drag #2.
+    advanceTimeBy(250)
+
+    // Must still be dragging at 25 and never snapped back to 85.
+    assertTrue(vm.uiState.value.isDraggingVolume)
+    assertEquals(25, vm.uiState.value.volumeState.displayVolume)
+
+    vm.onVolumeSliderChangeFinished()
+    advanceUntilIdle()
+
+    assertEquals(listOf(85, 25), dispatched)
+    assertEquals(25, vm.uiState.value.volumeState.displayVolume)
+    assertFalse(vm.uiState.value.isDraggingVolume)
+  }
+
+  @Test
+  fun inFlightVolumeSetIsNotCancelledAndFinalValueAlwaysDispatchesInOrder() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Int>()
+    coEvery { macroRepo.setVolume(any()) } coAnswers {
+      val target = firstArg<Int>()
+      dispatched += target
+      delay(120)
+      volumeFlow.value = VolumeState(
+        volume = target,
+        muted = target == 0,
+        available = true,
+        lastNonZeroVolume = if (target > 0) target else 60,
+        synced = true,
+      )
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Start dragging up to 90 and allow the first debounced dispatch (90) to start in-flight.
+    vm.onVolumeSliderChange(90)
+    advanceTimeBy(70)
+    assertEquals(listOf(90), dispatched)
+
+    // While setVolume(90) is still in-flight, rapidly lower to 20 and release.
+    vm.onVolumeSliderChange(70)
+    vm.onVolumeSliderChange(40)
+    vm.onVolumeSliderChange(20)
+    vm.onVolumeSliderChangeFinished()
+
+    // When setVolume(90) finishes and emits volumeFlow=90, UI must stay at 20.
+    advanceTimeBy(120)
+    assertEquals(20, vm.uiState.value.volumeState.displayVolume)
+
+    advanceUntilIdle()
+
+    // Only the coalesced in-flight 90 and final 20 are dispatched, in order, with zero jumps.
+    assertEquals(listOf(90, 20), dispatched)
+    assertEquals(20, vm.uiState.value.volumeState.displayVolume)
+    assertFalse(vm.uiState.value.isDraggingVolume)
+  }
+
+  @Test
+  fun staleRemoteEchoDuringGraceWindowDoesNotSnapSliderBackAndLaterExternalSyncWorks() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.onVolumeSliderChange(25)
+    vm.onVolumeSliderChangeFinished()
+    advanceTimeBy(50)
+
+    // Stale remote echo arrives during the post-release grace period.
+    volumeFlow.value = VolumeState(volume = 80, muted = false, available = true, lastNonZeroVolume = 80, synced = true)
+    advanceUntilIdle()
+
+    // Slider stays settled at 25 and never jumps to stale 80.
+    assertEquals(25, vm.uiState.value.volumeState.displayVolume)
+    assertFalse(vm.uiState.value.isDraggingVolume)
+
+    // Subsequent external Ubuntu volume change after settle updates the UI normally.
+    volumeFlow.value = VolumeState(volume = 35, muted = false, available = true, lastNonZeroVolume = 35, synced = true)
+    advanceUntilIdle()
+    assertEquals(35, vm.uiState.value.volumeState.displayVolume)
+  }
+
+  @Test
+  fun fastDragToZeroPreservesConfirmedRestoreVolumeInsteadOfTransientStep() = runTest(testDispatcher) {
+    coEvery { macroRepo.setVolume(any()) } coAnswers {
+      val target = firstArg<Int>()
+      delay(20)
+      val prev = volumeFlow.value
+      val nextLastNonZero = if (target > 0) target else prev.volume.takeIf { it > 0 } ?: prev.lastNonZeroVolume
+      volumeFlow.value = VolumeState(
+        volume = target,
+        muted = target == 0,
+        available = true,
+        lastNonZeroVolume = nextLastNonZero,
+        synced = true,
+      )
+      MacroResult(success = true, output = """{"volume":$target,"muted":${target == 0},"available":true,"last_non_zero_volume":$nextLastNonZero}""")
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Drag quickly from 60 -> 35 -> 4 -> 0 so intermediate 4 is never sent to host.
+    vm.onVolumeSliderChange(35)
+    advanceTimeBy(5)
+    vm.onVolumeSliderChange(4)
+    vm.onVolumeSliderChange(0)
+    vm.onVolumeSliderChangeFinished()
+
+    // While settling, lastNonZeroVolume uses confirmed value (never transient 4%).
+    assertTrue(vm.uiState.value.isDraggingVolume)
+    assertEquals(60, vm.uiState.value.volumeState.lastNonZeroVolume)
+
+    advanceUntilIdle()
+
+    // After host confirms 35 then 0, settled restore volume matches host (35%) cleanly.
+    assertFalse(vm.uiState.value.isDraggingVolume)
+    assertEquals(0, vm.uiState.value.volumeState.displayVolume)
+    assertEquals(35, vm.uiState.value.volumeState.lastNonZeroVolume)
   }
 
   @Test

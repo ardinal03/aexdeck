@@ -159,6 +159,7 @@ fun DashboardScreen(
           )
           VolumeControlCard(
             volumeState = state.volumeState,
+            isDraggingVolume = state.isDraggingVolume,
             onSliderChange = viewModel::onVolumeSliderChange,
             onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
             onToggleMute = viewModel::toggleVolumeMute,
@@ -201,6 +202,7 @@ fun DashboardScreen(
 
         VolumeControlCard(
           volumeState = state.volumeState,
+          isDraggingVolume = state.isDraggingVolume,
           onSliderChange = viewModel::onVolumeSliderChange,
           onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
           onToggleMute = viewModel::toggleVolumeMute,

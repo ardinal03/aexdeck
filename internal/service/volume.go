@@ -17,6 +17,7 @@ import (
 const (
 	defaultFallbackVolume = 50
 	volumeCmdTimeout      = 3 * time.Second
+	volumeCacheTTL        = 2 * time.Second
 )
 
 // VolumeBackend abstracts the underlying Ubuntu audio stack (PipeWire / PulseAudio).
@@ -33,6 +34,11 @@ type VolumeController struct {
 	mu                sync.Mutex
 	backend           VolumeBackend
 	lastNonZeroVolume int
+	hasCachedState    bool
+	cachedVolume      int
+	cachedMuted       bool
+	cachedSinkName    string
+	cacheUpdatedAt    time.Time
 	lastPublished     *transport.VolumeStatePayload
 	onChange          func(transport.VolumeStatePayload)
 }
@@ -65,18 +71,33 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 	clamped := clampVolume(requested)
 
 	c.mu.Lock()
-	curVol, curMuted, sinkName, err := c.backend.GetState(ctx)
-	if err != nil {
-		unavail := c.unavailableStateLocked()
-		changed := c.markPublishedLocked(unavail)
-		cb := c.onChange
-		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
+	var (
+		curVol   int
+		curMuted bool
+		sinkName string
+		err      error
+	)
+	// Fast path for rapid slider drags: reuse recently synced state to avoid spawning
+	// 4 sequential pactl read subprocesses before every volume_set.
+	if c.hasCachedState && time.Since(c.cacheUpdatedAt) <= volumeCacheTTL {
+		curVol = c.cachedVolume
+		curMuted = c.cachedMuted
+		sinkName = c.cachedSinkName
+	} else {
+		curVol, curMuted, sinkName, err = c.backend.GetState(ctx)
+		if err != nil {
+			c.hasCachedState = false
+			unavail := c.unavailableStateLocked()
+			changed := c.markPublishedLocked(unavail)
+			cb := c.onChange
+			c.mu.Unlock()
+			if changed && cb != nil {
+				cb(unavail)
+			}
+			return unavail, fmt.Errorf("audio service unavailable: %w", err)
 		}
-		return unavail, fmt.Errorf("audio service unavailable: %w", err)
+		curVol = clampVolume(curVol)
 	}
-	curVol = clampVolume(curVol)
 
 	if clamped == 0 {
 		if curVol > 0 {
@@ -84,12 +105,14 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		}
 		if curVol != 0 {
 			if err := c.backend.SetVolume(ctx, 0); err != nil {
+				c.hasCachedState = false
 				c.mu.Unlock()
 				return c.unavailableState(), fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
 		if !curMuted {
 			if err := c.backend.SetMute(ctx, true); err != nil {
+				c.hasCachedState = false
 				c.mu.Unlock()
 				return c.unavailableState(), fmt.Errorf("failed to activate mute: %w", err)
 			}
@@ -98,17 +121,21 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		c.lastNonZeroVolume = clamped
 		if curMuted {
 			if err := c.backend.SetMute(ctx, false); err != nil {
+				c.hasCachedState = false
 				c.mu.Unlock()
 				return c.unavailableState(), fmt.Errorf("failed to deactivate mute: %w", err)
 			}
 		}
 		if curVol != clamped {
 			if err := c.backend.SetVolume(ctx, clamped); err != nil {
+				c.hasCachedState = false
 				c.mu.Unlock()
 				return c.unavailableState(), fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
 	}
+
+	c.updateCacheLocked(clamped, clamped == 0, sinkName)
 
 	next := transport.VolumeStatePayload{
 		Volume:            clamped,
@@ -144,9 +171,11 @@ func (c *VolumeController) SetMute(ctx context.Context, targetMuted bool) (trans
 
 	next, err := c.applyMuteLocked(ctx, targetMuted, curVol, curMuted, sinkName)
 	if err != nil {
+		c.hasCachedState = false
 		c.mu.Unlock()
 		return c.unavailableState(), err
 	}
+	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
 	changed := c.markPublishedLocked(next)
 	cb := c.onChange
 	c.mu.Unlock()
@@ -175,9 +204,11 @@ func (c *VolumeController) ToggleMute(ctx context.Context) (transport.VolumeStat
 
 	next, err := c.applyMuteLocked(ctx, !effectivelyMuted, curVol, curMuted, sinkName)
 	if err != nil {
+		c.hasCachedState = false
 		c.mu.Unlock()
 		return c.unavailableState(), err
 	}
+	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
 	changed := c.markPublishedLocked(next)
 	cb := c.onChange
 	c.mu.Unlock()
@@ -328,6 +359,7 @@ func (c *VolumeController) StartWatcher(ctx context.Context) {
 func (c *VolumeController) readStateLocked(ctx context.Context) (transport.VolumeStatePayload, error) {
 	vol, muted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
+		c.hasCachedState = false
 		return transport.VolumeStatePayload{}, err
 	}
 	vol = clampVolume(vol)
@@ -335,6 +367,7 @@ func (c *VolumeController) readStateLocked(ctx context.Context) (transport.Volum
 		c.lastNonZeroVolume = vol
 	}
 	effectiveMuted := muted || vol == 0
+	c.updateCacheLocked(vol, effectiveMuted, sinkName)
 	return transport.VolumeStatePayload{
 		Volume:            vol,
 		Muted:             effectiveMuted,
@@ -342,6 +375,14 @@ func (c *VolumeController) readStateLocked(ctx context.Context) (transport.Volum
 		SinkName:          sinkName,
 		LastNonZeroVolume: c.lastNonZeroVolume,
 	}, nil
+}
+
+func (c *VolumeController) updateCacheLocked(volume int, muted bool, sinkName string) {
+	c.hasCachedState = true
+	c.cachedVolume = clampVolume(volume)
+	c.cachedMuted = muted
+	c.cachedSinkName = sinkName
+	c.cacheUpdatedAt = time.Now()
 }
 
 func (c *VolumeController) unavailableState() transport.VolumeStatePayload {
@@ -379,7 +420,11 @@ func clampVolume(v int) int {
 }
 
 // PactlBackend controls Ubuntu PipeWire/PulseAudio via pactl.
-type PactlBackend struct{}
+type PactlBackend struct {
+	sinkDescMu    sync.RWMutex
+	cachedDefSink string
+	cachedDesc    string
+}
 
 func NewPactlBackend() *PactlBackend {
 	return &PactlBackend{}
@@ -433,32 +478,71 @@ func parseSinkDescription(defaultSinkName, listSinksOutput string) string {
 }
 
 func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) {
-	volOut, err := exec.CommandContext(ctx, "pactl", "get-sink-volume", "@DEFAULT_SINK@").CombinedOutput()
-	if err != nil {
-		return 0, true, "", fmt.Errorf("pactl get-sink-volume failed: %w: %s", err, strings.TrimSpace(string(volOut)))
-	}
-	vol, err := parsePactlVolume(string(volOut))
-	if err != nil {
-		return 0, true, "", err
-	}
+	var (
+		vol      int
+		volErr   error
+		muted    bool
+		muteErr  error
+		sinkName string
+		wg       sync.WaitGroup
+	)
 
-	muteOut, err := exec.CommandContext(ctx, "pactl", "get-sink-mute", "@DEFAULT_SINK@").CombinedOutput()
-	if err != nil {
-		return 0, true, "", fmt.Errorf("pactl get-sink-mute failed: %w: %s", err, strings.TrimSpace(string(muteOut)))
-	}
-	muted, err := parsePactlMute(string(muteOut))
-	if err != nil {
-		return 0, true, "", err
-	}
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		volOut, err := exec.CommandContext(ctx, "pactl", "get-sink-volume", "@DEFAULT_SINK@").CombinedOutput()
+		if err != nil {
+			volErr = fmt.Errorf("pactl get-sink-volume failed: %w: %s", err, strings.TrimSpace(string(volOut)))
+			return
+		}
+		vol, volErr = parsePactlVolume(string(volOut))
+	}()
 
-	sinkName := ""
-	if defOut, err := exec.CommandContext(ctx, "pactl", "get-default-sink").CombinedOutput(); err == nil {
+	go func() {
+		defer wg.Done()
+		muteOut, err := exec.CommandContext(ctx, "pactl", "get-sink-mute", "@DEFAULT_SINK@").CombinedOutput()
+		if err != nil {
+			muteErr = fmt.Errorf("pactl get-sink-mute failed: %w: %s", err, strings.TrimSpace(string(muteOut)))
+			return
+		}
+		muted, muteErr = parsePactlMute(string(muteOut))
+	}()
+
+	go func() {
+		defer wg.Done()
+		defOut, err := exec.CommandContext(ctx, "pactl", "get-default-sink").CombinedOutput()
+		if err != nil {
+			return
+		}
 		defSink := strings.TrimSpace(string(defOut))
+		if defSink == "" {
+			return
+		}
+		p.sinkDescMu.RLock()
+		if p.cachedDefSink == defSink && p.cachedDesc != "" {
+			sinkName = p.cachedDesc
+			p.sinkDescMu.RUnlock()
+			return
+		}
+		p.sinkDescMu.RUnlock()
+
 		if listOut, err := exec.CommandContext(ctx, "pactl", "list", "sinks").CombinedOutput(); err == nil {
 			sinkName = parseSinkDescription(defSink, string(listOut))
 		} else {
 			sinkName = defSink
 		}
+		p.sinkDescMu.Lock()
+		p.cachedDefSink = defSink
+		p.cachedDesc = sinkName
+		p.sinkDescMu.Unlock()
+	}()
+
+	wg.Wait()
+	if volErr != nil {
+		return 0, true, "", volErr
+	}
+	if muteErr != nil {
+		return 0, true, "", muteErr
 	}
 
 	return vol, muted, sinkName, nil
