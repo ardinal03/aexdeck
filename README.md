@@ -22,50 +22,38 @@ Primary target host device: **HP OMEN 15 Laptop** running **Ubuntu 26.04 LTS (GN
 
 The system comprises two core components:
 1. **Android Application (`android/`)**: Native Kotlin application providing touch-friendly controls and real-time system monitoring visualizations.
-2. **Ubuntu Backend Agent (`backend/`)**: A lightweight Go service running as a dedicated non-root systemd system service, interfacing directly with Linux system services (`pactl`, D-Bus MPRIS, Chrome DevTools Protocol, and system metrics).
+2. **Ubuntu Backend Agent (`backend/`)**: A lightweight Go service running as an unprivileged systemd service (`ubuntu-control-panel.service`), interfacing directly with Linux system services (`pactl`, D-Bus MPRIS, Chrome DevTools Protocol, and system metrics).
+
+---
+
+## Canonical Documentation Index
+
+All technical specifications, API contracts, deployment guides, and maintenance logs are maintained in four single-source-of-truth documents:
+
+1. 🏛️ **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** — System architecture, hardware targets, technology stack decisions, and project layout.
+2. 🔐 **[`docs/API_AND_SECURITY.md`](./docs/API_AND_SECURITY.md)** — REST API specification, real-time SSE stream events, error codes, and PIN pairing security model.
+3. 🚀 **[`docs/DEPLOYMENT_AND_TESTING.md`](./docs/DEPLOYMENT_AND_TESTING.md)** — Systemd service management (`./start.sh`), local network/CDP prerequisites, automated test commands, and manual E2E checklist.
+4. 📋 **[`docs/PROJECT_LOG.md`](./docs/PROJECT_LOG.md)** — Active technical debt registry, release gates, implemented milestones, and future roadmap.
 
 ---
 
 ## Quick Start (Ubuntu Host)
 
-Canonical deployment uses the system-level service `ubuntu-control-panel.service`:
+Deploy the system service `ubuntu-control-panel.service` using the unified launcher script:
 
 ```bash
 ./start.sh install
 ./start.sh status
 ```
 
-For development/fallback mode, `./start.sh` may create a matching user unit named `ubuntu-control-panel.service` with `Restart=on-failure`.
-
-The launcher and scripts use one binary name: `ubuntu-control-panel`.
-
-- Service: `ubuntu-control-panel.service`
-- Binary: `backend/bin/ubuntu-control-panel` in development and `/usr/bin/ubuntu-control-panel` after installation
-- Persistent state: `/var/lib/ubuntu-control-panel/agent.json` in system mode
-- Configuration: `/etc/ubuntu-control-panel/`
-- TLS state: `/var/lib/ubuntu-control-panel/tls/`
-- Default API: `https://<lan-ip>:8080`
+- **Service Name**: `ubuntu-control-panel.service`
+- **Installed Binary**: `/usr/bin/ubuntu-control-panel` (or `backend/bin/ubuntu-control-panel` in dev)
+- **Persistent State**: `/var/lib/ubuntu-control-panel/agent.json` (or `~/.config/ubuntu-control-panel/agent.json`)
+- **Default API**: `https://<lan-ip>:8080`
 
 ---
 
-## Documentation Index
-
-The complete specification, technical architecture, and implementation roadmaps are documented in the [`docs/`](./docs/) directory:
-
-1. **[`00_PROJECT_CONTEXT.md`](./docs/00_PROJECT_CONTEXT.md)** — Project overview, hardware targets, MVP module breakdown, non-goals, and acceptance criteria.
-2. **[`01_TECH_STACK.md`](./docs/01_TECH_STACK.md)** — Detailed technology choices, system architecture, package organization, and framework justifications.
-3. **[`02_API_CONTRACT.md`](./docs/02_API_CONTRACT.md)** — Comprehensive specification of REST endpoints, SSE streams, JSON payloads, error codes, and Kotlin/Go DTO mappings.
-4. **[`03_SECURITY_AND_PAIRING.md`](./docs/03_SECURITY_AND_PAIRING.md)** — Security model, PIN-based pairing flow, Bearer token authentication, credential storage, and command allowlisting.
-5. **[`04_SETUP_AND_DEPLOYMENT.md`](./docs/04_SETUP_AND_DEPLOYMENT.md)** — Step-by-step setup guide for compiling and running the Go agent (systemd user unit, UFW, Chrome CDP) and building/installing the Android APK.
-6. **[`05_TESTING_AND_VERIFICATION.md`](./docs/05_TESTING_AND_VERIFICATION.md)** — Testing strategy, unit test coverage, automated API integration testing script (`test_api.sh`), and manual End-to-End verification checklist.
-7. **Implementation Roadmaps:**
-   - [`PHASE_1_IMPLEMENTATION.md`](./docs/plan/PHASE_1_IMPLEMENTATION.md) — Core Foundation, Security & Pairing, Live System Dashboard.
-   - [`PHASE_2_IMPLEMENTATION.md`](./docs/plan/PHASE_2_IMPLEMENTATION.md) — Chrome Controller, App Launcher, Audio & Media Controls.
-   - [`PHASE_3_IMPLEMENTATION.md`](./docs/plan/PHASE_3_IMPLEMENTATION.md) — UI/UX Polishing, End-to-End Verification, Release Packaging & Documentation.
-
----
-
-## Verification & Build Commands
+## Build & Test Commands
 
 ### 1. Run Automated Unit Tests
 
@@ -85,7 +73,7 @@ cd android && ./gradlew test
 cd backend && ./scripts/test_api.sh
 ```
 
-### 3. Build Executable Binary & Android Release APK
+### 3. Build Binaries & APK
 
 ```bash
 # Build Go Agent Binary (Output: backend/bin/ubuntu-control-panel)
@@ -99,12 +87,12 @@ cd android && ./gradlew assembleRelease
 
 ---
 
-## MVP Modules Summary
+## Core Feature Summary
 
 - **Dashboard**: Real-time visualization of CPU, RAM, GPU, storage utilization, CPU/GPU temperatures, uptime, and agent status.
-- **Chrome Controller**: Switch tabs (1–5 or by ID/index), next/previous tab, open new tab, close current tab, and refresh current tab.
+- **Chrome Controller**: Switch tabs (1–5 or by ID/index), next/previous tab, open new tab, close current tab, and refresh current tab via Chrome DevTools Protocol (`9222`).
 - **Application Launcher**: Touch controls to launch registered desktop applications (`chrome`, `terminal`, `files`, `system-monitor`).
-- **Media Controller**: Master volume slider, mute toggle, and media playback control (Play/Pause, Next, Previous) via MPRIS D-Bus integration.
+- **Media Controller**: Master volume slider, mute toggle (`pactl`), and media playback control (Play/Pause, Next, Previous) via MPRIS D-Bus integration.
 
 ---
 
@@ -113,17 +101,5 @@ cd android && ./gradlew assembleRelease
 - **Local Network Only**: Operates strictly within local Wi-Fi; zero public internet exposure.
 - **PIN Pairing & Bearer Tokens**: Authenticated communication using token secret stored in Android Keystore.
 - **Strict Allowlist**: No arbitrary shell command execution; only pre-approved system utilities and binaries are invoked.
-- **Non-Root Daemon**: Agent executes as a dedicated non-root system service via `ubuntu-control-panel.service`.
+- **Non-Root Daemon**: Agent executes as an unprivileged service via systemd.
 - **Chrome CDP Isolation**: Port `9222` bound strictly to `127.0.0.1` loopback.
-- **PIN Pairing One-Time**: PIN 6-digit acak berlaku selama 24 jam dan dibatalkan setelah pairing berhasil.
-
----
-
-## Development & Repository Structure
-
-```text
-ubuntu-control-panel/
-├── android/                 # Kotlin Jetpack Compose Android application
-├── backend/                 # Go lightweight backend agent
-└── docs/                    # Architecture, API contract, and deployment docs
-```
