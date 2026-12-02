@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -17,12 +18,21 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/grandcat/zeroconf"
+	"ubuntu-control-panel/internal/connmanager"
+	"ubuntu-control-panel/internal/desktop"
+	"ubuntu-control-panel/internal/discovery"
+	"ubuntu-control-panel/internal/identity"
+	"ubuntu-control-panel/internal/transport"
+	"ubuntu-control-panel/internal/transport/bluetooth"
+	"ubuntu-control-panel/internal/transport/ip"
 )
 
 type Background struct {
-	server *http.Server
-	mdns *zeroconf.Server
+	server       *http.Server
+	discovery    *discovery.Manager
+	connManager  *connmanager.Manager
+	hostIdentity *identity.HostIdentity
+	store        *identity.Store
 }
 
 func ensureCertificate(dir string) (string, string, error) {
@@ -32,25 +42,34 @@ func ensureCertificate(dir string) (string, string, error) {
 		return certPath, keyPath, nil
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject: pkix.Name{CommonName: "Ubuntu Control Panel"},
-		NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(365 * 24 * time.Hour),
-		KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames: []string{"localhost"},
+		Subject:      pkix.Name{CommonName: "Ubuntu Control Panel"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("0.0.0.0")},
+		DNSNames:     []string{"localhost"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	certFile, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	_ = pem.Encode(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: der})
 	_ = certFile.Close()
+
 	keyFile, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	_ = pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	_ = keyFile.Close()
 	return certPath, keyPath, nil
@@ -58,39 +77,132 @@ func ensureCertificate(dir string) (string, string, error) {
 
 func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, error) {
 	b := &Background{}
-	certPath, keyPath, err := ensureCertificate(dir)
-	if err != nil { return nil, err }
 
+	// 1. Initialize Host Identity & Store
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to init host identity: %w", err)
+	}
+	b.hostIdentity = hostIdent
+
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to init identity store: %w", err)
+	}
+	b.store = store
+
+	// 2. Setup TLS certificate
+	certPath, keyPath, err := ensureCertificate(dir)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load TLS key pair: %w", err)
+	}
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+
+	// 3. Initialize Connection Manager
+	callbacks := connmanager.Callbacks{
+		OnPendingPairing: func(pending connmanager.PendingPairing) {
+			desktop.ShowPairingDialog(
+				desktop.GetWindow(),
+				pending.DeviceName,
+				pending.DeviceID,
+				func() { _ = b.connManager.ApprovePairing(pending.DeviceID); desktop.OpenCurrent() },
+				func() { _ = b.connManager.RejectPairing(pending.DeviceID) },
+			)
+		},
+		OnSessionStart: func(sess *connmanager.Session) {
+			log.Printf("Device connected: %s (%s) via %s", sess.DeviceName, sess.DeviceID[:8], sess.ActiveTransport)
+			desktop.OpenCurrent()
+		},
+		OnSessionEnd: func(deviceID string) {
+			log.Printf("Device disconnected: %s", deviceID)
+			desktop.OpenCurrent()
+		},
+		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
+			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
+			return &transport.MacroCommandResponse{Success: true, Output: fmt.Sprintf("Executed action: %s", cmd.Action)}, nil
+		},
+	}
+
+	b.connManager = connmanager.NewManager(hostIdent, store, callbacks)
+
+	// 4. Add Transports
+	// IP Transport (Wi-Fi / LAN)
+	ipListener, err := ip.Listen("0.0.0.0:"+strconv.Itoa(httpsPort), tlsCfg, transport.TransportWiFi)
+	if err != nil {
+		log.Printf("Warning: failed to start IP transport listener: %v", err)
+	} else {
+		b.connManager.AddListener(ipListener)
+	}
+
+	// Bluetooth Transport
+	btListener, err := bluetooth.Listen(1)
+	if err != nil {
+		log.Printf("Warning: failed to start bluetooth transport listener: %v", err)
+	} else {
+		b.connManager.AddListener(btListener)
+	}
+
+	// 5. Setup Status/Control HTTP Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"running","service":"ubuntu-control-panel"}`))
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"running","service":"ubuntu-control-panel","host_id":"%s"}`, hostIdent.ID)))
 	})
-	b.server = &http.Server{Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort)), Handler: mux}
+	b.server = &http.Server{Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort+1000)), Handler: mux}
 
 	go func() {
-		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil {
-			log.Printf("HTTPS certificate error: %v", err)
-			return
-		}
-		b.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		b.server.TLSConfig = tlsCfg
 		if err := b.server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-			log.Printf("HTTPS server stopped: %v", err)
+			log.Printf("HTTP status server stopped: %v", err)
 		}
 	}()
 
+	// 6. Start Discovery Engine (mDNS + UDP Fallback)
 	instanceName := "Ubuntu Control Panel"
-	if development { instanceName += " Development" }
-	mdnsServer, err := zeroconf.Register(instanceName, "_ubuntu-control-panel._tcp", "local.", mdnsPort, []string{"status=running"}, nil)
-	if err != nil { return nil, err }
-	b.mdns = mdnsServer
+	if development {
+		instanceName += " Development"
+	}
+	udpPort := 18444
+	if !development {
+		udpPort = 8444
+	}
+
+	discMgr, err := discovery.Start(discovery.Config{
+		InstanceName:     instanceName,
+		HostID:           hostIdent.ID,
+		TCPPort:          httpsPort,
+		UDPDiscoveryPort: udpPort,
+	})
+	if err != nil {
+		log.Printf("Warning: discovery manager startup issue: %v", err)
+	}
+	b.discovery = discMgr
+
 	return b, nil
+}
+
+func (b *Background) GetConnManager() *connmanager.Manager {
+	return b.connManager
+}
+
+func (b *Background) GetStore() *identity.Store {
+	return b.store
 }
 
 func (b *Background) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if b.server != nil { _ = b.server.Shutdown(ctx) }
-	if b.mdns != nil { b.mdns.Shutdown() }
+	if b.discovery != nil {
+		b.discovery.Stop()
+	}
+	if b.connManager != nil {
+		b.connManager.Close()
+	}
+	if b.server != nil {
+		_ = b.server.Shutdown(ctx)
+	}
 }

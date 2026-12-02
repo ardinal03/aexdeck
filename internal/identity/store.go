@@ -1,0 +1,214 @@
+package identity
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Device represents a remote client device (e.g., Huawei phone) tracked by Ubuntu Control Panel.
+type Device struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	PublicKeyBase64 string    `json:"public_key"`
+	Trusted         bool      `json:"trusted"`
+	ActiveTransport string    `json:"active_transport,omitempty"`
+	LastSeen        time.Time `json:"last_seen"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// GetPublicKey decodes the device's base64 public key into ed25519.PublicKey.
+func (d Device) GetPublicKey() (ed25519.PublicKey, error) {
+	return DecodePublicKey(d.PublicKeyBase64)
+}
+
+// Store manages persistence of known and trusted devices.
+type Store struct {
+	mu       sync.RWMutex
+	filePath string
+	devices  map[string]Device
+}
+
+// NewStore initializes a Store that persists data in `known_devices.json` within dataDir.
+func NewStore(dataDir string) (*Store, error) {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create data dir %s: %w", dataDir, err)
+	}
+
+	filePath := filepath.Join(dataDir, "known_devices.json")
+	s := &Store{
+		filePath: filePath,
+		devices:  make(map[string]Device),
+	}
+
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+func validateDevice(d Device) error {
+	if d.ID == "" {
+		return fmt.Errorf("device ID is required")
+	}
+	pub, err := DecodePublicKey(d.PublicKeyBase64)
+	if err != nil {
+		return fmt.Errorf("invalid public key for device %s: %w", d.ID, err)
+	}
+	if DeviceID(pub) != d.ID {
+		return fmt.Errorf("device ID mismatch for device %s", d.ID)
+	}
+	return nil
+}
+
+func (s *Store) load() error {
+	data, err := os.ReadFile(s.filePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read known devices file: %w", err)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+
+	var list []Device
+	if err := json.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("failed to unmarshal known devices JSON: %w", err)
+	}
+
+	for _, d := range list {
+		if err := validateDevice(d); err != nil {
+			return err
+		}
+		s.devices[d.ID] = d
+	}
+	return nil
+}
+
+func (s *Store) saveLocked() error {
+	list := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		list = append(list, d)
+	}
+
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal known devices: %w", err)
+	}
+
+	tmpPath := s.filePath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
+		return fmt.Errorf("failed to write tmp known devices file: %w", err)
+	}
+
+	if err := os.Rename(tmpPath, s.filePath); err != nil {
+		return fmt.Errorf("failed to atomic replace known devices file: %w", err)
+	}
+
+	return nil
+}
+
+// Get retrieves a device by its ID.
+func (s *Store) Get(id string) (Device, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d, ok := s.devices[id]
+	return d, ok
+}
+
+// List returns a copy of all tracked devices.
+func (s *Store) List() []Device {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		list = append(list, d)
+	}
+	return list
+}
+
+// AddOrUpdate inserts or updates a device record.
+func (s *Store) AddOrUpdate(device Device) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := validateDevice(device); err != nil {
+		return err
+	}
+
+	existing, ok := s.devices[device.ID]
+	if ok {
+		if device.PublicKeyBase64 != existing.PublicKeyBase64 {
+			return fmt.Errorf("cannot replace public key for trusted device %s", device.ID)
+		}
+		if device.Name == "" {
+			device.Name = existing.Name
+		}
+		if existing.Trusted {
+			device.Trusted = true
+		}
+		if device.CreatedAt.IsZero() {
+			device.CreatedAt = existing.CreatedAt
+		}
+	} else if device.CreatedAt.IsZero() {
+		device.CreatedAt = time.Now()
+	}
+	if device.LastSeen.IsZero() {
+		device.LastSeen = time.Now()
+	}
+
+	s.devices[device.ID] = device
+	return s.saveLocked()
+}
+
+// Remove removes a device from known devices by ID.
+func (s *Store) Remove(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.devices[id]; !ok {
+		return nil
+	}
+
+	delete(s.devices, id)
+	return s.saveLocked()
+}
+
+// SetTrusted sets the trusted flag of a device.
+func (s *Store) SetTrusted(id string, trusted bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[id]
+	if !ok {
+		return fmt.Errorf("device %s not found", id)
+	}
+
+	d.Trusted = trusted
+	d.LastSeen = time.Now()
+	s.devices[id] = d
+	return s.saveLocked()
+}
+
+// UpdateTransport updates the active transport and last seen time for a device.
+func (s *Store) UpdateTransport(id string, transport string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[id]
+	if !ok {
+		return fmt.Errorf("device %s not found", id)
+	}
+
+	d.ActiveTransport = transport
+	d.LastSeen = time.Now()
+	s.devices[id] = d
+	return s.saveLocked()
+}

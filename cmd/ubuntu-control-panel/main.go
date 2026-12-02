@@ -37,7 +37,9 @@ func main() {
 	instance, err := singleinstance.Acquire(cfg.ConfigDir, cfg.RuntimeName)
 	if err != nil {
 		// One final repeat-launch check handles a race between two processes.
-		if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) { return }
+		if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) {
+			return
+		}
 		log.Printf("could not acquire single-instance lock: %v", err)
 		return
 	}
@@ -68,7 +70,6 @@ func main() {
 		shutdown()
 	}()
 
-	log.Printf("background services ready; HTTPS 127.0.0.1:%d", cfg.HTTPSPort)
-	desktop.Run(cfg.RuntimeName, shutdown)
+	log.Printf("background services ready; HTTPS port: %d", cfg.HTTPSPort)
+	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), shutdown)
 }
-

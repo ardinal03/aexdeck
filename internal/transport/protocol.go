@@ -1,0 +1,65 @@
+package transport
+
+import "encoding/json"
+
+const (
+	TypeHandshakeReq  = "handshake_req"
+	TypeHandshakeResp = "handshake_resp"
+	TypeChallengeReq  = "challenge_req"
+	TypeChallengeResp = "challenge_resp"
+	TypePing          = "ping"
+	TypePong          = "pong"
+	TypeMacroCmd      = "macro_cmd"
+	TypeMacroResp     = "macro_resp"
+)
+
+const (
+	StatusApproved        = "approved"
+	StatusPendingApproval = "pending_approval"
+	StatusRejected        = "rejected"
+	StatusError           = "error"
+)
+
+type Message struct {
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+type HandshakeRequest struct {
+	DeviceID        string `json:"device_id"`
+	DeviceName      string `json:"device_name"`
+	PublicKeyBase64 string `json:"public_key"`
+	Timestamp       int64  `json:"timestamp"`
+	Signature       string `json:"signature"`
+}
+
+type HandshakeResponse struct {
+	Status        string `json:"status"`
+	HostID        string `json:"host_id"`
+	HostPublicKey string `json:"host_public_key"`
+	Timestamp     int64  `json:"timestamp,omitempty"`
+	Signature     string `json:"signature,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+type AuthChallengeRequest struct {
+	ChallengeHex  string `json:"challenge_hex"`
+	Timestamp     int64  `json:"timestamp,omitempty"`
+	HostSignature string `json:"host_signature,omitempty"`
+}
+
+type AuthChallengeResponse struct {
+	SignatureBase64 string `json:"signature_base64"`
+}
+
+type MacroCommandRequest struct {
+	MacroID string          `json:"macro_id"`
+	Action  string          `json:"action"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type MacroCommandResponse struct {
+	Success bool   `json:"success"`
+	Error   string `json:"error,omitempty"`
+	Output  string `json:"output,omitempty"`
+}

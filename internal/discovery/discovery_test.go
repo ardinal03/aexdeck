@@ -1,0 +1,58 @@
+package discovery
+
+import (
+	"encoding/json"
+	"net"
+	"testing"
+	"time"
+)
+
+func TestUDPFallbackDiscovery(t *testing.T) {
+	hostID := "test-host-12345"
+	tcpPort := 8443
+	udpPort := 18444
+
+	responder, err := StartUDPResponder("127.0.0.1", udpPort, hostID, tcpPort)
+	if err != nil {
+		t.Fatalf("StartUDPResponder failed: %v", err)
+	}
+	defer responder.Stop()
+
+	clientAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to resolve client UDP addr: %v", err)
+	}
+
+	conn, err := net.ListenUDP("udp", clientAddr)
+	if err != nil {
+		t.Fatalf("failed to listen client UDP: %v", err)
+	}
+	defer conn.Close()
+
+	serverUDPAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:18444")
+	if err != nil {
+		t.Fatalf("failed to resolve server UDP addr: %v", err)
+	}
+
+	reqPayload, _ := json.Marshal(DiscoverRequest{Type: "discover_req"})
+	_, err = conn.WriteToUDP(reqPayload, serverUDPAddr)
+	if err != nil {
+		t.Fatalf("failed to send discovery request: %v", err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 2048)
+	n, _, err := conn.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("failed to receive discovery response: %v", err)
+	}
+
+	var resp DiscoverResponse
+	if err := json.Unmarshal(buf[:n], &resp); err != nil {
+		t.Fatalf("failed to unmarshal discovery response: %v", err)
+	}
+
+	if resp.Type != "discover_resp" || resp.HostID != hostID || resp.TCPPort != tcpPort {
+		t.Fatalf("unexpected discovery response: %+v", resp)
+	}
+}

@@ -8,4 +8,3 @@ Maintainer: Ubuntu Control Panel <maintainer@example.invalid>
 Description: Ubuntu Control Panel background starter engine
  A silent, background-first Ubuntu desktop application with a GTK3 GUI,
  AppIndicator system tray interface, HTTPS service, and mDNS discovery.
-

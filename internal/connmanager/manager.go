@@ -1,0 +1,505 @@
+package connmanager
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"ubuntu-control-panel/internal/identity"
+	"ubuntu-control-panel/internal/transport"
+)
+
+type PendingPairing struct {
+	DeviceID        string
+	DeviceName      string
+	PublicKeyBase64 string
+	Transport       transport.TransportType
+	RemoteAddr      string
+	Conn            transport.Conn
+	RequestedAt     time.Time
+}
+
+type Session struct {
+	DeviceID        string
+	DeviceName      string
+	PublicKeyBase64 string
+	ActiveTransport transport.TransportType
+	RemoteAddr      string
+	Conn            transport.Conn
+	ConnectedAt     time.Time
+}
+
+type Callbacks struct {
+	OnPendingPairing func(pending PendingPairing)
+	OnSessionStart   func(session *Session)
+	OnSessionEnd     func(deviceID string)
+	OnMacroCommand   func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error)
+}
+
+type Manager struct {
+	mu              sync.RWMutex
+	hostIdentity    *identity.HostIdentity
+	store           *identity.Store
+	listeners       []transport.Listener
+	activeSessions  map[string]*Session        // key: DeviceID
+	pendingPairings map[string]*PendingPairing // key: DeviceID
+	callbacks       Callbacks
+	stopCh          chan struct{}
+	wg              sync.WaitGroup
+}
+
+func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, callbacks Callbacks) *Manager {
+	return &Manager{
+		hostIdentity:    hostIdentity,
+		store:           store,
+		activeSessions:  make(map[string]*Session),
+		pendingPairings: make(map[string]*PendingPairing),
+		callbacks:       callbacks,
+		stopCh:          make(chan struct{}),
+	}
+}
+
+// AddListener registers and starts accepting connections on a network transport listener.
+func (m *Manager) AddListener(l transport.Listener) {
+	m.mu.Lock()
+	m.listeners = append(m.listeners, l)
+	m.mu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.listenLoop(l)
+	}()
+}
+
+func (m *Manager) listenLoop(l transport.Listener) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			select {
+			case <-m.stopCh:
+				return
+			default:
+				log.Printf("[%s] Accept error: %v", l.TransportType(), err)
+				return
+			}
+		}
+
+		go m.handleIncomingConn(conn)
+	}
+}
+
+func (m *Manager) handleIncomingConn(conn transport.Conn) {
+	defer func() {
+		// If connection wasn't upgraded to an active or pending session, close it.
+	}()
+
+	// 1. Read HandshakeRequest
+	data, err := conn.ReadMessage()
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+
+	var msg transport.Message
+	if err := json.Unmarshal(data, &msg); err != nil || msg.Type != transport.TypeHandshakeReq {
+		m.sendHandshakeResponse(conn, transport.StatusError, "invalid handshake message")
+		_ = conn.Close()
+		return
+	}
+
+	var req transport.HandshakeRequest
+	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+		m.sendHandshakeResponse(conn, transport.StatusError, "invalid handshake payload")
+		_ = conn.Close()
+		return
+	}
+
+	// 2. Validate Device Identity
+	pubKey, err := identity.DecodePublicKey(req.PublicKeyBase64)
+	if err != nil {
+		m.sendHandshakeResponse(conn, transport.StatusError, "invalid public key")
+		_ = conn.Close()
+		return
+	}
+
+	computedID := identity.DeviceID(pubKey)
+	if computedID != req.DeviceID {
+		m.sendHandshakeResponse(conn, transport.StatusError, "device ID mismatch")
+		_ = conn.Close()
+		return
+	}
+
+	if req.Timestamp < time.Now().Add(-5*time.Minute).Unix() || req.Timestamp > time.Now().Add(5*time.Minute).Unix() {
+		m.sendHandshakeResponse(conn, transport.StatusError, "handshake timestamp outside acceptable window")
+		_ = conn.Close()
+		return
+	}
+	requestSignature, err := base64.StdEncoding.DecodeString(req.Signature)
+	if err != nil || !identity.Verify(pubKey, handshakeRequestSigningPayload(req), requestSignature) {
+		m.sendHandshakeResponse(conn, transport.StatusError, "invalid handshake signature")
+		_ = conn.Close()
+		return
+	}
+
+	// 3. Check if device is trusted in store
+	dev, found := m.store.Get(req.DeviceID)
+	if found && dev.Trusted {
+		trustedPubKey, err := dev.GetPublicKey()
+		if err != nil || dev.PublicKeyBase64 != req.PublicKeyBase64 {
+			m.sendHandshakeResponse(conn, transport.StatusError, "trusted public key mismatch")
+			_ = conn.Close()
+			return
+		}
+		// Authenticated challenge flow for trusted device
+		if err := m.authenticateChallenge(conn, trustedPubKey); err != nil {
+			m.sendHandshakeResponse(conn, transport.StatusError, "authentication challenge failed")
+			_ = conn.Close()
+			return
+		}
+
+		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		_ = m.store.AddOrUpdate(identity.Device{
+			ID:              req.DeviceID,
+			Name:            req.DeviceName,
+			PublicKeyBase64: req.PublicKeyBase64,
+			Trusted:         true,
+			ActiveTransport: string(conn.TransportType()),
+			LastSeen:        time.Now(),
+		})
+
+		sess := &Session{
+			DeviceID:        req.DeviceID,
+			DeviceName:      req.DeviceName,
+			PublicKeyBase64: req.PublicKeyBase64,
+			ActiveTransport: conn.TransportType(),
+			RemoteAddr:      conn.RemoteAddr(),
+			Conn:            conn,
+			ConnectedAt:     time.Now(),
+		}
+
+		m.registerSession(sess)
+		m.sessionLoop(sess)
+		return
+	}
+
+	// Unknown or untrusted devices must prove key ownership before they enter pairing approval.
+	if err := m.authenticateChallenge(conn, pubKey); err != nil {
+		m.sendHandshakeResponse(conn, transport.StatusError, "authentication challenge failed")
+		_ = conn.Close()
+		return
+	}
+
+	// The pending approval response is sent after the key-proof challenge succeeds.
+	pending := &PendingPairing{
+		DeviceID:        req.DeviceID,
+		DeviceName:      req.DeviceName,
+		PublicKeyBase64: req.PublicKeyBase64,
+		Transport:       conn.TransportType(),
+		RemoteAddr:      conn.RemoteAddr(),
+		Conn:            conn,
+		RequestedAt:     time.Now(),
+	}
+
+	// Store pending record in known_devices store (untrusted state)
+	_ = m.store.AddOrUpdate(identity.Device{
+		ID:              req.DeviceID,
+		Name:            req.DeviceName,
+		PublicKeyBase64: req.PublicKeyBase64,
+		Trusted:         false,
+		ActiveTransport: string(conn.TransportType()),
+		LastSeen:        time.Now(),
+	})
+
+	m.mu.Lock()
+	// Disconnect existing pending pairing if any
+	if existing, ok := m.pendingPairings[req.DeviceID]; ok {
+		_ = existing.Conn.Close()
+	}
+	m.pendingPairings[req.DeviceID] = pending
+	m.mu.Unlock()
+
+	m.sendHandshakeResponse(conn, transport.StatusPendingApproval, "waiting for user approval on host")
+
+	if m.callbacks.OnPendingPairing != nil {
+		m.callbacks.OnPendingPairing(*pending)
+	}
+}
+
+func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte) error {
+	challenge := make([]byte, 32)
+	if _, err := rand.Read(challenge); err != nil {
+		return err
+	}
+	challengeHex := hex.EncodeToString(challenge)
+	timestamp := time.Now().Unix()
+	hostSignature := identity.Sign(m.hostIdentity.PrivateKey, []byte(fmt.Sprintf("%s\n%d", challengeHex, timestamp)))
+
+	reqPayload, _ := json.Marshal(transport.AuthChallengeRequest{
+		ChallengeHex:  challengeHex,
+		Timestamp:     timestamp,
+		HostSignature: base64.StdEncoding.EncodeToString(hostSignature),
+	})
+	msgData, _ := json.Marshal(transport.Message{
+		Type:    transport.TypeChallengeReq,
+		Payload: reqPayload,
+	})
+
+	if err := conn.WriteMessage(msgData); err != nil {
+		return err
+	}
+
+	respData, err := conn.ReadMessage()
+	if err != nil {
+		return err
+	}
+
+	var msg transport.Message
+	if err := json.Unmarshal(respData, &msg); err != nil || msg.Type != transport.TypeChallengeResp {
+		return errors.New("invalid challenge response format")
+	}
+
+	var challengeResp transport.AuthChallengeResponse
+	if err := json.Unmarshal(msg.Payload, &challengeResp); err != nil {
+		return errors.New("invalid challenge response payload")
+	}
+
+	sigBytes, err := base64.StdEncoding.DecodeString(challengeResp.SignatureBase64)
+	if err != nil {
+		return errors.New("invalid signature encoding")
+	}
+
+	if !identity.Verify(clientPubKey, []byte(challengeHex), sigBytes) {
+		return errors.New("challenge signature verification failed")
+	}
+
+	return nil
+}
+
+func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errMsg string) {
+	resp := transport.HandshakeResponse{
+		Status:        status,
+		HostID:        m.hostIdentity.ID,
+		HostPublicKey: identity.EncodePublicKey(m.hostIdentity.PublicKey),
+		Timestamp:     time.Now().Unix(),
+		Error:         errMsg,
+	}
+	responseSignature := identity.Sign(m.hostIdentity.PrivateKey, handshakeResponseSigningPayload(resp))
+	resp.Signature = base64.StdEncoding.EncodeToString(responseSignature)
+
+	payload, _ := json.Marshal(resp)
+	msgData, _ := json.Marshal(transport.Message{
+		Type:    transport.TypeHandshakeResp,
+		Payload: payload,
+	})
+	_ = conn.WriteMessage(msgData)
+}
+
+func (m *Manager) registerSession(sess *Session) {
+	m.mu.Lock()
+	if existing, ok := m.activeSessions[sess.DeviceID]; ok {
+		_ = existing.Conn.Close()
+	}
+	m.activeSessions[sess.DeviceID] = sess
+	m.mu.Unlock()
+
+	if m.callbacks.OnSessionStart != nil {
+		m.callbacks.OnSessionStart(sess)
+	}
+}
+
+func (m *Manager) sessionLoop(sess *Session) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.activeSessions, sess.DeviceID)
+		m.mu.Unlock()
+
+		_ = sess.Conn.Close()
+		_ = m.store.UpdateTransport(sess.DeviceID, "none")
+
+		if m.callbacks.OnSessionEnd != nil {
+			m.callbacks.OnSessionEnd(sess.DeviceID)
+		}
+	}()
+
+	for {
+		data, err := sess.Conn.ReadMessage()
+		if err != nil {
+			return
+		}
+
+		var msg transport.Message
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+
+		switch msg.Type {
+		case transport.TypePing:
+			pongMsg, _ := json.Marshal(transport.Message{Type: transport.TypePong})
+			_ = sess.Conn.WriteMessage(pongMsg)
+
+		case transport.TypeMacroCmd:
+			var req transport.MacroCommandRequest
+			if err := json.Unmarshal(msg.Payload, &req); err != nil {
+				continue
+			}
+
+			var resp *transport.MacroCommandResponse
+			if m.callbacks.OnMacroCommand != nil {
+				out, err := m.callbacks.OnMacroCommand(sess.DeviceID, req)
+				if err != nil {
+					resp = &transport.MacroCommandResponse{Success: false, Error: err.Error()}
+				} else {
+					resp = out
+				}
+			} else {
+				resp = &transport.MacroCommandResponse{Success: false, Error: "no macro handler configured"}
+			}
+
+			payload, _ := json.Marshal(resp)
+			respMsg, _ := json.Marshal(transport.Message{
+				Type:    transport.TypeMacroResp,
+				Payload: payload,
+			})
+			_ = sess.Conn.WriteMessage(respMsg)
+		}
+	}
+}
+
+// ApprovePairing approves a pending pairing request for a device.
+func (m *Manager) ApprovePairing(deviceID string) error {
+	m.mu.Lock()
+	pending, ok := m.pendingPairings[deviceID]
+	if ok {
+		delete(m.pendingPairings, deviceID)
+	}
+	m.mu.Unlock()
+
+	if !ok {
+		return fmt.Errorf("no pending pairing for device %s", deviceID)
+	}
+
+	// Update store to trusted
+	if err := m.store.SetTrusted(deviceID, true); err != nil {
+		_ = pending.Conn.Close()
+		return err
+	}
+
+	// Issue approval and register session
+	m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, "")
+
+	sess := &Session{
+		DeviceID:        pending.DeviceID,
+		DeviceName:      pending.DeviceName,
+		PublicKeyBase64: pending.PublicKeyBase64,
+		ActiveTransport: pending.Transport,
+		RemoteAddr:      pending.RemoteAddr,
+		Conn:            pending.Conn,
+		ConnectedAt:     time.Now(),
+	}
+
+	m.registerSession(sess)
+	go m.sessionLoop(sess)
+	return nil
+}
+
+// RejectPairing rejects a pending pairing request.
+func (m *Manager) RejectPairing(deviceID string) error {
+	m.mu.Lock()
+	pending, ok := m.pendingPairings[deviceID]
+	if ok {
+		delete(m.pendingPairings, deviceID)
+	}
+	m.mu.Unlock()
+
+	if !ok {
+		return fmt.Errorf("no pending pairing for device %s", deviceID)
+	}
+
+	m.sendHandshakeResponse(pending.Conn, transport.StatusRejected, "pairing request rejected by host user")
+	_ = pending.Conn.Close()
+	return nil
+}
+
+// RemoveDevice revokes trust and closes active connection for a device.
+func (m *Manager) RemoveDevice(deviceID string) error {
+	m.mu.Lock()
+	if sess, ok := m.activeSessions[deviceID]; ok {
+		delete(m.activeSessions, deviceID)
+		_ = sess.Conn.Close()
+	}
+	if pending, ok := m.pendingPairings[deviceID]; ok {
+		delete(m.pendingPairings, deviceID)
+		_ = pending.Conn.Close()
+	}
+	m.mu.Unlock()
+
+	return m.store.Remove(deviceID)
+}
+
+// DisconnectSession closes the active connection for a device without revoking trust.
+func (m *Manager) DisconnectSession(deviceID string) error {
+	m.mu.Lock()
+	sess, ok := m.activeSessions[deviceID]
+	if ok {
+		delete(m.activeSessions, deviceID)
+	}
+	m.mu.Unlock()
+
+	if ok && sess != nil {
+		_ = sess.Conn.Close()
+	}
+	return nil
+}
+
+// ListActiveSessions returns all currently connected sessions.
+func (m *Manager) ListActiveSessions() []*Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := make([]*Session, 0, len(m.activeSessions))
+	for _, s := range m.activeSessions {
+		list = append(list, s)
+	}
+	return list
+}
+
+// ListPendingPairings returns all pending pairing requests.
+func (m *Manager) ListPendingPairings() []PendingPairing {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := make([]PendingPairing, 0, len(m.pendingPairings))
+	for _, p := range m.pendingPairings {
+		list = append(list, *p)
+	}
+	return list
+}
+
+func (m *Manager) Close() {
+	close(m.stopCh)
+	m.mu.Lock()
+	for _, l := range m.listeners {
+		_ = l.Close()
+	}
+	for _, s := range m.activeSessions {
+		_ = s.Conn.Close()
+	}
+	for _, p := range m.pendingPairings {
+		_ = p.Conn.Close()
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}
+
+func handshakeRequestSigningPayload(req transport.HandshakeRequest) []byte {
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d", req.DeviceID, req.DeviceName, req.PublicKeyBase64, req.Timestamp))
+}
+
+func handshakeResponseSigningPayload(resp transport.HandshakeResponse) []byte {
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d", resp.Status, resp.HostID, resp.HostPublicKey, resp.Timestamp))
+}
