@@ -1,38 +1,24 @@
-# Project Log & Tech Debt Registry
+# Project Maintenance & Development Log
 
-This document serves as the historical record of implemented milestones, active technical debt registry, and future feature roadmap for **Ubuntu Control Panel**.
-
----
-
-## 1. Implemented Milestones & Status
-
-| Milestone | Status | Key Deliverables Completed |
-| :--- | :--- | :--- |
-| **Phase 1: Core Foundation & Dashboard** | **Completed** | Go backend structure, systemd service unit, 6-digit PIN pairing, Bearer token auth middleware, Android Keystore & DataStore, real-time SSE metrics broadcaster, Jetpack Compose industrial dark theme dashboard. |
-| **Phase 2: Controllers & Integrations** | **Completed** | Chrome DevTools Protocol (CDP 9222) tab management, strict allowlist app launcher (`chrome`, `terminal`, `files`, `system-monitor`), `pactl` audio master volume slider & mute toggle, D-Bus MPRIS media controller. |
-| **Phase 3: Service Packaging & E2E Verification** | **Completed** | `./start.sh` unified lifecycle management script, systemd system/user daemon setup, API integration test script (`test_api.sh`), android unit tests, release APK build configuration. |
+This document records architectural decisions, milestone progress, technical debt, and active roadmap items for **Ubuntu Control Panel**.
 
 ---
 
-## 2. Active Technical Debt & Maintenance Registry
+## 1. Architectural Pivot: Focused Scope (Macro & Volume Control)
 
-### Release Gates & Pre-Flight Checks
-- **`TD-P3-01` — TLS Certificate Pinning & Host Identity Verification**: Ensure persistent self-signed TLS identity in `/var/lib/ubuntu-control-panel/tls/` matches Android SPKI fingerprint check.
-- **`TD-P3-09` — Firewall & Local Network Binding**: Verify UFW rules strictly restrict incoming port 8080 traffic to the trusted LAN subnet.
-
-### Dependency & Codebase Health
-- Keep Go dependencies updated (`gopsutil/v3`, `godbus/dbus/v5`).
-- Ensure Jetpack Compose BOM and Version Catalog (`gradle/libs.versions.toml`) remain aligned with Android Gradle Plugin updates.
+- **Pivot Decision**: Downsize project to focus strictly on **Configurable Macro Execution** and **Master Volume Control**.
+- **Feature Removal**: Removed System Metrics SSE Stream (CPU/RAM/GPU), Chrome DevTools Protocol (CDP) tab controller, and MPRIS media playback controls.
+- **UI Simplification**: Android application converted into a single scrollable control screen.
+- **Exclusive Pairing**: Replaced manual IP/PIN input with camera-driven QR Code pairing (`ucp://pair/v1`).
+- **Ubuntu Desktop GUI**: Added desktop GUI bridge on Ubuntu for displaying pairing QR code and managing custom user macros.
 
 ---
 
-## 3. Future Feature Roadmap
+## 2. Active Roadmap & Milestones
 
-### A. Advanced Automation & Customization
-- **Custom Macro Builder**: Multi-action macros (e.g., single tap to launch Chrome + Spotify + set volume to 50%).
-- **Custom Dashboard Layouts**: Draggable and resizable widgets for CPU, GPU, memory, and custom metrics.
-
-### B. Host Management Tools
-- **User Process Manager**: Interface to view top CPU/memory consuming processes on host and selectively terminate user processes.
-- **Network Interface Monitor**: Live network throughput graphs (upload/download speeds, active interfaces).
-- **Clipboard Sharing**: Seamless bi-directional text clipboard sync between MatePad tablet and Ubuntu desktop.
+- [x] Scope refinement and documentation update.
+- [ ] Remove unused Chrome CDP, SSE system telemetry, and MPRIS code from `backend/` and `android/`.
+- [ ] Implement Go configurable macro engine (`internal/macro`) supporting custom `macros.json`.
+- [ ] Implement Go terminal ASCII QR renderer and Ubuntu Desktop GUI bridge app.
+- [ ] Refactor Android UI to single scrollable screen containing Master Volume Slider + Dynamic Mute icon, Macro quick action grid, and QR Code pairing header.
+- [ ] Run backend and Android unit tests to guarantee build stability.

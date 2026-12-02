@@ -7,25 +7,39 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/mdp/qrterminal/v3"
+
 	"ubuntu-control-panel/backend/internal/api/handlers"
 	"ubuntu-control-panel/backend/internal/api/middleware"
-	"ubuntu-control-panel/backend/internal/api/sse"
-	"ubuntu-control-panel/backend/internal/applications"
 	"ubuntu-control-panel/backend/internal/audio"
 	"ubuntu-control-panel/backend/internal/auth"
-	"ubuntu-control-panel/backend/internal/browser"
 	"ubuntu-control-panel/backend/internal/config"
 	"ubuntu-control-panel/backend/internal/discovery"
-	"ubuntu-control-panel/backend/internal/media"
-	"ubuntu-control-panel/backend/internal/metrics"
+	"ubuntu-control-panel/backend/internal/macro"
 	"ubuntu-control-panel/backend/internal/tlsconfig"
 )
+
+func getLocalIP() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+			if ipNet.IP.To4() != nil {
+				return ipNet.IP.String()
+			}
+		}
+	}
+	return "127.0.0.1"
+}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -55,90 +69,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	slog.Info("==========================================")
-	slog.Info(fmt.Sprintf("=== PAIRING PIN: %s ===", cfg.PairingPIN))
-	slog.Info("==========================================")
-
-	collector := metrics.NewMetricsCollector()
-	broadcaster := sse.NewSSEBroadcaster(collector)
-	systemHandler := handlers.NewSystemHandler(collector)
-
-	chromeClient := browser.NewChromeClient()
-	browserHandler := handlers.NewBrowserHandler(chromeClient)
-
-	appHandler := handlers.NewApplicationsHandler()
-
-	audioController := audio.NewAudioController()
-	audioHandler := handlers.NewAudioHandler(audioController)
-
-	mediaController := media.NewMediaController()
-	mediaHandler := handlers.NewMediaHandler(mediaController)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Start SSE Broadcaster in background
-	go broadcaster.Start(ctx)
-
-	mux := http.NewServeMux()
-
-	// Unauthenticated routes
-	mux.HandleFunc("GET /api/v1/health", handlers.HealthHandler)
-	mux.HandleFunc("POST /api/v1/pair", handlers.PairHandler)
-
-	// Authenticated routes
-	mux.HandleFunc("POST /api/v1/unpair", handlers.UnpairHandler)
-	mux.HandleFunc("GET /api/v1/devices", handlers.DevicesHandler)
-	mux.HandleFunc("PATCH /api/v1/devices/{id}", handlers.RenameDeviceHandler)
-	mux.HandleFunc("DELETE /api/v1/devices/{id}", handlers.RevokeDeviceHandler)
-	mux.HandleFunc("GET /api/v1/system/snapshot", systemHandler.SnapshotHandler)
-	mux.Handle("GET /api/v1/events", broadcaster)
-
-	// Phase 2 Routes - Chrome Browser
-	mux.HandleFunc("GET /api/v1/browser/tabs", browserHandler.GetTabsHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs", browserHandler.NewTabHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/{id}/activate", browserHandler.ActivateTabHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/index/{index}/activate", browserHandler.ActivateTabIndexHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/next", browserHandler.NextTabHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/previous", browserHandler.PreviousTabHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/close-active", browserHandler.CloseActiveTabHandler)
-	mux.HandleFunc("POST /api/v1/browser/tabs/reload-active", browserHandler.ReloadActiveTabHandler)
-
-	// Applications
-	mux.HandleFunc("POST /api/v1/applications/{appID}/launch", appHandler.LaunchHandler)
-
-	// Audio
-	mux.HandleFunc("GET /api/v1/audio/status", audioHandler.GetStatusHandler)
-	mux.HandleFunc("POST /api/v1/audio/volume", audioHandler.SetVolumeHandler)
-	mux.HandleFunc("POST /api/v1/audio/mute", audioHandler.SetMuteHandler)
-
-	// Media
-	mux.HandleFunc("GET /api/v1/media/status", mediaHandler.GetStatusHandler)
-	mux.HandleFunc("POST /api/v1/media/{action}", mediaHandler.ActionHandler)
-
-	// Silence unused package import warning
-	_ = applications.ApplicationCandidates
-
-	// Wrap entire mux with AuthMiddleware
-	handler := middleware.AuthMiddleware(mux)
-
 	port := cfg.ServerPort
 	if port == 0 {
 		port = 8080
 	}
-
-	listenHost := cfg.ListenHost
-	if envHost := os.Getenv("UCP_LISTEN_HOST"); envHost != "" {
-		listenHost = envHost
-	}
-	if listenHost == "" {
-		listenHost = "0.0.0.0"
-	}
-	if ip := net.ParseIP(listenHost); ip == nil {
-		slog.Error("Invalid UCP_LISTEN_HOST/listen_host", "host", listenHost)
-		os.Exit(1)
-	}
-	addr := net.JoinHostPort(listenHost, fmt.Sprintf("%d", port))
 
 	cfgDir, err := config.GetStateDir()
 	if err != nil {
@@ -158,6 +92,70 @@ func main() {
 		slog.Error("Failed to save TLS configuration", "error", err)
 		os.Exit(1)
 	}
+
+	localIP := getLocalIP()
+	nonce, _ := auth.GenerateNonce()
+	escapedFp := url.QueryEscape(fingerprint)
+	qrPayloadURI := fmt.Sprintf("ucp://pair/v1?host=%s&port=%d&pin=%s&fp=%s&expires=%d&nonce=%s",
+		localIP, port, cfg.PairingPIN, escapedFp, cfg.PinExpiresAt, nonce)
+
+	slog.Info("==================================================================")
+	slog.Info(fmt.Sprintf("=== PAIRING PIN: %s ===", cfg.PairingPIN))
+	slog.Info(fmt.Sprintf("=== PAIRING QR URI: %s ===", qrPayloadURI))
+	slog.Info("==================================================================")
+	fmt.Println("\n--- SCAN PAIRING QR CODE BELOW ---")
+	qrterminal.GenerateWithConfig(qrPayloadURI, qrterminal.Config{
+		Level:      qrterminal.L,
+		Writer:     os.Stdout,
+		HalfBlocks: true,
+	})
+	fmt.Println("-----------------------------------")
+
+	macroManager := macro.NewMacroManager()
+	macroHandler := handlers.NewMacroHandler(macroManager)
+
+	audioController := audio.NewAudioController()
+	audioHandler := handlers.NewAudioHandler(audioController)
+
+	mux := http.NewServeMux()
+
+	// Unauthenticated routes
+	mux.HandleFunc("GET /api/v1/health", handlers.HealthHandler)
+	mux.HandleFunc("POST /api/v1/pair", handlers.PairHandler)
+
+	// Authenticated routes
+	mux.HandleFunc("POST /api/v1/unpair", handlers.UnpairHandler)
+	mux.HandleFunc("GET /api/v1/devices", handlers.DevicesHandler)
+	mux.HandleFunc("PATCH /api/v1/devices/{id}", handlers.RenameDeviceHandler)
+	mux.HandleFunc("DELETE /api/v1/devices/{id}", handlers.RevokeDeviceHandler)
+
+	// Macro routes
+	mux.HandleFunc("GET /api/v1/macros", macroHandler.ListMacrosHandler)
+	mux.HandleFunc("POST /api/v1/macros/{macroID}/execute", macroHandler.ExecuteMacroHandler)
+
+	// Legacy Applications compatibility alias
+	mux.HandleFunc("POST /api/v1/applications/{macroID}/launch", macroHandler.ExecuteMacroHandler)
+
+	// Audio routes
+	mux.HandleFunc("GET /api/v1/audio/status", audioHandler.GetStatusHandler)
+	mux.HandleFunc("POST /api/v1/audio/volume", audioHandler.SetVolumeHandler)
+	mux.HandleFunc("POST /api/v1/audio/mute", audioHandler.SetMuteHandler)
+
+	// Wrap entire mux with AuthMiddleware
+	handler := middleware.AuthMiddleware(mux)
+
+	listenHost := cfg.ListenHost
+	if envHost := os.Getenv("UCP_LISTEN_HOST"); envHost != "" {
+		listenHost = envHost
+	}
+	if listenHost == "" {
+		listenHost = "0.0.0.0"
+	}
+	if ip := net.ParseIP(listenHost); ip == nil {
+		slog.Error("Invalid UCP_LISTEN_HOST/listen_host", "host", listenHost)
+		os.Exit(1)
+	}
+	addr := net.JoinHostPort(listenHost, fmt.Sprintf("%d", port))
 
 	server := &http.Server{
 		Addr:         addr,
@@ -195,10 +193,10 @@ func main() {
 		mdnsService.Stop()
 	}
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := server.Shutdown(ctx); err != nil {
 		slog.Error("Server forced to shutdown", "error", err)
 	}
 

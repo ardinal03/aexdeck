@@ -15,3 +15,9 @@ data class ApiError(
     @SerialName("code") val code: String,
     @SerialName("message") val message: String
 )
+
+@Serializable
+data class HealthDto(
+    @SerialName("status") val status: String,
+    @SerialName("version") val version: String
+)

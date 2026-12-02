@@ -22,6 +22,7 @@ SYSTEM_SERVICE_NAME="ubuntu-control-panel.service"
 USER_SERVICE_NAME="ubuntu-control-panel.service"
 
 CONFIG_DIR="$HOME/.config/ubuntu-control-panel"
+USER_STATE_DIR="$HOME/.local/state/ubuntu-control-panel"
 VAR_LIB_DIR="/var/lib/ubuntu-control-panel"
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 SERVICE_FILE="$SYSTEMD_USER_DIR/$USER_SERVICE_NAME"
@@ -284,24 +285,59 @@ chmod +x "$DESKTOP_APPS_DIR/ubuntu-control-panel.desktop"
 # ------------------------------------------------------------------------------
 sleep 1.5
 
-LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-if [ -z "$LOCAL_IP" ]; then
-    LOCAL_IP=$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || echo "127.0.0.1")
+if is_system_service_installed && systemctl is-active --quiet "$SYSTEM_SERVICE_NAME"; then
+    SERVICE_MODE="system"
+    STATE_FILE="$VAR_LIB_DIR/agent.json"
+    SERVICE_ACTIVE="true"
+elif systemctl --user is-active --quiet "$USER_SERVICE_NAME" 2>/dev/null; then
+    SERVICE_MODE="user"
+    STATE_FILE="$USER_STATE_DIR/agent.json"
+    SERVICE_ACTIVE="true"
+else
+    SERVICE_MODE="none"
+    STATE_FILE=""
+    SERVICE_ACTIVE="false"
 fi
 
+LOCAL_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}')
+if [ -z "$LOCAL_IP" ] || [ "$LOCAL_IP" = "127.0.0.1" ]; then
+    LOCAL_IP=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' | head -n1)
+fi
+[ -n "$LOCAL_IP" ] || LOCAL_IP="Tidak terdeteksi"
+
+SERVER_PORT="8080"
 PAIRING_PIN=""
-if [ -f "$VAR_LIB_DIR/agent.json" ]; then
-    PAIRING_PIN=$(jq -r '.pairing_pin // empty' "$VAR_LIB_DIR/agent.json" 2>/dev/null || true)
-elif [ -f "$CONFIG_DIR/agent.json" ]; then
-    PAIRING_PIN=$(jq -r '.pairing_pin // empty' "$CONFIG_DIR/agent.json" 2>/dev/null || true)
+PIN_EXPIRES_AT=""
+TLS_FINGERPRINT=""
+if [ -n "$STATE_FILE" ] && [ -f "$STATE_FILE" ] && command -v jq &>/dev/null; then
+    SERVER_PORT=$(jq -r '.server_port // 8080' "$STATE_FILE")
+    PAIRING_PIN=$(jq -r '.pairing_pin // empty' "$STATE_FILE")
+    PIN_EXPIRES_AT=$(jq -r '.pin_expires_at // 0' "$STATE_FILE")
+    TLS_FINGERPRINT=$(jq -r '.tls_fingerprint // empty' "$STATE_FILE")
 fi
 
-if [ -z "$PAIRING_PIN" ]; then
-    if is_system_service_installed; then
-        PAIRING_PIN=$(journalctl -u "$SYSTEM_SERVICE_NAME" -n 30 --no-pager 2>/dev/null | grep -oP 'PAIRING PIN: \K\d{6}' | tail -n 1 || true)
+NOW=$(date +%s)
+PIN_VALID="false"
+if [[ "$PAIRING_PIN" =~ ^[0-9]{6}$ ]] && [ "${PIN_EXPIRES_AT:-0}" -gt "$NOW" ] 2>/dev/null; then
+    PIN_VALID="true"
+else
+    PAIRING_PIN=""
+fi
+
+HEALTH_STATUS="Tidak dapat diperiksa"
+if [ "$SERVICE_ACTIVE" = "true" ] && [ "$LOCAL_IP" != "Tidak terdeteksi" ]; then
+    if curl --silent --show-error --insecure --fail --max-time 3 "https://${LOCAL_IP}:${SERVER_PORT}/api/v1/health" >/dev/null 2>&1; then
+        HEALTH_STATUS="Aktif (healthy)"
     else
-        PAIRING_PIN=$(journalctl --user -u "$USER_SERVICE_NAME" -n 30 --no-pager 2>/dev/null | grep -oP 'PAIRING PIN: \K\d{6}' | tail -n 1 || true)
+        HEALTH_STATUS="Aktif, tetapi health check gagal"
     fi
+fi
+
+if [ "$SERVICE_ACTIVE" != "true" ]; then
+    echo ""
+    echo -e "${RED}${BOLD}Ubuntu Control Panel tidak aktif.${NC}"
+    echo "Jalankan './start.sh restart' atau './start.sh status' untuk pemeriksaan detail."
+    exit 1
 fi
 
 echo ""
@@ -309,18 +345,28 @@ echo -e "${GREEN}${BOLD}========================================================
 echo -e "${GREEN}${BOLD}      🚀 UBUNTU CONTROL PANEL AGENT SUDAH BERJALAN AKTIF!         ${NC}"
 echo -e "${GREEN}${BOLD}==================================================================${NC}"
 echo ""
+echo -e "  ${BOLD}Mode layanan          :${NC} ${CYAN}${BOLD}${SERVICE_MODE}${NC}"
 echo -e "  ${BOLD}Alamat IP Host Ubuntu :${NC} ${CYAN}${BOLD}${LOCAL_IP}${NC}"
-echo -e "  ${BOLD}Port HTTPS Agent      :${NC} ${CYAN}${BOLD}8080${NC}"
-echo -e "  ${BOLD}PIN Pairing (6-digit) :${NC} ${YELLOW}${BOLD}${PAIRING_PIN:-'Lihat di journalctl log'}${NC}"
+echo -e "  ${BOLD}Port HTTPS Agent      :${NC} ${CYAN}${BOLD}${SERVER_PORT}${NC}"
+if [ "$PIN_VALID" = "true" ]; then
+    echo -e "  ${BOLD}PIN Pairing (6-digit) :${NC} ${YELLOW}${BOLD}${PAIRING_PIN}${NC}"
+else
+    echo -e "  ${BOLD}PIN Pairing (6-digit) :${NC} ${RED}${BOLD}Tidak tersedia atau kedaluwarsa${NC}"
+fi
 echo -e "  ${BOLD}mDNS Service Discovery:${NC} ${GREEN}_ubuntu-control-panel._tcp.local${NC}"
-echo -e "  ${BOLD}Status Service        :${NC} ${GREEN}Active (running)${NC}"
+echo -e "  ${BOLD}Status Service        :${NC} ${GREEN}${HEALTH_STATUS}${NC}"
+if [ -n "$TLS_FINGERPRINT" ]; then
+    echo -e "  ${BOLD}TLS Fingerprint       :${NC} ${CYAN}${TLS_FINGERPRINT}${NC}"
+fi
 echo ""
 echo -e "${BOLD}------------------------------------------------------------------${NC}"
 echo -e "  ${BOLD}📱 PETUNJUK KONEKSI TABLET (HUAWEI MATEPAD 11.5):${NC}"
-echo -e "  1. Pastikan Tablet Anda terhubung ke Wi-Fi yang sama."
-echo -e "  2. Buka aplikasi ${BOLD}Ubuntu Control Panel${NC} di Tablet Anda."
-echo -e "  3. Aplikasi akan mendeteksi server secara otomatis via mDNS."
-echo -e "  4. Masukkan PIN      : ${YELLOW}${BOLD}${PAIRING_PIN}${NC}"
-echo -e "  5. Klik ${BOLD}'Hubungkan / Pair'${NC}."
+echo "  1. Pastikan Tablet Anda terhubung ke Wi-Fi yang sama."
+echo "  2. Buka aplikasi Ubuntu Control Panel di Tablet Anda."
+echo "  3. Pilih Scan QR atau gunakan mDNS/pairing manual."
+if [ "$PIN_VALID" = "true" ]; then
+    echo -e "  4. PIN fallback        : ${YELLOW}${BOLD}${PAIRING_PIN}${NC}"
+else
+    echo "  4. Jalankan ulang agent untuk membuat PIN baru setelah PIN kedaluwarsa."
+fi
 echo -e "${GREEN}${BOLD}==================================================================${NC}"
-echo ""

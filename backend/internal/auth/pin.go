@@ -19,6 +19,15 @@ func GeneratePIN() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
+// GenerateNonce generates a random hex string for QR pairing payloads
+func GenerateNonce() (string, error) {
+	bytes := make([]byte, 16)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
+}
+
 // GenerateToken generates a random Bearer auth token with "ucp_tok_" prefix
 func GenerateToken() string {
 	bytes := make([]byte, 16)
