@@ -5,6 +5,10 @@ import com.ucp.client.data.crypto.Ed25519Crypto
 import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.protocol.FrameCodec
 import com.ucp.client.data.protocol.UcpProtocol
+import com.ucp.client.domain.model.AudioAppStream
+import com.ucp.client.domain.model.AudioSink
+import com.ucp.client.domain.model.AudioSource
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatteryState
@@ -98,6 +102,9 @@ class UcpTlsClient @Inject constructor(
 
   private val _batteryState = MutableStateFlow(BatteryState())
   val batteryState: StateFlow<BatteryState> = _batteryState.asStateFlow()
+
+  private val _audioState = MutableStateFlow(AudioState())
+  val audioState: StateFlow<AudioState> = _audioState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -246,6 +253,7 @@ class UcpTlsClient @Inject constructor(
     _mediaState.value = MediaState()
     _displayState.value = DisplayState()
     _batteryState.value = BatteryState()
+    _audioState.value = AudioState()
     _state.value = ConnectionState.Connected(host, resp.hostId)
     Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
     startReaderLoop(tlsSocket)
@@ -274,6 +282,7 @@ class UcpTlsClient @Inject constructor(
                 UcpProtocol.parseMediaStateJson(result.output)?.let(::publishMediaDto)
                 UcpProtocol.parseDisplayStateJson(result.output)?.let(::publishDisplayDto)
                 UcpProtocol.parseBatteryStateJson(result.output)?.let(::publishBatteryDto)
+                UcpProtocol.parseAudioStateJson(result.output)?.let(::publishAudioDto)
               }
               pendingMacro?.complete(result)
             }
@@ -288,6 +297,9 @@ class UcpTlsClient @Inject constructor(
             }
             UcpProtocol.TYPE_BATTERY_STATE -> {
               UcpProtocol.parseBatteryState(env.payload)?.let(::publishBatteryDto)
+            }
+            UcpProtocol.TYPE_AUDIO_STATE -> {
+              UcpProtocol.parseAudioState(env.payload)?.let(::publishAudioDto)
             }
           }
         }
@@ -413,6 +425,55 @@ class UcpTlsClient @Inject constructor(
         experimentalEnabled = dto.bluezHint.experimentalEnabled,
         missingDevices = dto.bluezHint.missingDevices,
       ),
+      synced = true,
+    )
+  }
+
+  private fun publishAudioDto(dto: UcpProtocol.AudioStateDto) {
+    _audioState.value = AudioState(
+      available = dto.available,
+      defaultSinkName = dto.defaultSinkName,
+      defaultSourceName = dto.defaultSourceName,
+      micVolume = dto.micVolume.coerceIn(0, 100),
+      micMuted = dto.micMuted,
+      micAvailable = dto.micAvailable,
+      micInUse = dto.micInUse,
+      micActiveApps = dto.micActiveApps,
+      sinks = dto.sinks.map { s ->
+        AudioSink(
+          index = s.index,
+          name = s.name,
+          description = s.description,
+          deviceType = s.deviceType,
+          volume = s.volume.coerceIn(0, 100),
+          muted = s.muted,
+          isDefault = s.isDefault,
+          state = s.state,
+        )
+      },
+      sources = dto.sources.map { s ->
+        AudioSource(
+          index = s.index,
+          name = s.name,
+          description = s.description,
+          deviceType = s.deviceType,
+          volume = s.volume.coerceIn(0, 100),
+          muted = s.muted,
+          isDefault = s.isDefault,
+        )
+      },
+      appStreams = dto.appStreams.map { a ->
+        AudioAppStream(
+          id = a.id,
+          appName = a.appName,
+          streamName = a.streamName,
+          binary = a.binary,
+          sinkIndex = a.sinkIndex,
+          sinkName = a.sinkName,
+          volume = a.volume.coerceIn(0, 100),
+          muted = a.muted,
+        )
+      },
       synced = true,
     )
   }

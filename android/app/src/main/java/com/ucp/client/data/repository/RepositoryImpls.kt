@@ -18,6 +18,7 @@ import com.ucp.client.di.IoDispatcher
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.AppsCatalogState
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DesktopApp
@@ -31,6 +32,7 @@ import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
+import com.ucp.client.domain.repository.AudioRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
@@ -384,6 +386,85 @@ class BatteryRepositoryImpl @Inject constructor(
 
   override suspend fun refreshBattery(): MacroResult =
     tlsClient.sendMacro(macroId = "battery-refresh", action = "battery_refresh")
+}
+
+@Singleton
+class AudioRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+) : AudioRepository {
+  override val audioState: StateFlow<AudioState> = tlsClient.audioState
+
+  override suspend fun getAudio(): MacroResult =
+    tlsClient.sendMacro(macroId = "audio-get", action = "audio_get")
+
+  override suspend fun refreshAudio(): MacroResult =
+    tlsClient.sendMacro(macroId = "audio-refresh", action = "audio_refresh")
+
+  override suspend fun setDefaultSink(sinkName: String, moveStreams: Boolean): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-default-sink",
+      action = "audio_set_default_sink",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetDefaultSinkParamsDto(sinkName = sinkName, moveStreams = moveStreams),
+      ),
+    )
+
+  override suspend fun setDefaultSource(sourceName: String, moveStreams: Boolean): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-default-source",
+      action = "audio_set_default_source",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetDefaultSourceParamsDto(sourceName = sourceName, moveStreams = moveStreams),
+      ),
+    )
+
+  override suspend fun setMicVolume(volume: Int): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-mic-volume",
+      action = "audio_set_mic_volume",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetMicVolumeParamsDto(volume = volume.coerceIn(0, 100)),
+      ),
+    )
+
+  override suspend fun toggleMicMute(): MacroResult =
+    tlsClient.sendMacro(macroId = "audio-toggle-mic-mute", action = "audio_toggle_mic_mute")
+
+  override suspend fun setMicMute(muted: Boolean): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-mic-mute",
+      action = "audio_set_mic_mute",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetMicMuteParamsDto(muted = muted),
+      ),
+    )
+
+  override suspend fun setAppVolume(streamId: Int, volume: Int): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-app-volume-$streamId",
+      action = "audio_set_app_volume",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetAppVolumeParamsDto(streamId = streamId, volume = volume.coerceIn(0, 100)),
+      ),
+    )
+
+  override suspend fun setAppMute(streamId: Int, muted: Boolean): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-set-app-mute-$streamId",
+      action = "audio_set_app_mute",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioSetAppMuteParamsDto(streamId = streamId, muted = muted),
+      ),
+    )
+
+  override suspend fun moveAppSink(streamId: Int, sinkName: String): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "audio-move-app-sink-$streamId",
+      action = "audio_move_app_sink",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AudioMoveAppSinkParamsDto(streamId = streamId, sinkName = sinkName),
+      ),
+    )
 }
 
 @Singleton

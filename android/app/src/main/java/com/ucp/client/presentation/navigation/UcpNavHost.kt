@@ -15,6 +15,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.presentation.apps.AppsScreen
+import com.ucp.client.presentation.audio.AudioScreen
 import com.ucp.client.presentation.dashboard.DashboardScreen
 import com.ucp.client.presentation.display.DisplayScreen
 import com.ucp.client.presentation.pairing.PairingScreen
@@ -33,6 +34,9 @@ data object DisplayRoute
 @Serializable
 data object AppsRoute
 
+@Serializable
+data object AudioRoute
+
 @Composable
 fun UcpNavHost(
   sessionViewModel: AppSessionViewModel,
@@ -47,7 +51,8 @@ fun UcpNavHost(
     if (connectionState is ConnectionState.Disconnected) {
       val onSessionScreen = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true ||
         backStackEntry?.destination?.hasRoute<DisplayRoute>() == true ||
-        backStackEntry?.destination?.hasRoute<AppsRoute>() == true
+        backStackEntry?.destination?.hasRoute<AppsRoute>() == true ||
+        backStackEntry?.destination?.hasRoute<AudioRoute>() == true
       if (onSessionScreen) {
         navController.navigate(PairingRoute(manageMode = false)) {
           popUpTo(0) { inclusive = true }
@@ -109,6 +114,11 @@ fun UcpNavHost(
             launchSingleTop = true
           }
         },
+        onOpenAudio = {
+          navController.navigate(AudioRoute) {
+            launchSingleTop = true
+          }
+        },
         onManualDisconnect = sessionViewModel::markManualDisconnect,
       )
     }
@@ -124,6 +134,15 @@ fun UcpNavHost(
 
     composable<AppsRoute> {
       AppsScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        onNavigateBack = {
+          navController.popBackStack()
+        },
+      )
+    }
+
+    composable<AudioRoute> {
+      AudioScreen(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
           navController.popBackStack()

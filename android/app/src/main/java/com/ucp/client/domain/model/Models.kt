@@ -420,3 +420,63 @@ data class MacroTile(
   val isPinnedApp: Boolean
     get() = action == "app_launch" && desktopId.isNotBlank()
 }
+
+data class AudioSink(
+  val index: Int,
+  val name: String,
+  val description: String,
+  val deviceType: String = "speaker",
+  val volume: Int = 0,
+  val muted: Boolean = false,
+  val isDefault: Boolean = false,
+  val state: String = "",
+)
+
+data class AudioSource(
+  val index: Int,
+  val name: String,
+  val description: String,
+  val deviceType: String = "mic",
+  val volume: Int = 0,
+  val muted: Boolean = false,
+  val isDefault: Boolean = false,
+)
+
+data class AudioAppStream(
+  val id: Int,
+  val appName: String,
+  val streamName: String = "",
+  val binary: String = "",
+  val sinkIndex: Int = 0,
+  val sinkName: String = "",
+  val volume: Int = 0,
+  val muted: Boolean = false,
+)
+
+data class AudioState(
+  val available: Boolean = false,
+  val defaultSinkName: String = "",
+  val defaultSourceName: String = "",
+  val micVolume: Int = 0,
+  val micMuted: Boolean = false,
+  val micAvailable: Boolean = false,
+  val micInUse: Boolean = false,
+  val micActiveApps: List<String> = emptyList(),
+  val sinks: List<AudioSink> = emptyList(),
+  val sources: List<AudioSource> = emptyList(),
+  val appStreams: List<AudioAppStream> = emptyList(),
+  val synced: Boolean = false,
+) {
+  val activeSinkDescription: String
+    get() = sinks.firstOrNull { it.isDefault }?.description
+      ?: sinks.firstOrNull { it.name == defaultSinkName }?.description
+      ?: ""
+
+  val activeSourceDescription: String
+    get() = sources.firstOrNull { it.isDefault }?.description
+      ?: sources.firstOrNull { it.name == defaultSourceName }?.description
+      ?: ""
+
+  val effectiveMicVolume: Int
+    get() = if (micMuted) 0 else micVolume.coerceIn(0, 100)
+}

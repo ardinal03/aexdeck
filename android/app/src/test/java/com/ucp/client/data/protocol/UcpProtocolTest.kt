@@ -387,4 +387,44 @@ class UcpProtocolTest {
     assertTrue(launch!!.launched)
     assertEquals("Google Chrome", launch.name)
   }
+
+  @Test
+  fun audioStateParserIsMutuallyExclusiveAndClampsValues() {
+    val audioJson = """
+      {
+        "available": true,
+        "default_sink_name": "usb_sink",
+        "default_source_name": "bluez_mic",
+        "mic_volume": 125,
+        "mic_muted": false,
+        "mic_available": true,
+        "mic_in_use": true,
+        "mic_active_apps": ["Google Chrome"],
+        "sinks": [
+          {"index": 1, "name": "usb_sink", "description": "USB Audio", "device_type": "usb", "volume": 110, "muted": false, "is_default": true, "state": "RUNNING"}
+        ],
+        "sources": [
+          {"index": 11, "name": "bluez_mic", "description": "Galaxy Buds3 FE", "device_type": "bluetooth", "volume": -5, "muted": false, "is_default": true}
+        ],
+        "app_streams": [
+          {"id": 100, "app_name": "Google Chrome", "stream_name": "YouTube", "sink_index": 1, "sink_name": "usb_sink", "volume": 140, "muted": false}
+        ]
+      }
+    """.trimIndent()
+
+    assertNull(UcpProtocol.parseVolumeStateJson(audioJson))
+    assertNull(UcpProtocol.parseMediaStateJson(audioJson))
+    assertNull(UcpProtocol.parseDisplayStateJson(audioJson))
+    assertNull(UcpProtocol.parseBatteryStateJson(audioJson))
+
+    val parsed = UcpProtocol.parseAudioStateJson(audioJson)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.available)
+    assertEquals(100, parsed.micVolume)
+    assertTrue(parsed.micInUse)
+    assertEquals(listOf("Google Chrome"), parsed.micActiveApps)
+    assertEquals(100, parsed.sinks[0].volume)
+    assertEquals(0, parsed.sources[0].volume)
+    assertEquals(100, parsed.appStreams[0].volume)
+  }
 }

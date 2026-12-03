@@ -85,6 +85,7 @@ fun DashboardScreen(
   onOpenPairingManage: () -> Unit,
   onOpenDisplay: () -> Unit,
   onOpenApps: () -> Unit,
+  onOpenAudio: () -> Unit,
   onManualDisconnect: () -> Unit,
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -198,10 +199,16 @@ fun DashboardScreen(
             )
             VolumeControlCard(
               volumeState = state.volumeState,
+              audioState = state.audioState,
               isDraggingVolume = state.isDraggingVolume,
               onSliderChange = viewModel::onVolumeSliderChange,
               onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
               onToggleMute = viewModel::toggleVolumeMute,
+              onToggleMicMute = viewModel::toggleMicMute,
+              onOpenAudioStudio = {
+                viewModel.exitEditDeckMode()
+                onOpenAudio()
+              },
               onRetryUnavailable = viewModel::refreshVolume,
             )
             MediaControlCard(
@@ -263,6 +270,11 @@ fun DashboardScreen(
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
           onToggleVolumeMute = viewModel::toggleVolumeMute,
+          onToggleMicMute = viewModel::toggleMicMute,
+          onOpenAudioStudio = {
+            viewModel.exitEditDeckMode()
+            onOpenAudio()
+          },
           onRetryVolumeUnavailable = viewModel::refreshVolume,
           onToggleMediaPlayPause = viewModel::toggleMediaPlayPause,
           onMediaPrevious = viewModel::mediaPrevious,
@@ -423,6 +435,8 @@ private fun PortraitDashboardGrid(
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
   onToggleVolumeMute: () -> Unit,
+  onToggleMicMute: () -> Unit,
+  onOpenAudioStudio: () -> Unit,
   onRetryVolumeUnavailable: () -> Unit,
   onToggleMediaPlayPause: () -> Unit,
   onMediaPrevious: () -> Unit,
@@ -479,10 +493,13 @@ private fun PortraitDashboardGrid(
     item(key = "dashboard-volume", span = { GridItemSpan(maxLineSpan) }) {
       VolumeControlCard(
         volumeState = state.volumeState,
+        audioState = state.audioState,
         isDraggingVolume = state.isDraggingVolume,
         onSliderChange = onVolumeSliderChange,
         onSliderChangeFinished = onVolumeSliderChangeFinished,
         onToggleMute = onToggleVolumeMute,
+        onToggleMicMute = onToggleMicMute,
+        onOpenAudioStudio = onOpenAudioStudio,
         onRetryUnavailable = onRetryVolumeUnavailable,
       )
     }

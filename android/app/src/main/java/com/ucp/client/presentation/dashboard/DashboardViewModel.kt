@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.domain.model.AppsCatalogState
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayState
@@ -11,6 +12,7 @@ import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
+import com.ucp.client.domain.repository.AudioRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
@@ -19,6 +21,7 @@ import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
+import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
@@ -34,6 +37,7 @@ import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
+import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -59,6 +63,7 @@ data class DashboardUiState(
   val mediaState: MediaState = MediaState(),
   val displayState: DisplayState = DisplayState(),
   val batteryState: BatteryState = BatteryState(),
+  val audioState: AudioState = AudioState(),
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val selectedBatteryDeviceId: String? = null,
   val isRefreshingBattery: Boolean = false,
@@ -86,6 +91,7 @@ data class DashboardUiState(
       mediaState == other.mediaState &&
       displayState == other.displayState &&
       batteryState == other.batteryState &&
+      audioState == other.audioState &&
       appsCatalog == other.appsCatalog &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
       isRefreshingBattery == other.isRefreshingBattery &&
@@ -109,6 +115,7 @@ data class DashboardUiState(
     result = 31 * result + mediaState.hashCode()
     result = 31 * result + displayState.hashCode()
     result = 31 * result + batteryState.hashCode()
+    result = 31 * result + audioState.hashCode()
     result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
     result = 31 * result + isRefreshingBattery.hashCode()
@@ -133,6 +140,7 @@ class DashboardViewModel @Inject constructor(
   private val mediaRepository: MediaRepository,
   private val displayRepository: DisplayRepository,
   private val batteryRepository: BatteryRepository,
+  private val audioRepository: AudioRepository,
   private val appsRepository: AppsRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
@@ -150,6 +158,8 @@ class DashboardViewModel @Inject constructor(
   private val getDisplayStateUseCase: GetDisplayStateUseCase,
   private val getBatteryStateUseCase: GetBatteryStateUseCase,
   private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
+  private val getAudioStateUseCase: GetAudioStateUseCase,
+  private val toggleMicMuteUseCase: ToggleMicMuteUseCase,
   private val getAppsUseCase: GetAppsUseCase,
   private val launchAppUseCase: LaunchAppUseCase,
   private val getAppIconUseCase: GetAppIconUseCase,
@@ -164,6 +174,7 @@ class DashboardViewModel @Inject constructor(
       mediaState = mediaRepository.mediaState.value,
       displayState = displayRepository.displayState.value,
       batteryState = batteryRepository.batteryState.value,
+      audioState = audioRepository.audioState.value,
       appsCatalog = appsRepository.appsCatalog.value,
     ),
   )
@@ -232,6 +243,7 @@ class DashboardViewModel @Inject constructor(
           refreshMedia()
           syncDisplaySummary()
           syncBatterySummary()
+          syncAudioSummary()
           syncAppsSummary()
         }
       }
@@ -315,6 +327,12 @@ class DashboardViewModel @Inject constructor(
         }
       }
     }
+
+    viewModelScope.launch {
+      audioRepository.audioState.collect { remoteAudio ->
+        _uiState.update { it.copy(audioState = remoteAudio) }
+      }
+    }
   }
 
   private fun syncDisplaySummary() {
@@ -376,6 +394,27 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       getAppsUseCase()
       ensurePinnedTileIconsLoaded(_uiState.value.macroTiles)
+    }
+  }
+
+  private fun syncAudioSummary() {
+    viewModelScope.launch {
+      getAudioStateUseCase()
+    }
+  }
+
+  fun toggleMicMute() {
+    viewModelScope.launch {
+      val res = toggleMicMuteUseCase()
+      _uiState.update { current ->
+        val message = if (res.success) {
+          val muted = audioRepository.audioState.value.micMuted
+          if (muted) "Microphone muted" else "Microphone unmuted"
+        } else {
+          res.error.ifBlank { "Unable to toggle microphone mute" }
+        }
+        current.copy(lastMessage = message)
+      }
     }
   }
 

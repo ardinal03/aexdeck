@@ -2,6 +2,7 @@ package com.ucp.client.presentation.dashboard
 
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.AppsCatalogState
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatteryState
@@ -19,6 +20,7 @@ import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
+import com.ucp.client.domain.repository.AudioRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
@@ -27,6 +29,7 @@ import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
+import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
@@ -42,6 +45,7 @@ import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
+import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
 import io.mockk.coEvery
@@ -76,6 +80,7 @@ class DashboardViewModelTest {
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
   private lateinit var displayFlow: MutableStateFlow<DisplayState>
   private lateinit var batteryFlow: MutableStateFlow<BatteryState>
+  private lateinit var audioFlow: MutableStateFlow<AudioState>
   private lateinit var appsFlow: MutableStateFlow<AppsCatalogState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
@@ -84,6 +89,7 @@ class DashboardViewModelTest {
   private lateinit var mediaRepo: MediaRepository
   private lateinit var displayRepo: DisplayRepository
   private lateinit var batteryRepo: BatteryRepository
+  private lateinit var audioRepo: AudioRepository
   private lateinit var appsRepo: AppsRepository
 
   @Before
@@ -96,6 +102,7 @@ class DashboardViewModelTest {
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
     displayFlow = MutableStateFlow(DisplayState(available = true, synced = true))
     batteryFlow = MutableStateFlow(BatteryState(available = true, synced = true))
+    audioFlow = MutableStateFlow(AudioState(available = true, micAvailable = true, micVolume = 80, micMuted = false, synced = true))
     appsFlow = MutableStateFlow(AppsCatalogState(available = true, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
@@ -109,6 +116,7 @@ class DashboardViewModelTest {
     mediaRepo = mockk(relaxed = true)
     displayRepo = mockk(relaxed = true)
     batteryRepo = mockk(relaxed = true)
+    audioRepo = mockk(relaxed = true)
     appsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
@@ -118,8 +126,11 @@ class DashboardViewModelTest {
     every { mediaRepo.mediaState } returns mediaFlow
     every { displayRepo.displayState } returns displayFlow
     every { batteryRepo.batteryState } returns batteryFlow
+    every { audioRepo.audioState } returns audioFlow
     every { appsRepo.appsCatalog } returns appsFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
+    coEvery { audioRepo.getAudio() } returns MacroResult(success = true)
+    coEvery { audioRepo.toggleMicMute() } returns MacroResult(success = true)
     coEvery { appsRepo.fetchApps(any()) } returns Result.success(AppsCatalogState(available = true, synced = true))
     coEvery { appsRepo.launchApp(any()) } returns MacroResult(success = true)
     coEvery { appsRepo.getAppIcon(any()) } returns null
@@ -149,6 +160,7 @@ class DashboardViewModelTest {
     mediaRepository = mediaRepo,
     displayRepository = displayRepo,
     batteryRepository = batteryRepo,
+    audioRepository = audioRepo,
     appsRepository = appsRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
@@ -166,6 +178,8 @@ class DashboardViewModelTest {
     getDisplayStateUseCase = GetDisplayStateUseCase(displayRepo),
     getBatteryStateUseCase = GetBatteryStateUseCase(batteryRepo),
     refreshBatteryStateUseCase = RefreshBatteryStateUseCase(batteryRepo),
+    getAudioStateUseCase = GetAudioStateUseCase(audioRepo),
+    toggleMicMuteUseCase = ToggleMicMuteUseCase(audioRepo),
     getAppsUseCase = GetAppsUseCase(appsRepo, macroRepo),
     launchAppUseCase = LaunchAppUseCase(appsRepo),
     getAppIconUseCase = GetAppIconUseCase(appsRepo),

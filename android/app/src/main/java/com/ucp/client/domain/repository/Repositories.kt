@@ -2,6 +2,7 @@ package com.ucp.client.domain.repository
 
 import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.AppsCatalogState
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DesktopApp
@@ -80,6 +81,20 @@ interface BatteryRepository {
   val batteryState: StateFlow<BatteryState>
   suspend fun getBattery(): MacroResult
   suspend fun refreshBattery(): MacroResult
+}
+
+interface AudioRepository {
+  val audioState: StateFlow<AudioState>
+  suspend fun getAudio(): MacroResult
+  suspend fun refreshAudio(): MacroResult
+  suspend fun setDefaultSink(sinkName: String, moveStreams: Boolean = true): MacroResult
+  suspend fun setDefaultSource(sourceName: String, moveStreams: Boolean = true): MacroResult
+  suspend fun setMicVolume(volume: Int): MacroResult
+  suspend fun toggleMicMute(): MacroResult
+  suspend fun setMicMute(muted: Boolean): MacroResult
+  suspend fun setAppVolume(streamId: Int, volume: Int): MacroResult
+  suspend fun setAppMute(streamId: Int, muted: Boolean): MacroResult
+  suspend fun moveAppSink(streamId: Int, sinkName: String): MacroResult
 }
 
 interface PreferencesRepository {

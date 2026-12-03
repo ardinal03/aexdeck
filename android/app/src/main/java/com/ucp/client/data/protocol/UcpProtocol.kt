@@ -24,6 +24,7 @@ object UcpProtocol {
   const val TYPE_MEDIA_STATE = "media_state"
   const val TYPE_DISPLAY_STATE = "display_state"
   const val TYPE_BATTERY_STATE = "battery_state"
+  const val TYPE_AUDIO_STATE = "audio_state"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
@@ -292,6 +293,96 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class AudioSinkDto(
+    val index: Int = 0,
+    val name: String = "",
+    val description: String = "",
+    @SerialName("device_type") val deviceType: String = "speaker",
+    val volume: Int = 0,
+    val muted: Boolean = false,
+    @SerialName("is_default") val isDefault: Boolean = false,
+    val state: String = "",
+  )
+
+  @Serializable
+  data class AudioSourceDto(
+    val index: Int = 0,
+    val name: String = "",
+    val description: String = "",
+    @SerialName("device_type") val deviceType: String = "mic",
+    val volume: Int = 0,
+    val muted: Boolean = false,
+    @SerialName("is_default") val isDefault: Boolean = false,
+  )
+
+  @Serializable
+  data class AudioAppStreamDto(
+    val id: Int = 0,
+    @SerialName("app_name") val appName: String = "",
+    @SerialName("stream_name") val streamName: String = "",
+    val binary: String = "",
+    @SerialName("sink_index") val sinkIndex: Int = 0,
+    @SerialName("sink_name") val sinkName: String = "",
+    val volume: Int = 0,
+    val muted: Boolean = false,
+  )
+
+  @Serializable
+  data class AudioStateDto(
+    val available: Boolean = false,
+    @SerialName("default_sink_name") val defaultSinkName: String = "",
+    @SerialName("default_source_name") val defaultSourceName: String = "",
+    @SerialName("mic_volume") val micVolume: Int = 0,
+    @SerialName("mic_muted") val micMuted: Boolean = false,
+    @SerialName("mic_available") val micAvailable: Boolean = false,
+    @SerialName("mic_in_use") val micInUse: Boolean = false,
+    @SerialName("mic_active_apps") val micActiveApps: List<String> = emptyList(),
+    val sinks: List<AudioSinkDto> = emptyList(),
+    val sources: List<AudioSourceDto> = emptyList(),
+    @SerialName("app_streams") val appStreams: List<AudioAppStreamDto> = emptyList(),
+  )
+
+  @Serializable
+  data class AudioSetDefaultSinkParamsDto(
+    @SerialName("sink_name") val sinkName: String,
+    @SerialName("move_streams") val moveStreams: Boolean = true,
+  )
+
+  @Serializable
+  data class AudioSetDefaultSourceParamsDto(
+    @SerialName("source_name") val sourceName: String,
+    @SerialName("move_streams") val moveStreams: Boolean = true,
+  )
+
+  @Serializable
+  data class AudioSetMicVolumeParamsDto(
+    val volume: Int,
+  )
+
+  @Serializable
+  data class AudioSetMicMuteParamsDto(
+    val muted: Boolean,
+  )
+
+  @Serializable
+  data class AudioSetAppVolumeParamsDto(
+    @SerialName("stream_id") val streamId: Int,
+    val volume: Int,
+  )
+
+  @Serializable
+  data class AudioSetAppMuteParamsDto(
+    @SerialName("stream_id") val streamId: Int,
+    val muted: Boolean,
+  )
+
+  @Serializable
+  data class AudioMoveAppSinkParamsDto(
+    @SerialName("stream_id") val streamId: Int,
+    @SerialName("sink_name") val sinkName: String,
+  )
+
+  @Serializable
   data class ConnectRequestPacket(
     val type: String = "",
     @SerialName("protocol_version") val protocolVersion: String = "",
@@ -514,6 +605,28 @@ object UcpProtocol {
     val el = json.parseToJsonElement(raw)
     if (el !is JsonObject || !el.containsKey("desktop_id")) return@runCatching null
     json.decodeFromJsonElement(AppLaunchResultDto.serializer(), el)
+  }.getOrNull()
+
+  fun parseAudioState(payload: JsonElement?): AudioStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("sinks") && !payload.containsKey("app_streams")) return null
+    if (payload.containsKey("displays") || payload.containsKey("devices") || payload.containsKey("has_active_player")) {
+      return null
+    }
+    return runCatching {
+      val raw = json.decodeFromJsonElement(AudioStateDto.serializer(), payload)
+      raw.copy(
+        micVolume = raw.micVolume.coerceIn(0, 100),
+        sinks = raw.sinks.map { it.copy(volume = it.volume.coerceIn(0, 100)) },
+        sources = raw.sources.map { it.copy(volume = it.volume.coerceIn(0, 100)) },
+        appStreams = raw.appStreams.map { it.copy(volume = it.volume.coerceIn(0, 100)) },
+      )
+    }.getOrNull()
+  }
+
+  fun parseAudioStateJson(raw: String): AudioStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseAudioState(el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

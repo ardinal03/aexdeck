@@ -56,12 +56,46 @@ type appLaunchParams struct {
 	DesktopID string `json:"desktop_id"`
 }
 
+type audioSetDefaultSinkParams struct {
+	SinkName    string `json:"sink_name"`
+	MoveStreams *bool  `json:"move_streams,omitempty"`
+}
+
+type audioSetDefaultSourceParams struct {
+	SourceName  string `json:"source_name"`
+	MoveStreams *bool  `json:"move_streams,omitempty"`
+}
+
+type audioSetMicVolumeParams struct {
+	Volume int `json:"volume"`
+}
+
+type audioSetMicMuteParams struct {
+	Muted bool `json:"muted"`
+}
+
+type audioSetAppVolumeParams struct {
+	StreamID int `json:"stream_id"`
+	Volume   int `json:"volume"`
+}
+
+type audioSetAppMuteParams struct {
+	StreamID int  `json:"stream_id"`
+	Muted    bool `json:"muted"`
+}
+
+type audioMoveAppSinkParams struct {
+	StreamID int    `json:"stream_id"`
+	SinkName string `json:"sink_name"`
+}
+
 type macroControllers struct {
 	volume  *VolumeController
 	media   *MediaController
 	display *DisplayController
 	battery *BatteryController
 	apps    *AppsController
+	audio   *AudioController
 }
 
 func executeMacroWithControllers(
@@ -100,6 +134,7 @@ func executeMacroWithServices(
 	displayCtrl := ctrls.display
 	batteryCtrl := ctrls.battery
 	appsCtrl := ctrls.apps
+	audioCtrl := ctrls.audio
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -426,6 +461,176 @@ func executeMacroWithServices(
 			return "", err
 		}
 		data, err := json.Marshal(res)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_get":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		state := audioCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_refresh":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		state := audioCtrl.Refresh(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_default_sink":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetDefaultSinkParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_default_sink params: %w", err)
+		}
+		move := true
+		if req.MoveStreams != nil {
+			move = *req.MoveStreams
+		}
+		state, err := audioCtrl.SetDefaultSink(ctx, req.SinkName, move)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_default_source":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetDefaultSourceParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_default_source params: %w", err)
+		}
+		move := true
+		if req.MoveStreams != nil {
+			move = *req.MoveStreams
+		}
+		state, err := audioCtrl.SetDefaultSource(ctx, req.SourceName, move)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_mic_volume":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetMicVolumeParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_mic_volume params: %w", err)
+		}
+		state, err := audioCtrl.SetMicVolume(ctx, req.Volume)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_toggle_mic_mute":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		state, err := audioCtrl.ToggleMicMute(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_mic_mute":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetMicMuteParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_mic_mute params: %w", err)
+		}
+		state, err := audioCtrl.SetMicMute(ctx, req.Muted)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_app_volume":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetAppVolumeParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_app_volume params: %w", err)
+		}
+		state, err := audioCtrl.SetAppVolume(ctx, req.StreamID, req.Volume)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_set_app_mute":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioSetAppMuteParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_set_app_mute params: %w", err)
+		}
+		state, err := audioCtrl.SetAppMute(ctx, req.StreamID, req.Muted)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "audio_move_app_sink":
+		if audioCtrl == nil {
+			return "", fmt.Errorf("audio controller unavailable")
+		}
+		var req audioMoveAppSinkParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid audio_move_app_sink params: %w", err)
+		}
+		state, err := audioCtrl.MoveAppSink(ctx, req.StreamID, req.SinkName)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
 		if err != nil {
 			return "", err
 		}

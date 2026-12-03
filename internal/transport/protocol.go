@@ -15,6 +15,7 @@ const (
 	TypeMediaState    = "media_state"
 	TypeDisplayState  = "display_state"
 	TypeBatteryState  = "battery_state"
+	TypeAudioState    = "audio_state"
 )
 
 const (
@@ -210,4 +211,50 @@ type AppLaunchResultPayload struct {
 	DesktopID string `json:"desktop_id"`
 	Name      string `json:"name"`
 	Launched  bool   `json:"launched"`
+}
+
+type AudioSinkPayload struct {
+	Index       int    `json:"index"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	DeviceType  string `json:"device_type"`
+	Volume      int    `json:"volume"`
+	Muted       bool   `json:"muted"`
+	IsDefault   bool   `json:"is_default"`
+	State       string `json:"state,omitempty"`
+}
+
+type AudioSourcePayload struct {
+	Index       int    `json:"index"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	DeviceType  string `json:"device_type"`
+	Volume      int    `json:"volume"`
+	Muted       bool   `json:"muted"`
+	IsDefault   bool   `json:"is_default"`
+}
+
+type AudioAppStreamPayload struct {
+	ID         int    `json:"id"`
+	AppName    string `json:"app_name"`
+	StreamName string `json:"stream_name,omitempty"`
+	Binary     string `json:"binary,omitempty"`
+	SinkIndex  int    `json:"sink_index"`
+	SinkName   string `json:"sink_name"`
+	Volume     int    `json:"volume"`
+	Muted      bool   `json:"muted"`
+}
+
+type AudioStatePayload struct {
+	Available         bool                    `json:"available"`
+	DefaultSinkName   string                  `json:"default_sink_name,omitempty"`
+	DefaultSourceName string                  `json:"default_source_name,omitempty"`
+	MicVolume         int                     `json:"mic_volume"`
+	MicMuted          bool                    `json:"mic_muted"`
+	MicAvailable      bool                    `json:"mic_available"`
+	MicInUse          bool                    `json:"mic_in_use"`
+	MicActiveApps     []string                `json:"mic_active_apps,omitempty"`
+	Sinks             []AudioSinkPayload      `json:"sinks"`
+	Sources           []AudioSourcePayload    `json:"sources"`
+	AppStreams        []AudioAppStreamPayload `json:"app_streams"`
 }

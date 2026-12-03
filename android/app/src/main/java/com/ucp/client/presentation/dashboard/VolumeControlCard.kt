@@ -22,8 +22,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
@@ -78,6 +83,9 @@ fun VolumeControlCard(
   onRetryUnavailable: () -> Unit,
   modifier: Modifier = Modifier,
   isDraggingVolume: Boolean = false,
+  audioState: AudioState = AudioState(),
+  onToggleMicMute: () -> Unit = {},
+  onOpenAudioStudio: () -> Unit = {},
 ) {
   val haptics = LocalHapticFeedback.current
   var isLocalDragging by remember { mutableStateOf(false) }
@@ -117,11 +125,11 @@ fun VolumeControlCard(
       .padding(horizontal = 18.dp, vertical = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Header Row: Title + Output Sink + Percentage Badge
+    // Header Row: Title + Clickable Output Sink + Quick Mic Mute + Mixer + Percentage Badge
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
@@ -130,8 +138,12 @@ fun VolumeControlCard(
           color = UcpColors.TextPrimary,
         )
         Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = volumeState.available, onClick = onOpenAudioStudio)
+            .padding(vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.SpeakerGroup,
@@ -142,6 +154,7 @@ fun VolumeControlCard(
           Text(
             text = when {
               !volumeState.available -> "Audio service unavailable"
+              audioState.activeSinkDescription.isNotBlank() -> audioState.activeSinkDescription
               volumeState.sinkName.isNotBlank() -> volumeState.sinkName
               else -> "Ubuntu Audio Output"
             },
@@ -149,11 +162,88 @@ fun VolumeControlCard(
             color = if (volumeState.available) UcpColors.TextSecondary else UcpColors.RoseError,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
+          if (volumeState.available) {
+            Icon(
+              imageVector = Icons.Rounded.ChevronRight,
+              contentDescription = "Open Audio Studio",
+              tint = UcpColors.TextMuted,
+              modifier = Modifier.size(14.dp),
+            )
+          }
         }
       }
 
       if (volumeState.available) {
+        if (audioState.synced && audioState.micAvailable) {
+          val micMuted = audioState.micMuted || audioState.micVolume == 0
+          Box(
+            modifier = Modifier
+              .size(34.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(
+                when {
+                  micMuted -> UcpColors.RoseError.copy(alpha = 0.16f)
+                  audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.16f)
+                  else -> UcpColors.SlateBg
+                },
+              )
+              .border(
+                width = 1.dp,
+                color = when {
+                  micMuted -> UcpColors.RoseError.copy(alpha = 0.55f)
+                  audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.6f)
+                  else -> UcpColors.SlateBorder
+                },
+                shape = RoundedCornerShape(10.dp),
+              )
+              .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleMicMute()
+              },
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+              contentDescription = if (micMuted) "Unmute microphone" else "Mute microphone",
+              tint = when {
+                micMuted -> UcpColors.RoseError
+                audioState.micInUse -> UcpColors.EmeraldConnected
+                else -> UcpColors.TextSecondary
+              },
+              modifier = Modifier.size(17.dp),
+            )
+            if (audioState.micInUse) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(4.dp)
+                  .size(6.dp)
+                  .clip(CircleShape)
+                  .background(if (micMuted) UcpColors.AmberPending else UcpColors.EmeraldConnected),
+              )
+            }
+          }
+        }
+
+        Box(
+          modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(UcpColors.SlateBg)
+            .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenAudioStudio),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = "Open Audio Studio",
+            tint = UcpColors.TextSecondary,
+            modifier = Modifier.size(17.dp),
+          )
+        }
+
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(10.dp))

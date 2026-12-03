@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`.
 
 ## Handshake & Mutual Authentication
 
@@ -89,6 +89,14 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     - `apps_refresh` — forces full XDG `.desktop` rescan (excluding `NoDisplay`, `Hidden`, `Terminal=true`, `ConsoleOnly`, non-GNOME `OnlyShowIn`/`NotShowIn`, missing `TryExec`/`Exec` binaries, and self-entry), re-reads GNOME favorites, rebuilds icon index, and returns fresh catalog JSON.
     - `app_get_icon` (`{"icon_id":"<16-hex>"}`) — resolves and rasterizes the native PNG/SVG icon to `96×96` PNG (`{"icon_id":"<16-hex>","mime_type":"image/png","data_base64":"..."}`, cached in host LRU).
     - `app_launch` (`{"desktop_id":"google-chrome.desktop"}`) — strictly validates `desktop_id` against the host's discovered `.desktop` allowlist, launches via `gio launch` (fallback `gtk-launch`), and returns `{"desktop_id":"...","name":"...","launched":true}`.
+  - Audio Studio & Mic actions:
+    - `audio_get` / `audio_refresh` — returns cached or freshly queried `audio_state` JSON in `output`.
+    - `audio_set_default_sink` (`{"sink_name":"...","move_streams":true}`) — switches default PipeWire/PulseAudio output and optionally moves active playback streams.
+    - `audio_set_default_source` (`{"source_name":"...","move_streams":true}`) — switches default microphone and optionally moves active recording streams.
+    - `audio_set_mic_volume` (`{"volume":0..100}`) — sets default microphone gain (auto-mutes at `0`, unmutes `> 0`).
+    - `audio_toggle_mic_mute` / `audio_set_mic_mute` (`{"muted":bool}`) — toggles or sets default microphone mute state.
+    - `audio_set_app_volume` (`{"stream_id":1382,"volume":0..100}`) & `audio_set_app_mute` (`{"stream_id":1382,"muted":bool}`) — controls per-app playback stream volume and mute.
+    - `audio_move_app_sink` (`{"stream_id":1382,"sink_name":"..."}`) — routes an individual playback stream to a chosen output sink.
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**
@@ -175,5 +183,28 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
       "experimental_enabled": false,
       "missing_devices": []
     }
+  }
+  ```
+- **`audio_state` (Host → Client push):**
+  Sent on session start and PipeWire/PulseAudio `pactl subscribe` events (`sink`, `source`, `sink-input`, `source-output`, `server`):
+  ```json
+  {
+    "available": true,
+    "default_sink_name": "alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo",
+    "default_source_name": "bluez_input.78:C1:1D:C0:83:4C",
+    "mic_volume": 80,
+    "mic_muted": false,
+    "mic_available": true,
+    "mic_in_use": true,
+    "mic_active_apps": ["Google Chrome"],
+    "sinks": [
+      {"index": 965, "name": "...", "description": "USB PnP Audio Device Analog Stereo", "device_type": "usb", "volume": 65, "muted": false, "is_default": true, "state": "RUNNING"}
+    ],
+    "sources": [
+      {"index": 1139, "name": "...", "description": "Galaxy Buds3 FE", "device_type": "bluetooth", "volume": 80, "muted": false, "is_default": true}
+    ],
+    "app_streams": [
+      {"id": 1382, "app_name": "Google Chrome", "stream_name": "Playback", "binary": "chrome", "sink_index": 965, "sink_name": "...", "volume": 75, "muted": false}
+    ]
   }
   ```

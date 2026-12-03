@@ -37,6 +37,7 @@ type Background struct {
 	displayCtrl  *DisplayController
 	batteryCtrl  *BatteryController
 	appsCtrl     *AppsController
+	audioCtrl    *AudioController
 	cancelBg     context.CancelFunc
 }
 
@@ -155,6 +156,11 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	})
 	b.batteryCtrl.SetGalaxyBudsProvider(NewGalaxyBudsBatteryMonitor())
 	b.appsCtrl = NewAppsController(NewXDGAppsBackend())
+	b.audioCtrl = NewAudioController(NewPactlAudioBackend(), func(state transport.AudioStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeAudioState, state)
+		}
+	})
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -195,6 +201,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.batteryCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeBatteryState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, audioCmdTimeout)
+				defer cancel()
+				state := b.audioCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeAudioState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -209,6 +221,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				display: b.displayCtrl,
 				battery: b.batteryCtrl,
 				apps:    b.appsCtrl,
+				audio:   b.audioCtrl,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
@@ -222,6 +235,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.mediaCtrl.StartWatcher(bgCtx)
 	b.displayCtrl.StartWatcher(bgCtx)
 	b.batteryCtrl.StartWatcher(bgCtx)
+	b.audioCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)
