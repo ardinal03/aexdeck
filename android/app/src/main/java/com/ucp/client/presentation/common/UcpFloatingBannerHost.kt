@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,13 +93,17 @@ private fun FloatingBannerPill(
   val density = LocalDensity.current
   val dismissThresholdPx = with(density) { 48.dp.toPx() }
   val dismissVelocityThresholdPx = with(density) { 600.dp.toPx() }
+  val targetHorizontalDismissPx = with(density) { 500.dp.toPx() }
+  val targetVerticalDismissPx = with(density) { 200.dp.toPx() }
 
   val offsetX = remember { Animatable(0f) }
   val offsetY = remember { Animatable(0f) }
+  var isDismissing by remember { mutableStateOf(false) }
 
   LaunchedEffect(banner.id) {
     offsetX.snapTo(0f)
     offsetY.snapTo(0f)
+    isDismissing = false
   }
 
   val shape = RoundedCornerShape(14.dp)
@@ -114,7 +119,11 @@ private fun FloatingBannerPill(
   }
 
   val dragDistance = hypot(offsetX.value, offsetY.value)
-  val dragAlpha = (1f - (dragDistance / (dismissThresholdPx * 3f))).coerceIn(0.35f, 1f)
+  val dragAlpha = if (isDismissing) {
+    (1f - (dragDistance / (dismissThresholdPx * 2.5f))).coerceIn(0f, 1f)
+  } else {
+    (1f - (dragDistance / (dismissThresholdPx * 3f))).coerceIn(0.35f, 1f)
+  }
 
   Box(
     modifier = Modifier
@@ -126,24 +135,44 @@ private fun FloatingBannerPill(
         val velocityTracker = VelocityTracker()
         detectDragGestures(
           onDragStart = {
+            if (isDismissing) return@detectDragGestures
             lockedHorizontal = null
             velocityTracker.resetTracking()
           },
           onDragCancel = {
+            if (isDismissing) return@detectDragGestures
             coroutineScope.launch {
               launch { offsetX.animateTo(0f, animationSpec = spring()) }
               launch { offsetY.animateTo(0f, animationSpec = spring()) }
             }
           },
           onDragEnd = {
+            if (isDismissing) return@detectDragGestures
             val velocity = velocityTracker.calculateVelocity()
-            val shouldDismiss = abs(offsetX.value) >= dismissThresholdPx ||
-              offsetY.value >= dismissThresholdPx ||
-              (lockedHorizontal == true && abs(velocity.x) >= dismissVelocityThresholdPx) ||
-              (lockedHorizontal == false && velocity.y >= dismissVelocityThresholdPx)
+            val isHorizontalDismiss = (lockedHorizontal == true && abs(velocity.x) >= dismissVelocityThresholdPx) ||
+              (lockedHorizontal != false && abs(offsetX.value) >= dismissThresholdPx)
+            val isVerticalDismiss = (lockedHorizontal == false && velocity.y >= dismissVelocityThresholdPx) ||
+              (lockedHorizontal != true && offsetY.value >= dismissThresholdPx)
+            val shouldDismiss = isHorizontalDismiss || isVerticalDismiss
 
             if (shouldDismiss) {
-              currentOnDismiss()
+              isDismissing = true
+              coroutineScope.launch {
+                val targetX = when {
+                  isHorizontalDismiss && offsetX.value >= 0f -> targetHorizontalDismissPx
+                  isHorizontalDismiss && offsetX.value < 0f -> -targetHorizontalDismissPx
+                  else -> offsetX.value
+                }
+                val targetY = when {
+                  isVerticalDismiss -> targetVerticalDismissPx
+                  else -> offsetY.value
+                }
+                val animX = launch { offsetX.animateTo(targetX, animationSpec = tween(durationMillis = 160)) }
+                val animY = launch { offsetY.animateTo(targetY, animationSpec = tween(durationMillis = 160)) }
+                animX.join()
+                animY.join()
+                currentOnDismiss()
+              }
             } else {
               coroutineScope.launch {
                 launch { offsetX.animateTo(0f, animationSpec = spring()) }
@@ -152,6 +181,7 @@ private fun FloatingBannerPill(
             }
           },
           onDrag = { change, dragAmount ->
+            if (isDismissing) return@detectDragGestures
             change.consume()
             velocityTracker.addPosition(change.uptimeMillis, change.position)
             if (lockedHorizontal == null) {
