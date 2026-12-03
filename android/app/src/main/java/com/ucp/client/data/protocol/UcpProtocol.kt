@@ -22,6 +22,7 @@ object UcpProtocol {
   const val TYPE_MACRO_RESP = "macro_resp"
   const val TYPE_VOLUME_STATE = "volume_state"
   const val TYPE_MEDIA_STATE = "media_state"
+  const val TYPE_DISPLAY_STATE = "display_state"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
@@ -156,6 +157,48 @@ object UcpProtocol {
   @Serializable
   data class MediaGetArtworkParamsDto(
     @SerialName("artwork_id") val artworkId: String,
+  )
+
+  @Serializable
+  data class DisplayInfoDto(
+    val id: String = "",
+    val name: String = "",
+    val connector: String = "",
+    @SerialName("is_builtin") val isBuiltin: Boolean = false,
+    val brightness: Int = 0,
+    val available: Boolean = false,
+    val backend: String = "",
+    @SerialName("unavailable_reason") val unavailableReason: String = "",
+  )
+
+  @Serializable
+  data class NightLightStateDto(
+    val supported: Boolean = false,
+    val enabled: Boolean = false,
+    val active: Boolean = false,
+    val temperature: Int = 2700,
+    @SerialName("min_temperature") val minTemperature: Int = 1700,
+    @SerialName("max_temperature") val maxTemperature: Int = 6500,
+  )
+
+  @Serializable
+  data class DisplayStateDto(
+    val available: Boolean = false,
+    val displays: List<DisplayInfoDto> = emptyList(),
+    @SerialName("night_light") val nightLight: NightLightStateDto = NightLightStateDto(),
+  )
+
+  @Serializable
+  data class DisplaySetBrightnessParamsDto(
+    @SerialName("display_id") val displayId: String = "",
+    val target: String = "",
+    val brightness: Int,
+  )
+
+  @Serializable
+  data class DisplaySetNightLightParamsDto(
+    val enabled: Boolean? = null,
+    val temperature: Int? = null,
   )
 
   @Serializable
@@ -306,6 +349,32 @@ object UcpProtocol {
     val el = json.parseToJsonElement(raw)
     if (el !is JsonObject || !el.containsKey("data_base64")) return@runCatching null
     json.decodeFromJsonElement(MediaArtworkDto.serializer(), el)
+  }.getOrNull()
+
+  fun parseDisplayState(payload: JsonElement?): DisplayStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("displays") && !payload.containsKey("night_light")) return null
+    return runCatching {
+      val raw = json.decodeFromJsonElement(DisplayStateDto.serializer(), payload)
+      raw.copy(
+        displays = raw.displays.map { d ->
+          d.copy(brightness = d.brightness.coerceIn(0, 100))
+        },
+        nightLight = raw.nightLight.copy(
+          minTemperature = raw.nightLight.minTemperature.coerceAtLeast(1000),
+          maxTemperature = raw.nightLight.maxTemperature.coerceAtLeast(raw.nightLight.minTemperature),
+          temperature = raw.nightLight.temperature.coerceIn(
+            raw.nightLight.minTemperature.coerceAtLeast(1000),
+            raw.nightLight.maxTemperature.coerceAtLeast(raw.nightLight.minTemperature.coerceAtLeast(1000)),
+          ),
+        ),
+      )
+    }.getOrNull()
+  }
+
+  fun parseDisplayStateJson(raw: String): DisplayStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseDisplayState(el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

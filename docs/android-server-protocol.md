@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`.
 
 ## Handshake & Mutual Authentication
 
@@ -76,6 +76,11 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     - `media_seek_relative` (`{"offset_us": -10000000 | 10000000}`) — relative seek clamped safely to `[0, duration_us]` when duration is known.
     - `media_select_player` (`{"player_id":"org.mpris.MediaPlayer2.<name>"}`) — switches active target session when multiple players exist.
     - `media_get_artwork` (`{"artwork_id":"<hex>"}`) — fetches cached/resolved thumbnail (`{"artwork_id":"<hex>","mime_type":"image/jpeg","data_base64":"..."}`).
+  - Display actions:
+    - `display_get` — returns current cached `display_state` JSON in `output`.
+    - `display_refresh` — re-reads monitors, built-in backlight, external DDC/CI brightness, and Night Light state; broadcasts and returns fresh `display_state`.
+    - `display_set_brightness` (`{"display_id":"builtin:eDP-1","brightness":70}` or `{"target":"all","brightness":40}`) — sets brightness (`0..100`) for one display or all controllable displays; broadcasts and returns updated `display_state`.
+    - `display_set_night_light` (`{"enabled":true,"temperature":2700}`) — toggles GNOME Night Light (with immediate daytime activation/restore) and/or sets color temperature (`1700..6500`); broadcasts and returns updated `display_state`.
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**
@@ -104,5 +109,32 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     "players": [
       {"player_id": "org.mpris.MediaPlayer2.spotify", "player_name": "Spotify", "playback_status": "Playing"}
     ]
+  }
+  ```
+- **`display_state` (Host → Client push):**
+  Sent on session start and GNOME/Mutter D-Bus events (`PropertiesChanged` on `org.gnome.Mutter.DisplayConfig` / `org.gnome.SettingsDaemon.Color`, `MonitorsChanged`):
+  ```json
+  {
+    "available": true,
+    "displays": [
+      {
+        "id": "builtin:eDP-1",
+        "name": "Built-in display",
+        "connector": "eDP-1",
+        "is_builtin": true,
+        "brightness": 70,
+        "available": true,
+        "backend": "mutter",
+        "unavailable_reason": ""
+      }
+    ],
+    "night_light": {
+      "supported": true,
+      "enabled": false,
+      "active": false,
+      "temperature": 2700,
+      "min_temperature": 1700,
+      "max_temperature": 6500
+    }
   }
   ```

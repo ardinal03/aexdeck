@@ -4,6 +4,7 @@ import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
@@ -51,10 +52,20 @@ interface MediaRepository {
   suspend fun getArtwork(artworkId: String): MediaArtwork?
 }
 
+interface DisplayRepository {
+  val displayState: StateFlow<DisplayState>
+  suspend fun getDisplay(): MacroResult
+  suspend fun refreshDisplay(): MacroResult
+  suspend fun setDisplayBrightness(displayId: String, brightness: Int): MacroResult
+  suspend fun setAllBrightness(brightness: Int): MacroResult
+  suspend fun setNightLight(enabled: Boolean? = null, temperature: Int? = null): MacroResult
+}
+
 interface PreferencesRepository {
   val preferences: Flow<AppPreferences>
   suspend fun setDevMode(enabled: Boolean)
   suspend fun setManualAddress(address: String)
+  suspend fun setLinkDisplays(enabled: Boolean)
 }
 
 interface SavedHostRepository {

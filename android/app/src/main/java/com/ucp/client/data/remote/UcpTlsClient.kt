@@ -7,10 +7,13 @@ import com.ucp.client.data.protocol.FrameCodec
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.DisplayInfo
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.NightLightState
 import com.ucp.client.domain.model.VolumeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,6 +74,9 @@ class UcpTlsClient @Inject constructor(
 
   private val _mediaState = MutableStateFlow(MediaState())
   val mediaState: StateFlow<MediaState> = _mediaState.asStateFlow()
+
+  private val _displayState = MutableStateFlow(DisplayState())
+  val displayState: StateFlow<DisplayState> = _displayState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -217,6 +223,7 @@ class UcpTlsClient @Inject constructor(
     lastConnectedAtMs = System.currentTimeMillis()
     _volumeState.value = VolumeState()
     _mediaState.value = MediaState()
+    _displayState.value = DisplayState()
     _state.value = ConnectionState.Connected(host, resp.hostId)
     Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
     startReaderLoop(tlsSocket)
@@ -243,6 +250,7 @@ class UcpTlsClient @Inject constructor(
               if (result.success && result.output.isNotBlank()) {
                 UcpProtocol.parseVolumeStateJson(result.output)?.let(::publishVolumeDto)
                 UcpProtocol.parseMediaStateJson(result.output)?.let(::publishMediaDto)
+                UcpProtocol.parseDisplayStateJson(result.output)?.let(::publishDisplayDto)
               }
               pendingMacro?.complete(result)
             }
@@ -251,6 +259,9 @@ class UcpTlsClient @Inject constructor(
             }
             UcpProtocol.TYPE_MEDIA_STATE -> {
               UcpProtocol.parseMediaState(env.payload)?.let(::publishMediaDto)
+            }
+            UcpProtocol.TYPE_DISPLAY_STATE -> {
+              UcpProtocol.parseDisplayState(env.payload)?.let(::publishDisplayDto)
             }
           }
         }
@@ -306,6 +317,33 @@ class UcpTlsClient @Inject constructor(
           playbackStatus = MediaPlaybackStatus.fromWire(p.playbackStatus),
         )
       },
+      synced = true,
+    )
+  }
+
+  private fun publishDisplayDto(dto: UcpProtocol.DisplayStateDto) {
+    _displayState.value = DisplayState(
+      available = dto.available,
+      displays = dto.displays.map { d ->
+        DisplayInfo(
+          id = d.id,
+          name = d.name,
+          connector = d.connector,
+          isBuiltin = d.isBuiltin,
+          brightness = d.brightness.coerceIn(0, 100),
+          available = d.available,
+          backend = d.backend,
+          unavailableReason = d.unavailableReason,
+        )
+      },
+      nightLight = NightLightState(
+        supported = dto.nightLight.supported,
+        enabled = dto.nightLight.enabled,
+        active = dto.nightLight.active,
+        temperature = dto.nightLight.temperature,
+        minTemperature = dto.nightLight.minTemperature,
+        maxTemperature = dto.nightLight.maxTemperature,
+      ),
       synced = true,
     )
   }

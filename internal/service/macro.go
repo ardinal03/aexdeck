@@ -37,17 +37,38 @@ type mediaGetArtworkParams struct {
 	ArtworkID string `json:"artwork_id"`
 }
 
+type displaySetBrightnessParams struct {
+	DisplayID  string `json:"display_id"`
+	Target     string `json:"target"`
+	Brightness int    `json:"brightness"`
+}
+
+type displaySetNightLightParams struct {
+	Enabled     *bool `json:"enabled,omitempty"`
+	Temperature *int  `json:"temperature,omitempty"`
+}
+
 func executeMacroWithControllers(
 	action, macroID string,
 	params json.RawMessage,
 	volumeCtrl *VolumeController,
 	mediaCtrl *MediaController,
 ) (string, error) {
+	return executeMacroWithAllControllers(action, macroID, params, volumeCtrl, mediaCtrl, nil)
+}
+
+func executeMacroWithAllControllers(
+	action, macroID string,
+	params json.RawMessage,
+	volumeCtrl *VolumeController,
+	mediaCtrl *MediaController,
+	displayCtrl *DisplayController,
+) (string, error) {
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	switch strings.TrimSpace(action) {
@@ -225,6 +246,64 @@ func executeMacroWithControllers(
 			return "", err
 		}
 		data, err := json.Marshal(art)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "display_get":
+		if displayCtrl == nil {
+			return "", fmt.Errorf("display controller unavailable")
+		}
+		state := displayCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "display_refresh":
+		if displayCtrl == nil {
+			return "", fmt.Errorf("display controller unavailable")
+		}
+		state := displayCtrl.Refresh(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "display_set_brightness":
+		if displayCtrl == nil {
+			return "", fmt.Errorf("display controller unavailable")
+		}
+		var req displaySetBrightnessParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid display_set_brightness params: %w", err)
+		}
+		state, err := displayCtrl.SetBrightness(ctx, req.DisplayID, req.Target, req.Brightness)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "display_set_night_light":
+		if displayCtrl == nil {
+			return "", fmt.Errorf("display controller unavailable")
+		}
+		var req displaySetNightLightParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid display_set_night_light params: %w", err)
+		}
+		state, err := displayCtrl.SetNightLight(ctx, req.Enabled, req.Temperature)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
 		if err != nil {
 			return "", err
 		}

@@ -2,14 +2,18 @@ package com.ucp.client.presentation.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
+import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
@@ -43,6 +47,7 @@ data class DashboardUiState(
   val volumeState: VolumeState = VolumeState(),
   val isDraggingVolume: Boolean = false,
   val mediaState: MediaState = MediaState(),
+  val displayState: DisplayState = DisplayState(),
   val mediaArtworkBytes: ByteArray? = null,
   val mediaArtworkBytesId: String = "",
   val pendingMediaSeekSeconds: Int = 0,
@@ -60,6 +65,7 @@ data class DashboardUiState(
       volumeState == other.volumeState &&
       isDraggingVolume == other.isDraggingVolume &&
       mediaState == other.mediaState &&
+      displayState == other.displayState &&
       (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
       mediaArtworkBytesId == other.mediaArtworkBytesId &&
       pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
@@ -76,6 +82,7 @@ data class DashboardUiState(
     result = 31 * result + volumeState.hashCode()
     result = 31 * result + isDraggingVolume.hashCode()
     result = 31 * result + mediaState.hashCode()
+    result = 31 * result + displayState.hashCode()
     result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
     result = 31 * result + mediaArtworkBytesId.hashCode()
     result = 31 * result + pendingMediaSeekSeconds
@@ -93,6 +100,7 @@ class DashboardViewModel @Inject constructor(
   private val connectionRepository: ConnectionRepository,
   private val macroRepository: MacroRepository,
   private val mediaRepository: MediaRepository,
+  private val displayRepository: DisplayRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -106,6 +114,7 @@ class DashboardViewModel @Inject constructor(
   private val mediaSeekRelativeUseCase: MediaSeekRelativeUseCase,
   private val selectMediaPlayerUseCase: SelectMediaPlayerUseCase,
   private val getMediaArtworkUseCase: GetMediaArtworkUseCase,
+  private val getDisplayStateUseCase: GetDisplayStateUseCase,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
@@ -114,6 +123,7 @@ class DashboardViewModel @Inject constructor(
       isLocalNetworkAvailable = connectionRepository.isLocalNetworkAvailable.value,
       volumeState = macroRepository.volumeState.value,
       mediaState = mediaRepository.mediaState.value,
+      displayState = displayRepository.displayState.value,
     ),
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -146,7 +156,9 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       macroRepository.ensureDefaultTiles()
       macroRepository.observeMacroTiles().collect { tiles ->
-        _uiState.update { it.copy(macroTiles = tiles.toImmutableList()) }
+        _uiState.update { current ->
+          current.copy(macroTiles = applyDynamicTileSubtitles(tiles, current.displayState).toImmutableList())
+        }
       }
     }
 
@@ -166,6 +178,7 @@ class DashboardViewModel @Inject constructor(
         if (state is ConnectionState.Connected) {
           refreshVolume()
           refreshMedia()
+          syncDisplaySummary()
         }
       }
     }
@@ -202,6 +215,37 @@ class DashboardViewModel @Inject constructor(
           current.copy(mediaState = remoteMedia)
         }
         syncMediaArtwork(remoteMedia)
+      }
+    }
+
+    viewModelScope.launch {
+      displayRepository.displayState.collect { remoteDisplay ->
+        _uiState.update { current ->
+          current.copy(
+            displayState = remoteDisplay,
+            macroTiles = applyDynamicTileSubtitles(current.macroTiles, remoteDisplay).toImmutableList(),
+          )
+        }
+      }
+    }
+  }
+
+  private fun syncDisplaySummary() {
+    viewModelScope.launch {
+      getDisplayStateUseCase()
+    }
+  }
+
+  private fun applyDynamicTileSubtitles(
+    tiles: List<MacroTile>,
+    displayState: DisplayState,
+  ): List<MacroTile> {
+    val liveSubtitle = displayState.dashboardSubtitle()
+    return tiles.map { tile ->
+      if (tile.id == UcpDatabase.DISPLAY_TILE_ID || tile.action == UcpDatabase.ACTION_OPEN_DISPLAY) {
+        tile.copy(subtitle = liveSubtitle)
+      } else {
+        tile
       }
     }
   }

@@ -18,6 +18,7 @@ import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
@@ -26,6 +27,7 @@ import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
+import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.repository.PreferencesRepository
@@ -105,6 +107,12 @@ class MacroRepositoryImpl @Inject constructor(
       macroTileDao.upsertAll(UcpDatabase.DEFAULT_TILES)
     } else {
       macroTileDao.deleteById(UcpDatabase.OBSOLETE_MEDIA_TILE_ID)
+      macroTileDao.activateTile(
+        id = UcpDatabase.DISPLAY_TILE_ID,
+        title = "Display",
+        subtitle = "Brightness & Night Light",
+        action = UcpDatabase.ACTION_OPEN_DISPLAY,
+      )
     }
   }
 
@@ -215,6 +223,55 @@ class MediaRepositoryImpl @Inject constructor(
 }
 
 @Singleton
+class DisplayRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+) : DisplayRepository {
+  override val displayState: StateFlow<DisplayState> = tlsClient.displayState
+
+  override suspend fun getDisplay(): MacroResult =
+    tlsClient.sendMacro(macroId = "display-get", action = "display_get")
+
+  override suspend fun refreshDisplay(): MacroResult =
+    tlsClient.sendMacro(macroId = "display-refresh", action = "display_refresh")
+
+  override suspend fun setDisplayBrightness(displayId: String, brightness: Int): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "display-set-brightness",
+      action = "display_set_brightness",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.DisplaySetBrightnessParamsDto(
+          displayId = displayId,
+          brightness = brightness.coerceIn(0, 100),
+        ),
+      ),
+    )
+
+  override suspend fun setAllBrightness(brightness: Int): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "display-set-brightness-all",
+      action = "display_set_brightness",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.DisplaySetBrightnessParamsDto(
+          target = "all",
+          brightness = brightness.coerceIn(0, 100),
+        ),
+      ),
+    )
+
+  override suspend fun setNightLight(enabled: Boolean?, temperature: Int?): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "display-set-night-light",
+      action = "display_set_night_light",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.DisplaySetNightLightParamsDto(
+          enabled = enabled,
+          temperature = temperature,
+        ),
+      ),
+    )
+}
+
+@Singleton
 class PreferencesRepositoryImpl @Inject constructor(
   private val dataSource: AppPreferencesDataSource,
 ) : PreferencesRepository {
@@ -223,6 +280,8 @@ class PreferencesRepositoryImpl @Inject constructor(
   override suspend fun setDevMode(enabled: Boolean) = dataSource.setDevMode(enabled)
 
   override suspend fun setManualAddress(address: String) = dataSource.setManualAddress(address)
+
+  override suspend fun setLinkDisplays(enabled: Boolean) = dataSource.setLinkDisplays(enabled)
 }
 
 @Singleton

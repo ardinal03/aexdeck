@@ -34,6 +34,7 @@ type Background struct {
 	store        *identity.Store
 	volumeCtrl   *VolumeController
 	mediaCtrl    *MediaController
+	displayCtrl  *DisplayController
 	cancelBg     context.CancelFunc
 }
 
@@ -138,6 +139,13 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeMediaState, state)
 		}
 	})
+	displayBackend := NewDBusDisplayBackend()
+	externalBackend := NewHybridExternalDisplayBackend(NewDDCUtilBackend(), displayBackend)
+	b.displayCtrl = NewDisplayController(displayBackend, externalBackend, dir, func(state transport.DisplayStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeDisplayState, state)
+		}
+	})
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -166,6 +174,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.mediaCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeMediaState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, displayRefreshTimeout)
+				defer cancel()
+				state := b.displayCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeDisplayState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -174,7 +188,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
-			output, err := executeMacroWithControllers(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl, b.mediaCtrl)
+			output, err := executeMacroWithAllControllers(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl, b.mediaCtrl, b.displayCtrl)
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
 			}
@@ -185,6 +199,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.connManager = connmanager.NewManager(hostIdent, store, callbacks)
 	b.volumeCtrl.StartWatcher(bgCtx)
 	b.mediaCtrl.StartWatcher(bgCtx)
+	b.displayCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)

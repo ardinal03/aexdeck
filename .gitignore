@@ -4,6 +4,9 @@
 
 # Task & AI Agent Artifacts
 .artifacts/
+.agents/
+/.agents/
+.claude/
 
 # JetBrains IDEs (Android Studio / IntelliJ / GoLand)
 .idea/
@@ -16,17 +19,46 @@ out/
 .vscode/
 *.code-workspace
 *.swp
+*.swo
 *~
 .DS_Store
 Thumbs.db
+.directory
 
 # ------------------------------------------
 # Build & Distribution Artifacts
 # ------------------------------------------
 build/
+/build/
 dist/
+/dist/
+bin/
+/bin/
 packaging/root/
 *.deb
+*.tar.gz
+*.tgz
+
+# ------------------------------------------
+# Go / Backend
+# ------------------------------------------
+ubuntu-control-panel
+/ubuntu-control-panel
+backend/bin/
+backend/ubuntu-control-panel
+*.exe
+*.exe?
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.prof
+coverage.out
+coverage.txt
+coverage.html
+c.out
+vendor/
 
 # ------------------------------------------
 # Android / Kotlin / Gradle
@@ -45,6 +77,9 @@ android/local.properties
 android/captures/
 android/.cxx/
 android/.externalNativeBuild/
+captures/
+.cxx/
+.externalNativeBuild/
 *.hprof
 
 # Android generated outputs & keys
@@ -57,20 +92,6 @@ android/.externalNativeBuild/
 *.jks
 
 # ------------------------------------------
-# Go / Backend
-# ------------------------------------------
-backend/bin/
-backend/ubuntu-control-panel
-*.exe
-*.exe?
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-*.prof
-
-# ------------------------------------------
 # Environment & Logs
 # ------------------------------------------
 .env
@@ -79,7 +100,7 @@ backend/ubuntu-control-panel
 *.log
 *.pem
 *.key
+*.crt
 known_devices.json
 host_identity.key
 agent.json
-/.agents/

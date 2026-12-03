@@ -3,19 +3,33 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/build.sh
 rm -rf packaging/root
-mkdir -p packaging/root/DEBIAN packaging/root/usr/bin packaging/root/usr/share/applications packaging/root/etc/xdg/autostart
+mkdir -p packaging/root/DEBIAN packaging/root/usr/bin packaging/root/usr/share/applications packaging/root/etc/xdg/autostart packaging/root/lib/udev/rules.d packaging/root/etc/modules-load.d
 cp build/ubuntu-control-panel packaging/root/usr/bin/ubuntu-control-panel
 chmod 0755 packaging/root/usr/bin/ubuntu-control-panel
 cp packaging/ubuntu-control-panel.desktop packaging/root/usr/share/applications/ubuntu-control-panel.desktop
 cp packaging/ubuntu-control-panel-autostart.desktop packaging/root/etc/xdg/autostart/ubuntu-control-panel.desktop
+cp packaging/60-ubuntu-control-panel-i2c.rules packaging/root/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules
+cp packaging/ubuntu-control-panel-i2c.conf packaging/root/etc/modules-load.d/ubuntu-control-panel-i2c.conf
 cat > packaging/root/DEBIAN/postinst <<'EOF'
 #!/bin/sh
 set -e
 chmod 755 /usr/bin/ubuntu-control-panel
 chmod 644 /usr/share/applications/ubuntu-control-panel.desktop
 chmod 644 /etc/xdg/autostart/ubuntu-control-panel.desktop
+chmod 644 /lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules
+chmod 644 /etc/modules-load.d/ubuntu-control-panel-i2c.conf
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
+fi
+if ! getent group i2c >/dev/null 2>&1; then
+  groupadd --system i2c || true
+fi
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe i2c-dev || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules || true
+  udevadm trigger --subsystem-match=i2c-dev || true
 fi
 # Never launch a GTK user-session daemon as root during dpkg configure.
 rm -f /run/ubuntu-control-panel.was-running

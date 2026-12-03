@@ -24,6 +24,7 @@ class AppPreferencesDataSource @Inject constructor(
     AppPreferences(
       devMode = prefs[KEY_DEV_MODE] ?: true,
       manualAddress = prefs[KEY_MANUAL_ADDRESS] ?: "",
+      linkDisplays = prefs[KEY_LINK_DISPLAYS] ?: true,
     )
   }
 
@@ -35,8 +36,13 @@ class AppPreferencesDataSource @Inject constructor(
     context.ucpDataStore.edit { it[KEY_MANUAL_ADDRESS] = address }
   }
 
+  suspend fun setLinkDisplays(enabled: Boolean) {
+    context.ucpDataStore.edit { it[KEY_LINK_DISPLAYS] = enabled }
+  }
+
   private companion object {
     val KEY_DEV_MODE = booleanPreferencesKey("dev_mode")
     val KEY_MANUAL_ADDRESS = stringPreferencesKey("manual_address")
+    val KEY_LINK_DISPLAYS = booleanPreferencesKey("link_displays")
   }
 }

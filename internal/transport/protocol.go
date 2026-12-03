@@ -13,6 +13,7 @@ const (
 	TypeMacroResp     = "macro_resp"
 	TypeVolumeState   = "volume_state"
 	TypeMediaState    = "media_state"
+	TypeDisplayState  = "display_state"
 )
 
 const (
@@ -111,4 +112,30 @@ type MediaArtworkPayload struct {
 	ArtworkID  string `json:"artwork_id"`
 	MimeType   string `json:"mime_type"`
 	DataBase64 string `json:"data_base64"`
+}
+
+type DisplayInfoPayload struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Connector         string `json:"connector,omitempty"`
+	IsBuiltin         bool   `json:"is_builtin"`
+	Brightness        int    `json:"brightness"`
+	Available         bool   `json:"available"`
+	Backend           string `json:"backend,omitempty"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+}
+
+type NightLightStatePayload struct {
+	Supported      bool `json:"supported"`
+	Enabled        bool `json:"enabled"`
+	Active         bool `json:"active"`
+	Temperature    int  `json:"temperature"`
+	MinTemperature int  `json:"min_temperature"`
+	MaxTemperature int  `json:"max_temperature"`
+}
+
+type DisplayStatePayload struct {
+	Available  bool                   `json:"available"`
+	Displays   []DisplayInfoPayload   `json:"displays"`
+	NightLight NightLightStatePayload `json:"night_light"`
 }

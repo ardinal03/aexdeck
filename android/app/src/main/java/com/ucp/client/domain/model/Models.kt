@@ -108,9 +108,75 @@ data class MediaArtwork(
   }
 }
 
+data class DisplayInfo(
+  val id: String,
+  val name: String,
+  val connector: String = "",
+  val isBuiltin: Boolean = false,
+  val brightness: Int = 50,
+  val available: Boolean = true,
+  val backend: String = "",
+  val unavailableReason: String = "",
+)
+
+data class NightLightState(
+  val supported: Boolean = false,
+  val enabled: Boolean = false,
+  val active: Boolean = false,
+  val temperature: Int = 2700,
+  val minTemperature: Int = 1700,
+  val maxTemperature: Int = 6500,
+)
+
+data class DisplayState(
+  val available: Boolean = false,
+  val displays: List<DisplayInfo> = emptyList(),
+  val nightLight: NightLightState = NightLightState(),
+  val synced: Boolean = false,
+) {
+  val controllableDisplays: List<DisplayInfo>
+    get() = displays.filter { it.available }
+
+  val hasMultipleDisplays: Boolean
+    get() = displays.size >= 2
+
+  val masterBrightness: Int
+    get() {
+      val list = controllableDisplays
+      if (list.isEmpty()) return 0
+      return (list.sumOf { it.brightness.coerceIn(0, 100) }.toFloat() / list.size).toInt().coerceIn(0, 100)
+    }
+
+  fun dashboardSubtitle(): String {
+    if (!synced) return "Brightness & Night Light"
+    if (!available && displays.isEmpty()) return "Unavailable"
+
+    val controllable = controllableDisplays
+    val nightSuffix = if (nightLight.enabled || nightLight.active) " · Night" else ""
+
+    return when {
+      displays.size >= 2 -> {
+        val levelPart = if (controllable.isNotEmpty()) " · ${masterBrightness}%" else ""
+        "${displays.size} displays$levelPart$nightSuffix"
+      }
+      displays.size == 1 -> {
+        val single = displays.first()
+        val label = if (single.isBuiltin) "Laptop" else single.name.ifBlank { "External" }
+        val levelPart = if (single.available) " · ${single.brightness}%" else " · Unavailable"
+        "$label$levelPart$nightSuffix"
+      }
+      nightLight.supported -> {
+        if (nightLight.enabled || nightLight.active) "Night Light · ${nightLight.temperature}K" else "Night Light"
+      }
+      else -> "Unavailable"
+    }
+  }
+}
+
 data class AppPreferences(
   val devMode: Boolean = true,
   val manualAddress: String = "",
+  val linkDisplays: Boolean = true,
 ) {
   val udpDiscoveryPort: Int get() = if (devMode) 18444 else 8444
   val defaultTcpPort: Int get() = if (devMode) 18443 else 8443

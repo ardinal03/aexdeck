@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
@@ -75,12 +76,20 @@ import sh.calvin.reorderable.rememberReorderableLazyGridState
 fun DashboardScreen(
   windowWidthSizeClass: WindowWidthSizeClass,
   onOpenPairingManage: () -> Unit,
+  onOpenDisplay: () -> Unit,
   onManualDisconnect: () -> Unit,
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val connected = state.connectionState as? ConnectionState.Connected
   val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
+  val handleTileClick: (MacroTile) -> Unit = { tile ->
+    if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_DISPLAY || tile.id == UcpDatabase.DISPLAY_TILE_ID)) {
+      onOpenDisplay()
+    } else {
+      viewModel.executeTile(tile)
+    }
+  }
 
   Scaffold(
     containerColor = UcpColors.SlateBg,
@@ -200,7 +209,7 @@ fun DashboardScreen(
             tiles = state.macroTiles,
             columns = 3,
             executingTileId = state.executingTileId,
-            onExecute = viewModel::executeTile,
+            onExecute = handleTileClick,
             onReorder = viewModel::reorderTiles,
             modifier = Modifier.weight(1f),
           )
@@ -232,7 +241,7 @@ fun DashboardScreen(
           onSelectMediaPlayer = viewModel::selectMediaPlayer,
           onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
           onRetryMediaUnavailable = viewModel::refreshMedia,
-          onExecuteTile = viewModel::executeTile,
+          onExecuteTile = handleTileClick,
           onReorderTiles = viewModel::reorderTiles,
           modifier = Modifier.weight(1f),
         )

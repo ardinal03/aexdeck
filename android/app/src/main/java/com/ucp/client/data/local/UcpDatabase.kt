@@ -65,6 +65,9 @@ interface MacroTileDao {
   @Query("DELETE FROM macro_tiles WHERE id = :id")
   suspend fun deleteById(id: String)
 
+  @Query("UPDATE macro_tiles SET title = :title, subtitle = :subtitle, action = :action, enabled = 1 WHERE id = :id")
+  suspend fun activateTile(id: String, title: String, subtitle: String, action: String)
+
   @Transaction
   suspend fun updateOrder(orderedIds: List<String>) {
     orderedIds.forEachIndexed { index, id ->
@@ -86,6 +89,8 @@ abstract class UcpDatabase : RoomDatabase() {
     const val DB_NAME = "ucp_client.db"
 
     const val OBSOLETE_MEDIA_TILE_ID = "slot-media"
+    const val DISPLAY_TILE_ID = "slot-display"
+    const val ACTION_OPEN_DISPLAY = "open_display"
 
     val DEFAULT_TILES: List<MacroTileEntity> = listOf(
       MacroTileEntity(
@@ -98,13 +103,13 @@ abstract class UcpDatabase : RoomDatabase() {
         enabled = true,
       ),
       MacroTileEntity(
-        id = "slot-display",
+        id = DISPLAY_TILE_ID,
         title = "Display",
-        subtitle = "Coming soon",
-        action = "",
+        subtitle = "Brightness & Night Light",
+        action = ACTION_OPEN_DISPLAY,
         iconKey = "display",
         position = 1,
-        enabled = false,
+        enabled = true,
       ),
       MacroTileEntity(
         id = "slot-custom",

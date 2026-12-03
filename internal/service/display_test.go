@@ -1,0 +1,525 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"ubuntu-control-panel/internal/transport"
+)
+
+type fakeDisplaySystemBackend struct {
+	mu                       sync.Mutex
+	monitors                 []MonitorDescriptor
+	backlights               []BuiltinBacklightSnapshot
+	nightLight               NightLightSnapshot
+	setBuiltinCalls          []struct{ conn string; pct int }
+	setBuiltinDelay          time.Duration
+	setScheduleCalls         []NightLightSchedule
+	clearedDisabledUntilTmrw bool
+	eventCh                  chan DisplayEventKind
+}
+
+func newFakeDisplaySystemBackend() *fakeDisplaySystemBackend {
+	return &fakeDisplaySystemBackend{
+		monitors: []MonitorDescriptor{
+			{
+				Connector:   "eDP-1",
+				Vendor:      "BOE",
+				Product:     "0x0900",
+				DisplayName: "Built-in display",
+				IsBuiltin:   true,
+				Active:      true,
+			},
+			{
+				Connector:   "DP-1",
+				Vendor:      "MSI",
+				Product:     "MSI MD241P",
+				Serial:      "PA5H011600346",
+				DisplayName: `Microstep 24"`,
+				IsBuiltin:   false,
+				Active:      true,
+			},
+		},
+		backlights: []BuiltinBacklightSnapshot{
+			{
+				Connector: "eDP-1",
+				Active:    true,
+				Min:       655,
+				Max:       65535,
+				Value:     33095, // ~50%
+				Backend:   "mutter",
+				Available: true,
+			},
+		},
+		nightLight: NightLightSnapshot{
+			Supported:   true,
+			Enabled:     false,
+			Active:      false,
+			Temperature: 2700,
+			Schedule: NightLightSchedule{
+				Automatic: false,
+				From:      20.0,
+				To:        6.0,
+			},
+		},
+		eventCh: make(chan DisplayEventKind, 16),
+	}
+}
+
+func (f *fakeDisplaySystemBackend) GetMonitors(ctx context.Context) ([]MonitorDescriptor, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]MonitorDescriptor, len(f.monitors))
+	copy(cp, f.monitors)
+	return cp, nil
+}
+
+func (f *fakeDisplaySystemBackend) GetBuiltinBacklights(ctx context.Context) ([]BuiltinBacklightSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]BuiltinBacklightSnapshot, len(f.backlights))
+	copy(cp, f.backlights)
+	return cp, nil
+}
+
+func (f *fakeDisplaySystemBackend) SetBuiltinBrightness(ctx context.Context, connector string, percent int) error {
+	f.mu.Lock()
+	delay := f.setBuiltinDelay
+	f.mu.Unlock()
+
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setBuiltinCalls = append(f.setBuiltinCalls, struct{ conn string; pct int }{conn: connector, pct: percent})
+	for i := range f.backlights {
+		if f.backlights[i].Connector == connector {
+			f.backlights[i].Value = percentToRaw(percent, f.backlights[i].Min, f.backlights[i].Max)
+		}
+	}
+	return nil
+}
+
+func (f *fakeDisplaySystemBackend) GetNightLight(ctx context.Context) (NightLightSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nightLight, nil
+}
+
+func (f *fakeDisplaySystemBackend) SetNightLightEnabled(ctx context.Context, enabled bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nightLight.Enabled = enabled
+	f.nightLight.Active = enabled && isFullDaySchedule(f.nightLight.Schedule)
+	return nil
+}
+
+func (f *fakeDisplaySystemBackend) SetNightLightTemperature(ctx context.Context, temperature int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nightLight.Temperature = temperature
+	return nil
+}
+
+func (f *fakeDisplaySystemBackend) SetNightLightSchedule(ctx context.Context, schedule NightLightSchedule) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nightLight.Schedule = schedule
+	f.setScheduleCalls = append(f.setScheduleCalls, schedule)
+	return nil
+}
+
+func (f *fakeDisplaySystemBackend) ClearNightLightDisabledUntilTomorrow(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clearedDisabledUntilTmrw = true
+	return nil
+}
+
+func (f *fakeDisplaySystemBackend) Subscribe(ctx context.Context, onEvent func(DisplayEventKind)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-f.eventCh:
+			onEvent(ev)
+		}
+	}
+}
+
+type fakeExternalDisplayBackend struct {
+	mu          sync.Mutex
+	detectCalls int32
+	brightness  map[string]int
+	setCalls    []struct{ id string; pct int }
+}
+
+func newFakeExternalDisplayBackend() *fakeExternalDisplayBackend {
+	return &fakeExternalDisplayBackend{
+		brightness: map[string]int{"ext:DP-1": 65},
+	}
+}
+
+func (f *fakeExternalDisplayBackend) DetectExternal(ctx context.Context, monitors []MonitorDescriptor) ([]transport.DisplayInfoPayload, error) {
+	atomic.AddInt32(&f.detectCalls, 1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]transport.DisplayInfoPayload, 0, len(monitors))
+	for _, mon := range monitors {
+		id := externalDisplayID(mon.Connector)
+		out = append(out, transport.DisplayInfoPayload{
+			ID:         id,
+			Name:       externalDisplayName(mon),
+			Connector:  mon.Connector,
+			IsBuiltin:  false,
+			Brightness: f.brightness[id],
+			Available:  true,
+			Backend:    "ddcutil",
+		})
+	}
+	return out, nil
+}
+
+func (f *fakeExternalDisplayBackend) SetExternalBrightness(ctx context.Context, displayID string, percent int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.brightness[displayID] = percent
+	f.setCalls = append(f.setCalls, struct{ id string; pct int }{id: displayID, pct: percent})
+	return nil
+}
+
+func TestBrightnessRawPercentMapping(t *testing.T) {
+	// Mutter safe floor: min=655, max=65535 -> 0% must stay at 655 (never pitch-black 0).
+	if got := percentToRaw(0, 655, 65535); got != 655 {
+		t.Fatalf("expected 0%% -> 655, got %d", got)
+	}
+	if got := percentToRaw(100, 655, 65535); got != 65535 {
+		t.Fatalf("expected 100%% -> 65535, got %d", got)
+	}
+	if got := percentToRaw(-10, 655, 65535); got != 655 {
+		t.Fatalf("expected clamped -10%% -> 655, got %d", got)
+	}
+	if got := percentToRaw(150, 655, 65535); got != 65535 {
+		t.Fatalf("expected clamped 150%% -> 65535, got %d", got)
+	}
+
+	if got := rawToPercent(655, 655, 65535); got != 0 {
+		t.Fatalf("expected 655 -> 0%%, got %d", got)
+	}
+	if got := rawToPercent(65535, 655, 65535); got != 100 {
+		t.Fatalf("expected 65535 -> 100%%, got %d", got)
+	}
+	mid := percentToRaw(50, 655, 65535)
+	if got := rawToPercent(mid, 655, 65535); got != 50 {
+		t.Fatalf("expected round-trip 50%% -> %d -> 50%%, got %d", mid, got)
+	}
+}
+
+func TestParseMutterBacklightVariant(t *testing.T) {
+	v := dbus.MakeVariant([]interface{}{
+		uint32(7),
+		[]map[string]dbus.Variant{
+			{
+				"connector": dbus.MakeVariant("eDP-1"),
+				"active":    dbus.MakeVariant(true),
+				"min":       dbus.MakeVariant(int32(655)),
+				"max":       dbus.MakeVariant(int32(65535)),
+				"value":     dbus.MakeVariant(int32(20119)),
+			},
+		},
+	})
+
+	serial, snaps, err := parseMutterBacklightVariant(v)
+	if err != nil {
+		t.Fatalf("parseMutterBacklightVariant failed: %v", err)
+	}
+	if serial != 7 {
+		t.Fatalf("expected serial 7, got %d", serial)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
+	}
+	if snaps[0].Connector != "eDP-1" || snaps[0].Min != 655 || snaps[0].Max != 65535 || snaps[0].Value != 20119 || !snaps[0].Available {
+		t.Fatalf("unexpected snapshot: %+v", snaps[0])
+	}
+}
+
+func TestDisplayControllerRefreshAndOrder(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	// Add an inactive clamshell monitor that should be omitted.
+	sys.monitors = append(sys.monitors, MonitorDescriptor{
+		Connector:   "HDMI-A-1",
+		Product:     "Disconnected TV",
+		DisplayName: "TV",
+		IsBuiltin:   false,
+		Active:      false,
+	})
+
+	ctrl := NewDisplayController(sys, nil, t.TempDir(), nil)
+	state := ctrl.GetState(context.Background())
+
+	if !state.Available {
+		t.Fatalf("expected display state available")
+	}
+	if len(state.Displays) != 2 {
+		t.Fatalf("expected 2 active displays, got %d: %+v", len(state.Displays), state.Displays)
+	}
+	// Built-in must be sorted first.
+	if state.Displays[0].ID != "builtin:eDP-1" || !state.Displays[0].IsBuiltin || !state.Displays[0].Available || state.Displays[0].Brightness != 50 {
+		t.Fatalf("unexpected built-in display: %+v", state.Displays[0])
+	}
+	// Without Phase 2 extBackend, external monitor is reported cleanly as unavailable.
+	if state.Displays[1].ID != "ext:DP-1" || state.Displays[1].Name != "MSI MD241P" || state.Displays[1].Available || state.Displays[1].UnavailableReason != DisplayUnavailableDDCUtilMissing {
+		t.Fatalf("unexpected external display: %+v", state.Displays[1])
+	}
+}
+
+func TestDisplayControllerSetBrightnessSingleAndAll(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	ext := newFakeExternalDisplayBackend()
+	var broadcasts []transport.DisplayStatePayload
+	ctrl := NewDisplayController(sys, ext, t.TempDir(), func(s transport.DisplayStatePayload) {
+		broadcasts = append(broadcasts, s)
+	})
+
+	ctx := context.Background()
+	// Set single built-in display.
+	state, err := ctrl.SetBrightness(ctx, "builtin:eDP-1", "", 80)
+	if err != nil {
+		t.Fatalf("SetBrightness built-in failed: %v", err)
+	}
+	if state.Displays[0].Brightness != 80 {
+		t.Fatalf("expected built-in brightness 80, got %d", state.Displays[0].Brightness)
+	}
+	if state.Displays[1].Brightness != 65 {
+		t.Fatalf("expected external brightness unchanged at 65, got %d", state.Displays[1].Brightness)
+	}
+
+	// Set all displays uniformly (Link ON / Quick Preset).
+	state, err = ctrl.SetBrightness(ctx, "", "all", 40)
+	if err != nil {
+		t.Fatalf("SetBrightness all failed: %v", err)
+	}
+	for _, d := range state.Displays {
+		if d.Brightness != 40 {
+			t.Fatalf("expected %s brightness 40, got %d", d.ID, d.Brightness)
+		}
+	}
+	if len(broadcasts) < 2 {
+		t.Fatalf("expected broadcasts on state changes, got %d", len(broadcasts))
+	}
+}
+
+func TestDisplayControllerLatestWinsCoalescing(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	sys.setBuiltinDelay = 35 * time.Millisecond
+	ctrl := NewDisplayController(sys, nil, t.TempDir(), nil)
+	ctx := context.Background()
+	_ = ctrl.GetState(ctx)
+
+	var wg sync.WaitGroup
+	for _, level := range []int{10, 20, 30, 40, 50, 75} {
+		wg.Add(1)
+		go func(v int) {
+			defer wg.Done()
+			_, _ = ctrl.SetBrightness(ctx, "builtin:eDP-1", "", v)
+		}(level)
+		time.Sleep(3 * time.Millisecond)
+	}
+	wg.Wait()
+
+	sys.mu.Lock()
+	calls := len(sys.setBuiltinCalls)
+	last := sys.setBuiltinCalls[calls-1].pct
+	sys.mu.Unlock()
+
+	if calls >= 6 {
+		t.Fatalf("expected coalescing to drop intermediate writes, got %d calls", calls)
+	}
+	if last != 75 {
+		t.Fatalf("expected final coalesced value 75, got %d", last)
+	}
+}
+
+func TestDisplayControllerNightLightDaytimeOverrideAndRestoreAcrossRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	sys := newFakeDisplaySystemBackend()
+	ctrl := NewDisplayController(sys, nil, stateDir, nil)
+	ctx := context.Background()
+
+	on := true
+	temp := 3100
+	state, err := ctrl.SetNightLight(ctx, &on, &temp)
+	if err != nil {
+		t.Fatalf("SetNightLight ON failed: %v", err)
+	}
+	if !state.NightLight.Enabled || !state.NightLight.Active || state.NightLight.Temperature != 3100 {
+		t.Fatalf("unexpected night light state after ON: %+v", state.NightLight)
+	}
+	if !sys.clearedDisabledUntilTmrw {
+		t.Fatalf("expected DisabledUntilTomorrow to be cleared")
+	}
+	if !isFullDaySchedule(sys.nightLight.Schedule) {
+		t.Fatalf("expected full-day schedule override, got %+v", sys.nightLight.Schedule)
+	}
+	overrideFile := filepath.Join(stateDir, nightLightOverrideFilename)
+	if _, err := os.Stat(overrideFile); err != nil {
+		t.Fatalf("expected persisted override file at %s: %v", overrideFile, err)
+	}
+
+	// Simulate host restart with a brand-new DisplayController loading the persisted backup.
+	restarted := NewDisplayController(sys, nil, stateDir, nil)
+	off := false
+	state, err = restarted.SetNightLight(ctx, &off, nil)
+	if err != nil {
+		t.Fatalf("SetNightLight OFF after restart failed: %v", err)
+	}
+	if state.NightLight.Enabled || state.NightLight.Active {
+		t.Fatalf("expected night light OFF, got %+v", state.NightLight)
+	}
+	if sys.nightLight.Schedule.Automatic != false || sys.nightLight.Schedule.From != 20.0 || sys.nightLight.Schedule.To != 6.0 {
+		t.Fatalf("expected original 20:00-06:00 schedule restored, got %+v", sys.nightLight.Schedule)
+	}
+	if _, err := os.Stat(overrideFile); !os.IsNotExist(err) {
+		t.Fatalf("expected override file cleaned up after restore")
+	}
+}
+
+func TestDisplayMacrosDispatch(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	ext := newFakeExternalDisplayBackend()
+	ctrl := NewDisplayController(sys, ext, t.TempDir(), nil)
+
+	out, err := executeMacroWithAllControllers("display_get", "d1", nil, nil, nil, ctrl)
+	if err != nil {
+		t.Fatalf("display_get failed: %v", err)
+	}
+	var got transport.DisplayStatePayload
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal display_get: %v", err)
+	}
+	if len(got.Displays) != 2 {
+		t.Fatalf("expected 2 displays from display_get, got %d", len(got.Displays))
+	}
+
+	out, err = executeMacroWithAllControllers("display_set_brightness", "d2", json.RawMessage(`{"target":"all","brightness":15}`), nil, nil, ctrl)
+	if err != nil {
+		t.Fatalf("display_set_brightness failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal display_set_brightness: %v", err)
+	}
+	if got.Displays[0].Brightness != 15 || got.Displays[1].Brightness != 15 {
+		t.Fatalf("expected all displays at 15%%, got %+v", got.Displays)
+	}
+
+	out, err = executeMacroWithAllControllers("display_set_night_light", "d3", json.RawMessage(`{"enabled":true,"temperature":2500}`), nil, nil, ctrl)
+	if err != nil {
+		t.Fatalf("display_set_night_light failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal display_set_night_light: %v", err)
+	}
+	if !got.NightLight.Enabled || got.NightLight.Temperature != 2500 {
+		t.Fatalf("unexpected night light output: %+v", got.NightLight)
+	}
+
+	_, err = executeMacroWithAllControllers("display_refresh", "d4", nil, nil, nil, ctrl)
+	if err != nil {
+		t.Fatalf("display_refresh failed: %v", err)
+	}
+	if atomic.LoadInt32(&ext.detectCalls) < 2 {
+		t.Fatalf("expected display_refresh to re-probe external displays")
+	}
+}
+
+func TestDisplayWatcherBroadcastsOnEvents(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	ext := newFakeExternalDisplayBackend()
+	notifyCh := make(chan transport.DisplayStatePayload, 8)
+	ctrl := NewDisplayController(sys, ext, t.TempDir(), func(s transport.DisplayStatePayload) {
+		notifyCh <- s
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctrl.StartWatcher(ctx)
+
+	// Wait for initial refresh broadcast.
+	select {
+	case <-notifyCh:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for initial watcher broadcast")
+	}
+
+	// Simulate external brightness key press on laptop.
+	sys.mu.Lock()
+	sys.backlights[0].Value = percentToRaw(90, 655, 65535)
+	sys.mu.Unlock()
+	sys.eventCh <- DisplayEventBacklightChanged
+
+	select {
+	case updated := <-notifyCh:
+		if updated.Displays[0].Brightness != 90 {
+			t.Fatalf("expected watcher sync to 90%%, got %d", updated.Displays[0].Brightness)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for backlight change broadcast")
+	}
+}
+
+func TestSysfsBacklightFallbackSafeFloor(t *testing.T) {
+	dir := t.TempDir()
+	blDir := filepath.Join(dir, "amdgpu_bl0")
+	if err := os.MkdirAll(blDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(blDir, "max_brightness"), []byte("1000\n"), 0644); err != nil {
+		t.Fatalf("write max_brightness: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(blDir, "brightness"), []byte("500\n"), 0644); err != nil {
+		t.Fatalf("write brightness: %v", err)
+	}
+
+	backend := &DBusDisplayBackend{backlightDir: dir}
+	snaps, err := backend.getSysfsBacklights()
+	if err != nil {
+		t.Fatalf("getSysfsBacklights failed: %v", err)
+	}
+	if len(snaps) != 1 || snaps[0].Min != 10 || snaps[0].Max != 1000 || snaps[0].Value != 500 || snaps[0].Backend != "sysfs" {
+		t.Fatalf("unexpected sysfs snapshot: %+v", snaps)
+	}
+}
+
+func TestLiveDBusDisplayBackendReadOnly(t *testing.T) {
+	if os.Getenv("UCP_LIVE_DISPLAY_TEST") != "1" {
+		t.Skip("set UCP_LIVE_DISPLAY_TEST=1 to run live read-only GNOME D-Bus verification")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), displayRefreshTimeout)
+	defer cancel()
+
+	backend := NewDBusDisplayBackend()
+	extBackend := NewHybridExternalDisplayBackend(NewDDCUtilBackend(), backend)
+	ctrl := NewDisplayController(backend, extBackend, t.TempDir(), nil)
+	state := ctrl.Refresh(ctx)
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	t.Logf("Live display_state:\n%s", string(raw))
+	if !state.Available {
+		t.Fatalf("expected live display state to be available")
+	}
+	if len(state.Displays) == 0 {
+		t.Fatalf("expected at least 1 live display")
+	}
+}

@@ -2,6 +2,7 @@ package com.ucp.client.presentation.dashboard
 
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
@@ -10,9 +11,11 @@ import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.ConnectionRepository
+import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
@@ -55,11 +58,13 @@ class DashboardViewModelTest {
   private lateinit var networkFlow: MutableStateFlow<Boolean>
   private lateinit var volumeFlow: MutableStateFlow<VolumeState>
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
+  private lateinit var displayFlow: MutableStateFlow<DisplayState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
   private lateinit var macroRepo: MacroRepository
   private lateinit var mediaRepo: MediaRepository
+  private lateinit var displayRepo: DisplayRepository
 
   @Before
   fun setUp() {
@@ -69,6 +74,7 @@ class DashboardViewModelTest {
     networkFlow = MutableStateFlow(true)
     volumeFlow = MutableStateFlow(VolumeState(volume = 60, muted = false, available = true, lastNonZeroVolume = 60, synced = true))
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
+    displayFlow = MutableStateFlow(DisplayState(available = true, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
@@ -79,12 +85,15 @@ class DashboardViewModelTest {
     connectionRepo = mockk(relaxed = true)
     macroRepo = mockk(relaxed = true)
     mediaRepo = mockk(relaxed = true)
+    displayRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { macroRepo.volumeState } returns volumeFlow
     every { macroRepo.observeMacroTiles() } returns tilesFlow
     every { mediaRepo.mediaState } returns mediaFlow
+    every { displayRepo.displayState } returns displayFlow
+    coEvery { displayRepo.getDisplay() } returns MacroResult(success = true)
     coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
     coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.toggleMute() } returns MacroResult(success = true)
@@ -106,6 +115,7 @@ class DashboardViewModelTest {
     connectionRepository = connectionRepo,
     macroRepository = macroRepo,
     mediaRepository = mediaRepo,
+    displayRepository = displayRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
@@ -119,6 +129,7 @@ class DashboardViewModelTest {
     mediaSeekRelativeUseCase = MediaSeekRelativeUseCase(mediaRepo),
     selectMediaPlayerUseCase = SelectMediaPlayerUseCase(mediaRepo),
     getMediaArtworkUseCase = GetMediaArtworkUseCase(mediaRepo),
+    getDisplayStateUseCase = GetDisplayStateUseCase(displayRepo),
   )
 
   @Test

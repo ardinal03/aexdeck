@@ -13,6 +13,7 @@ Single-binary Go desktop daemon for Ubuntu GNOME (Wayland/X11) with AppIndicator
 | Run (dev) | `./scripts/run.sh` | Builds and runs foreground with `UCP_DEV=1` |
 | Restart (dev) | `./scripts/restart.sh` | Stops prior dev instance, launches background (`UCP_DEV=1`) |
 | Build `.deb` | `./scripts/package.sh` | Outputs `dist/ubuntu-control-panel_<ver>_<arch>.deb` |
+| Setup DDC/CI (external monitor) | `sudo ./scripts/setup-ddcutil.sh` | Installs `ddcutil` + `i2c-dev` udev rule (`uaccess`) for non-root external brightness |
 | Build Android APK | `cd android && ./gradlew testDebugUnitTest assembleDebug` | Outputs `android/app/build/outputs/apk/debug/app-debug.apk` |
 
 Runtime env overrides: `UCP_DEV=1` (isolated dev dirs/ports), `UCP_HTTPS_PORT=<port>`.
@@ -41,3 +42,4 @@ Read only what your task needs:
 | `docs/startup-spec.md` | App lifecycle, tray/GTK3 rules, dev vs prod isolation, `.deb` packaging |
 | `docs/connection-management-spec.md` | Discovery, Ed25519 pairing/trust, transport priority, UI requirements |
 | `docs/android-server-protocol.md` | Wire protocol (`ucp-1`), framing, JSON schemas, signing canonical strings |
+| `docs/display-control-spec.md` | Multi-monitor brightness (Mutter + DDC/CI), quick presets, GNOME Night Light |

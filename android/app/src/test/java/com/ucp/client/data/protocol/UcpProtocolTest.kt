@@ -175,4 +175,56 @@ class UcpProtocolTest {
       ),
     )
   }
+
+  @Test
+  fun displayStateParserIsMutuallyExclusiveAndClampsValues() {
+    val displayJson = """
+      {
+        "available": true,
+        "displays": [
+          {
+            "id": "builtin:eDP-1",
+            "name": "Built-in display",
+            "connector": "eDP-1",
+            "is_builtin": true,
+            "brightness": 120,
+            "available": true,
+            "backend": "mutter"
+          },
+          {
+            "id": "ext:DP-1",
+            "name": "MSI MD241P",
+            "connector": "DP-1",
+            "is_builtin": false,
+            "brightness": -5,
+            "available": false,
+            "backend": "ddcutil",
+            "unavailable_reason": "ddcutil_missing"
+          }
+        ],
+        "night_light": {
+          "supported": true,
+          "enabled": true,
+          "active": true,
+          "temperature": 2700,
+          "min_temperature": 1700,
+          "max_temperature": 6500
+        }
+      }
+    """.trimIndent()
+
+    assertNull(UcpProtocol.parseVolumeStateJson(displayJson))
+    assertNull(UcpProtocol.parseMediaStateJson(displayJson))
+
+    val parsed = UcpProtocol.parseDisplayStateJson(displayJson)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.available)
+    assertEquals(2, parsed.displays.size)
+    assertEquals(100, parsed.displays[0].brightness)
+    assertEquals(0, parsed.displays[1].brightness)
+    assertEquals("ddcutil_missing", parsed.displays[1].unavailableReason)
+    assertTrue(parsed.nightLight.supported)
+    assertTrue(parsed.nightLight.enabled)
+    assertEquals(2700, parsed.nightLight.temperature)
+  }
 }

@@ -4,6 +4,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Depends: libc6 (>= 2.34), libgtk-3-0, libayatana-appindicator3-1, avahi-daemon
+Recommends: ddcutil
 Maintainer: Ubuntu Control Panel <maintainer@example.invalid>
 Description: Ubuntu Control Panel background starter engine
  A silent, background-first Ubuntu desktop application with a GTK3 GUI,

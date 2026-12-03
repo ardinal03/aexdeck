@@ -15,6 +15,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.presentation.dashboard.DashboardScreen
+import com.ucp.client.presentation.display.DisplayScreen
 import com.ucp.client.presentation.pairing.PairingScreen
 import com.ucp.client.presentation.session.AppSessionViewModel
 import kotlinx.serialization.Serializable
@@ -24,6 +25,9 @@ data class PairingRoute(val manageMode: Boolean = false)
 
 @Serializable
 data object DashboardRoute
+
+@Serializable
+data object DisplayRoute
 
 @Composable
 fun UcpNavHost(
@@ -37,8 +41,9 @@ fun UcpNavHost(
   // Auto-return to PairingScreen whenever an active session disconnects or drops.
   LaunchedEffect(connectionState) {
     if (connectionState is ConnectionState.Disconnected) {
-      val onDashboard = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true
-      if (onDashboard) {
+      val onSessionScreen = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true ||
+        backStackEntry?.destination?.hasRoute<DisplayRoute>() == true
+      if (onSessionScreen) {
         navController.navigate(PairingRoute(manageMode = false)) {
           popUpTo(0) { inclusive = true }
           launchSingleTop = true
@@ -89,7 +94,21 @@ fun UcpNavHost(
             launchSingleTop = true
           }
         },
+        onOpenDisplay = {
+          navController.navigate(DisplayRoute) {
+            launchSingleTop = true
+          }
+        },
         onManualDisconnect = sessionViewModel::markManualDisconnect,
+      )
+    }
+
+    composable<DisplayRoute> {
+      DisplayScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        onNavigateBack = {
+          navController.popBackStack()
+        },
       )
     }
   }

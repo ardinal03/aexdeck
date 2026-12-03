@@ -1,0 +1,930 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ubuntu-control-panel/internal/transport"
+)
+
+const (
+	displayCmdTimeout              = 4 * time.Second
+	displayRefreshTimeout          = 12 * time.Second
+	displayEventDebounce           = 80 * time.Millisecond
+	displayMonitorsChangedDebounce = 500 * time.Millisecond
+
+	nightLightMinTemp     = 1700
+	nightLightMaxTemp     = 6500
+	nightLightDefaultTemp = 2700
+	nightLightFullDayFrom = 0.0
+	nightLightFullDayTo   = 23.99
+
+	nightLightOverrideFilename = "display_night_light_schedule.json"
+)
+
+const (
+	DisplayUnavailableDDCUtilMissing = "ddcutil_missing"
+	DisplayUnavailableI2CPermission  = "i2c_permission_denied"
+	DisplayUnavailableDDCUnsupported = "ddc_unsupported"
+	DisplayUnavailableDDCError       = "ddc_error"
+	DisplayUnavailableBacklight      = "backlight_unavailable"
+)
+
+type DisplayEventKind int
+
+const (
+	DisplayEventBacklightChanged DisplayEventKind = iota
+	DisplayEventMonitorsChanged
+	DisplayEventNightLightChanged
+)
+
+// MonitorDescriptor represents a physical display reported by the compositor (e.g. Mutter).
+type MonitorDescriptor struct {
+	Connector   string
+	Vendor      string
+	Product     string
+	Serial      string
+	DisplayName string
+	IsBuiltin   bool
+	Active      bool
+}
+
+// BuiltinBacklightSnapshot represents the current hardware backlight state for a built-in panel.
+type BuiltinBacklightSnapshot struct {
+	Connector string
+	Active    bool
+	Min       int
+	Max       int
+	Value     int
+	Backend   string
+	Available bool
+}
+
+// NightLightSchedule holds GNOME Night Light scheduling settings.
+type NightLightSchedule struct {
+	Automatic bool    `json:"automatic"`
+	From      float64 `json:"from"`
+	To        float64 `json:"to"`
+}
+
+// NightLightSnapshot represents the current GNOME Night Light state.
+type NightLightSnapshot struct {
+	Supported   bool
+	Enabled     bool
+	Active      bool
+	Temperature int
+	Schedule    NightLightSchedule
+}
+
+// DisplaySystemBackend abstracts GNOME/Mutter D-Bus, sysfs fallback, and Night Light controls.
+type DisplaySystemBackend interface {
+	GetMonitors(ctx context.Context) ([]MonitorDescriptor, error)
+	GetBuiltinBacklights(ctx context.Context) ([]BuiltinBacklightSnapshot, error)
+	SetBuiltinBrightness(ctx context.Context, connector string, percent int) error
+	GetNightLight(ctx context.Context) (NightLightSnapshot, error)
+	SetNightLightEnabled(ctx context.Context, enabled bool) error
+	SetNightLightTemperature(ctx context.Context, temperature int) error
+	SetNightLightSchedule(ctx context.Context, schedule NightLightSchedule) error
+	ClearNightLightDisabledUntilTomorrow(ctx context.Context) error
+	Subscribe(ctx context.Context, onEvent func(DisplayEventKind)) error
+}
+
+// ExternalDisplayBackend abstracts external monitor DDC/CI detection and brightness control (Phase 2).
+type ExternalDisplayBackend interface {
+	DetectExternal(ctx context.Context, monitors []MonitorDescriptor) ([]transport.DisplayInfoPayload, error)
+	SetExternalBrightness(ctx context.Context, displayID string, percent int) error
+}
+
+type nightLightScheduleOverride struct {
+	Active   bool               `json:"active"`
+	Original NightLightSchedule `json:"original"`
+}
+
+// DisplayController manages built-in and external display brightness, GNOME Night Light,
+// latest-wins brightness updates, and real-time display_state broadcasts.
+type DisplayController struct {
+	mu                 sync.Mutex
+	sysBackend         DisplaySystemBackend
+	extBackend         ExternalDisplayBackend
+	stateDir           string
+	onChange           func(transport.DisplayStatePayload)
+	synced             bool
+	currentState       transport.DisplayStatePayload
+	lastPublished      *transport.DisplayStatePayload
+	nightLightOverride *nightLightScheduleOverride
+
+	workerMu sync.Mutex
+	workers  map[string]*brightnessWorker
+}
+
+type brightnessWorker struct {
+	mu      sync.Mutex
+	pending *brightnessJob
+	running bool
+}
+
+type brightnessJob struct {
+	percent int
+	done    []chan error
+}
+
+func NewDisplayController(
+	sysBackend DisplaySystemBackend,
+	extBackend ExternalDisplayBackend,
+	stateDir string,
+	onChange func(transport.DisplayStatePayload),
+) *DisplayController {
+	ctrl := &DisplayController{
+		sysBackend: sysBackend,
+		extBackend: extBackend,
+		stateDir:   stateDir,
+		onChange:   onChange,
+		workers:    make(map[string]*brightnessWorker),
+		currentState: transport.DisplayStatePayload{
+			Available: false,
+			Displays:  []transport.DisplayInfoPayload{},
+			NightLight: transport.NightLightStatePayload{
+				MinTemperature: nightLightMinTemp,
+				MaxTemperature: nightLightMaxTemp,
+			},
+		},
+	}
+	ctrl.loadNightLightOverrideLocked()
+	return ctrl
+}
+
+// GetState returns the cached synchronized display state, performing an initial sync if needed.
+func (c *DisplayController) GetState(ctx context.Context) transport.DisplayStatePayload {
+	c.mu.Lock()
+	if c.synced {
+		state := cloneDisplayState(c.currentState)
+		c.mu.Unlock()
+		return state
+	}
+	c.mu.Unlock()
+	return c.Refresh(ctx)
+}
+
+// Refresh forces a full re-read of monitors, built-in backlights, external displays, and Night Light.
+func (c *DisplayController) Refresh(ctx context.Context) transport.DisplayStatePayload {
+	return c.syncState(ctx, true)
+}
+
+// SyncFast refreshes built-in backlight and Night Light without forcing an external DDC re-probe.
+func (c *DisplayController) SyncFast(ctx context.Context) transport.DisplayStatePayload {
+	return c.syncState(ctx, false)
+}
+
+func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) transport.DisplayStatePayload {
+	if c.sysBackend == nil {
+		return transport.DisplayStatePayload{
+			Available: false,
+			Displays:  []transport.DisplayInfoPayload{},
+			NightLight: transport.NightLightStatePayload{
+				MinTemperature: nightLightMinTemp,
+				MaxTemperature: nightLightMaxTemp,
+			},
+		}
+	}
+
+	monitors, monErr := c.sysBackend.GetMonitors(ctx)
+	backlights, blErr := c.sysBackend.GetBuiltinBacklights(ctx)
+	nlSnap, nlErr := c.sysBackend.GetNightLight(ctx)
+
+	c.mu.Lock()
+	prevExternal := make(map[string]transport.DisplayInfoPayload)
+	for _, d := range c.currentState.Displays {
+		if !d.IsBuiltin {
+			prevExternal[d.ID] = d
+		}
+	}
+	c.mu.Unlock()
+
+	displays := make([]transport.DisplayInfoPayload, 0, len(monitors)+len(backlights))
+	backlightByConn := make(map[string]BuiltinBacklightSnapshot, len(backlights))
+	for _, bl := range backlights {
+		backlightByConn[bl.Connector] = bl
+	}
+
+	externalMonitors := make([]MonitorDescriptor, 0)
+	seenBuiltinConn := make(map[string]bool)
+
+	if monErr == nil && len(monitors) > 0 {
+		for _, mon := range monitors {
+			if !mon.Active {
+				continue
+			}
+			if mon.IsBuiltin {
+				seenBuiltinConn[mon.Connector] = true
+				disp := buildBuiltinDisplayPayload(mon, backlightByConn[mon.Connector], blErr == nil)
+				displays = append(displays, disp)
+			} else {
+				externalMonitors = append(externalMonitors, mon)
+			}
+		}
+	}
+
+	// Include any active built-in backlights not already covered by Mutter monitors (fallback path).
+	if blErr == nil {
+		for _, bl := range backlights {
+			if !bl.Active || seenBuiltinConn[bl.Connector] {
+				continue
+			}
+			name := "Built-in display"
+			if bl.Connector != "" && bl.Connector != "builtin" {
+				name = fmt.Sprintf("Built-in (%s)", bl.Connector)
+			}
+			disp := transport.DisplayInfoPayload{
+				ID:         builtinDisplayID(bl.Connector),
+				Name:       name,
+				Connector:  bl.Connector,
+				IsBuiltin:  true,
+				Brightness: rawToPercent(bl.Value, bl.Min, bl.Max),
+				Available:  bl.Available,
+				Backend:    bl.Backend,
+			}
+			if !bl.Available {
+				disp.UnavailableReason = DisplayUnavailableBacklight
+			}
+			displays = append(displays, disp)
+		}
+	}
+
+	// External monitors: use ExternalDisplayBackend when available (Phase 2), or preserve cached state on fast sync.
+	if len(externalMonitors) > 0 {
+		if c.extBackend != nil {
+			if probeExternal || len(prevExternal) == 0 {
+				extDisplays, err := c.extBackend.DetectExternal(ctx, externalMonitors)
+				if err == nil && len(extDisplays) > 0 {
+					displays = append(displays, extDisplays...)
+				} else {
+					for _, mon := range externalMonitors {
+						displays = append(displays, fallbackExternalDisplay(mon, DisplayUnavailableDDCError))
+					}
+				}
+			} else {
+				for _, mon := range externalMonitors {
+					id := externalDisplayID(mon.Connector)
+					if cached, ok := prevExternal[id]; ok {
+						cached.Name = externalDisplayName(mon)
+						displays = append(displays, cached)
+					} else {
+						displays = append(displays, fallbackExternalDisplay(mon, DisplayUnavailableDDCUnsupported))
+					}
+				}
+			}
+		} else {
+			for _, mon := range externalMonitors {
+				displays = append(displays, fallbackExternalDisplay(mon, DisplayUnavailableDDCUtilMissing))
+			}
+		}
+	}
+
+	// Sort displays deterministically: built-in first, then external by connector/name.
+	sort.SliceStable(displays, func(i, j int) bool {
+		if displays[i].IsBuiltin != displays[j].IsBuiltin {
+			return displays[i].IsBuiltin
+		}
+		if displays[i].Connector != displays[j].Connector {
+			return displays[i].Connector < displays[j].Connector
+		}
+		return displays[i].ID < displays[j].ID
+	})
+
+	nlPayload := transport.NightLightStatePayload{
+		Supported:      false,
+		Enabled:        false,
+		Active:         false,
+		Temperature:    nightLightDefaultTemp,
+		MinTemperature: nightLightMinTemp,
+		MaxTemperature: nightLightMaxTemp,
+	}
+	if nlErr == nil {
+		temp := nlSnap.Temperature
+		if temp == 0 {
+			temp = nightLightDefaultTemp
+		}
+		nlPayload.Supported = nlSnap.Supported
+		nlPayload.Enabled = nlSnap.Enabled
+		nlPayload.Active = nlSnap.Active
+		nlPayload.Temperature = clampInt(temp, nightLightMinTemp, nightLightMaxTemp)
+	}
+
+	anyControllable := nlPayload.Supported
+	for _, d := range displays {
+		if d.Available {
+			anyControllable = true
+			break
+		}
+	}
+	if len(displays) > 0 && (monErr == nil || blErr == nil) {
+		anyControllable = true
+	}
+
+	nextState := transport.DisplayStatePayload{
+		Available:  anyControllable,
+		Displays:   displays,
+		NightLight: nlPayload,
+	}
+
+	c.mu.Lock()
+	c.currentState = cloneDisplayState(nextState)
+	c.synced = true
+	changed := c.markPublishedLocked(nextState)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(cloneDisplayState(nextState))
+	}
+	return nextState
+}
+
+// SetBrightness updates brightness (0..100) for either a single display_id or target=="all".
+func (c *DisplayController) SetBrightness(
+	ctx context.Context,
+	displayID, target string,
+	brightness int,
+) (transport.DisplayStatePayload, error) {
+	if c.sysBackend == nil {
+		return transport.DisplayStatePayload{}, fmt.Errorf("display backend unavailable")
+	}
+
+	clamped := clampInt(brightness, 0, 100)
+	state := c.GetState(ctx)
+
+	targets := make([]transport.DisplayInfoPayload, 0, len(state.Displays))
+	trimmedTarget := strings.TrimSpace(strings.ToLower(target))
+	trimmedID := strings.TrimSpace(displayID)
+
+	if trimmedTarget == "all" {
+		for _, d := range state.Displays {
+			if d.Available {
+				targets = append(targets, d)
+			}
+		}
+		if len(targets) == 0 {
+			return state, fmt.Errorf("no controllable displays available")
+		}
+	} else {
+		if trimmedID == "" {
+			return state, fmt.Errorf("display_id or target='all' is required")
+		}
+		var found *transport.DisplayInfoPayload
+		for i := range state.Displays {
+			if state.Displays[i].ID == trimmedID {
+				found = &state.Displays[i]
+				break
+			}
+		}
+		if found == nil {
+			return state, fmt.Errorf("display %q not found", trimmedID)
+		}
+		if !found.Available {
+			return state, fmt.Errorf("display %q is unavailable (%s)", trimmedID, found.UnavailableReason)
+		}
+		targets = append(targets, *found)
+	}
+
+	// Dispatch targets concurrently through per-display latest-wins workers so built-in displays
+	// never wait on external DDC/CI I2C latency.
+	type result struct {
+		disp transport.DisplayInfoPayload
+		err  error
+	}
+	resCh := make(chan result, len(targets))
+	for _, disp := range targets {
+		d := disp
+		go func() {
+			err := c.applyDisplayBrightness(ctx, d, clamped)
+			resCh <- result{disp: d, err: err}
+		}()
+	}
+
+	var firstErr error
+	succeeded := make(map[string]int, len(targets))
+	for i := 0; i < len(targets); i++ {
+		r := <-resCh
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+		} else {
+			succeeded[r.disp.ID] = clamped
+		}
+	}
+
+	if len(succeeded) == 0 && firstErr != nil {
+		return c.GetState(ctx), firstErr
+	}
+
+	// Update cached state immediately for all succeeded displays and publish.
+	c.mu.Lock()
+	for i := range c.currentState.Displays {
+		if level, ok := succeeded[c.currentState.Displays[i].ID]; ok {
+			c.currentState.Displays[i].Brightness = level
+		}
+	}
+	updated := cloneDisplayState(c.currentState)
+	changed := c.markPublishedLocked(updated)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(cloneDisplayState(updated))
+	}
+
+	return updated, nil
+}
+
+func (c *DisplayController) applyDisplayBrightness(
+	ctx context.Context,
+	disp transport.DisplayInfoPayload,
+	percent int,
+) error {
+	worker := c.getWorker(disp.ID)
+	doneCh := make(chan error, 1)
+
+	worker.mu.Lock()
+	if worker.pending == nil {
+		worker.pending = &brightnessJob{percent: percent, done: []chan error{doneCh}}
+	} else {
+		// Coalesce: overwrite target value and fan out final result to all waiting callers.
+		worker.pending.percent = percent
+		worker.pending.done = append(worker.pending.done, doneCh)
+	}
+	shouldStart := !worker.running
+	if shouldStart {
+		worker.running = true
+	}
+	worker.mu.Unlock()
+
+	if shouldStart {
+		go c.runBrightnessWorker(worker, disp)
+	}
+
+	select {
+	case err := <-doneCh:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *DisplayController) runBrightnessWorker(worker *brightnessWorker, disp transport.DisplayInfoPayload) {
+	for {
+		worker.mu.Lock()
+		job := worker.pending
+		worker.pending = nil
+		if job == nil {
+			worker.running = false
+			worker.mu.Unlock()
+			return
+		}
+		worker.mu.Unlock()
+
+		opCtx, cancel := context.WithTimeout(context.Background(), displayCmdTimeout)
+		var err error
+		if disp.IsBuiltin {
+			err = c.sysBackend.SetBuiltinBrightness(opCtx, disp.Connector, job.percent)
+		} else if c.extBackend != nil {
+			err = c.extBackend.SetExternalBrightness(opCtx, disp.ID, job.percent)
+		} else {
+			err = fmt.Errorf("external display backend unavailable")
+		}
+		cancel()
+
+		for _, ch := range job.done {
+			ch <- err
+		}
+	}
+}
+
+func (c *DisplayController) getWorker(displayID string) *brightnessWorker {
+	c.workerMu.Lock()
+	defer c.workerMu.Unlock()
+	if w, ok := c.workers[displayID]; ok {
+		return w
+	}
+	w := &brightnessWorker{}
+	c.workers[displayID] = w
+	return w
+}
+
+// SetNightLight toggles GNOME Night Light (with immediate daytime schedule activation/restore)
+// and/or updates its color temperature (1700K..6500K).
+func (c *DisplayController) SetNightLight(
+	ctx context.Context,
+	enabled *bool,
+	temperature *int,
+) (transport.DisplayStatePayload, error) {
+	if c.sysBackend == nil {
+		return transport.DisplayStatePayload{}, fmt.Errorf("display backend unavailable")
+	}
+	if enabled == nil && temperature == nil {
+		return c.GetState(ctx), fmt.Errorf("enabled or temperature is required")
+	}
+
+	snap, err := c.sysBackend.GetNightLight(ctx)
+	if err != nil {
+		return c.GetState(ctx), fmt.Errorf("read night light state: %w", err)
+	}
+	if !snap.Supported {
+		return c.GetState(ctx), fmt.Errorf("night light is not supported on this desktop session")
+	}
+
+	if temperature != nil {
+		clampedTemp := clampInt(*temperature, nightLightMinTemp, nightLightMaxTemp)
+		if err := c.sysBackend.SetNightLightTemperature(ctx, clampedTemp); err != nil {
+			return c.GetState(ctx), fmt.Errorf("set night light temperature: %w", err)
+		}
+	}
+
+	if enabled != nil {
+		if *enabled {
+			// Ensure immediate daytime activation by overriding restricted GNOME schedules
+			// while saving the user's original schedule for clean restoration on disable.
+			c.mu.Lock()
+			hasOverride := c.nightLightOverride != nil && c.nightLightOverride.Active
+			c.mu.Unlock()
+
+			if !hasOverride && !isFullDaySchedule(snap.Schedule) {
+				if err := c.saveNightLightOverride(snap.Schedule); err != nil {
+					log.Printf("Warning: failed to persist night light schedule backup: %v", err)
+				}
+				fullDay := NightLightSchedule{
+					Automatic: false,
+					From:      nightLightFullDayFrom,
+					To:        nightLightFullDayTo,
+				}
+				if err := c.sysBackend.SetNightLightSchedule(ctx, fullDay); err != nil {
+					return c.GetState(ctx), fmt.Errorf("override night light schedule: %w", err)
+				}
+			}
+			_ = c.sysBackend.ClearNightLightDisabledUntilTomorrow(ctx)
+			if err := c.sysBackend.SetNightLightEnabled(ctx, true); err != nil {
+				return c.GetState(ctx), fmt.Errorf("enable night light: %w", err)
+			}
+		} else {
+			if err := c.sysBackend.SetNightLightEnabled(ctx, false); err != nil {
+				return c.GetState(ctx), fmt.Errorf("disable night light: %w", err)
+			}
+			if orig, ok := c.consumeNightLightOverride(); ok {
+				if err := c.sysBackend.SetNightLightSchedule(ctx, orig); err != nil {
+					log.Printf("Warning: failed to restore original night light schedule: %v", err)
+				}
+			}
+		}
+	}
+
+	// Re-read state cleanly and reflect the newly requested values immediately even if
+	// GNOME's D-Bus NightLightActive property takes a few milliseconds to transition.
+	updated := c.SyncFast(ctx)
+	c.mu.Lock()
+	if enabled != nil {
+		c.currentState.NightLight.Enabled = *enabled
+		if *enabled {
+			c.currentState.NightLight.Active = true
+		} else {
+			c.currentState.NightLight.Active = false
+		}
+	}
+	if temperature != nil {
+		c.currentState.NightLight.Temperature = clampInt(*temperature, nightLightMinTemp, nightLightMaxTemp)
+	}
+	updated = cloneDisplayState(c.currentState)
+	changed := c.markPublishedLocked(updated)
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(cloneDisplayState(updated))
+	}
+	c.scheduleSoftwareBrightnessReapply()
+	return updated, nil
+}
+
+func (c *DisplayController) scheduleSoftwareBrightnessReapply() {
+	reapplier, ok := c.extBackend.(SoftwareBrightnessReapplier)
+	if !ok || reapplier == nil {
+		return
+	}
+	go func() {
+		for _, wait := range []time.Duration{250 * time.Millisecond, 600 * time.Millisecond} {
+			time.Sleep(wait)
+			opCtx, cancel := context.WithTimeout(context.Background(), displayCmdTimeout)
+			_ = reapplier.ReapplySoftwareBrightness(opCtx)
+			cancel()
+		}
+	}()
+}
+
+// StartWatcher subscribes to D-Bus display and Night Light signals and broadcasts state changes.
+func (c *DisplayController) StartWatcher(ctx context.Context) {
+	if c.sysBackend == nil {
+		return
+	}
+
+	go func() {
+		initCtx, cancel := context.WithTimeout(ctx, displayRefreshTimeout)
+		c.Refresh(initCtx)
+		cancel()
+
+		fastTrigger := make(chan struct{}, 1)
+		fullTrigger := make(chan struct{}, 1)
+
+		go func() {
+			var fastTimer *time.Timer
+			var fullTimer *time.Timer
+			var fastCh <-chan time.Time
+			var fullCh <-chan time.Time
+			defer func() {
+				if fastTimer != nil {
+					fastTimer.Stop()
+				}
+				if fullTimer != nil {
+					fullTimer.Stop()
+				}
+			}()
+
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-fastTrigger:
+					if fastTimer == nil {
+						fastTimer = time.NewTimer(displayEventDebounce)
+						fastCh = fastTimer.C
+					} else {
+						if !fastTimer.Stop() {
+							select {
+							case <-fastTimer.C:
+							default:
+							}
+						}
+						fastTimer.Reset(displayEventDebounce)
+					}
+				case <-fullTrigger:
+					if fullTimer == nil {
+						fullTimer = time.NewTimer(displayMonitorsChangedDebounce)
+						fullCh = fullTimer.C
+					} else {
+						if !fullTimer.Stop() {
+							select {
+							case <-fullTimer.C:
+							default:
+							}
+						}
+						fullTimer.Reset(displayMonitorsChangedDebounce)
+					}
+				case <-fastCh:
+					fastCh = nil
+					fastTimer = nil
+					syncCtx, cancel := context.WithTimeout(ctx, displayCmdTimeout)
+					c.SyncFast(syncCtx)
+					cancel()
+				case <-fullCh:
+					fullCh = nil
+					fullTimer = nil
+					syncCtx, cancel := context.WithTimeout(ctx, displayRefreshTimeout)
+					c.Refresh(syncCtx)
+					cancel()
+				}
+			}
+		}()
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			err := c.sysBackend.Subscribe(ctx, func(ev DisplayEventKind) {
+				if ev == DisplayEventMonitorsChanged {
+					select {
+					case fullTrigger <- struct{}{}:
+					default:
+					}
+					return
+				}
+				if ev == DisplayEventNightLightChanged {
+					c.scheduleSoftwareBrightnessReapply()
+				}
+				select {
+				case fastTrigger <- struct{}{}:
+				default:
+				}
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				log.Printf("Display D-Bus watcher disconnected (%v); reconnecting...", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+				syncCtx, cancel := context.WithTimeout(ctx, displayRefreshTimeout)
+				c.Refresh(syncCtx)
+				cancel()
+			}
+		}
+	}()
+}
+
+func (c *DisplayController) markPublishedLocked(state transport.DisplayStatePayload) bool {
+	if c.lastPublished != nil && reflect.DeepEqual(*c.lastPublished, state) {
+		return false
+	}
+	cp := cloneDisplayState(state)
+	c.lastPublished = &cp
+	return true
+}
+
+func (c *DisplayController) overrideFilePath() string {
+	if strings.TrimSpace(c.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(c.stateDir, nightLightOverrideFilename)
+}
+
+func (c *DisplayController) loadNightLightOverrideLocked() {
+	path := c.overrideFilePath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var saved nightLightScheduleOverride
+	if err := json.Unmarshal(raw, &saved); err != nil || !saved.Active {
+		return
+	}
+	c.nightLightOverride = &saved
+}
+
+func (c *DisplayController) saveNightLightOverride(orig NightLightSchedule) error {
+	override := &nightLightScheduleOverride{
+		Active:   true,
+		Original: orig,
+	}
+	c.mu.Lock()
+	c.nightLightOverride = override
+	path := c.overrideFilePath()
+	c.mu.Unlock()
+
+	if path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(override, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
+}
+
+func (c *DisplayController) consumeNightLightOverride() (NightLightSchedule, bool) {
+	c.mu.Lock()
+	if c.nightLightOverride == nil || !c.nightLightOverride.Active {
+		c.mu.Unlock()
+		return NightLightSchedule{}, false
+	}
+	orig := c.nightLightOverride.Original
+	c.nightLightOverride = nil
+	path := c.overrideFilePath()
+	c.mu.Unlock()
+
+	if path != "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("Warning: failed to clean up night light schedule override file: %v", err)
+		}
+	}
+	return orig, true
+}
+
+func buildBuiltinDisplayPayload(
+	mon MonitorDescriptor,
+	bl BuiltinBacklightSnapshot,
+	backlightOK bool,
+) transport.DisplayInfoPayload {
+	name := strings.TrimSpace(mon.DisplayName)
+	if name == "" {
+		name = "Built-in display"
+	}
+	disp := transport.DisplayInfoPayload{
+		ID:        builtinDisplayID(mon.Connector),
+		Name:      name,
+		Connector: mon.Connector,
+		IsBuiltin: true,
+		Backend:   bl.Backend,
+	}
+	if backlightOK && bl.Available && bl.Max > bl.Min {
+		disp.Available = true
+		disp.Brightness = rawToPercent(bl.Value, bl.Min, bl.Max)
+	} else {
+		disp.Available = false
+		disp.UnavailableReason = DisplayUnavailableBacklight
+	}
+	return disp
+}
+
+func fallbackExternalDisplay(mon MonitorDescriptor, reason string) transport.DisplayInfoPayload {
+	return transport.DisplayInfoPayload{
+		ID:                externalDisplayID(mon.Connector),
+		Name:              externalDisplayName(mon),
+		Connector:         mon.Connector,
+		IsBuiltin:         false,
+		Brightness:        0,
+		Available:         false,
+		Backend:           "ddcutil",
+		UnavailableReason: reason,
+	}
+}
+
+func externalDisplayName(mon MonitorDescriptor) string {
+	if p := strings.TrimSpace(mon.Product); p != "" {
+		return p
+	}
+	if d := strings.TrimSpace(mon.DisplayName); d != "" {
+		return d
+	}
+	if c := strings.TrimSpace(mon.Connector); c != "" {
+		return "External (" + c + ")"
+	}
+	return "External display"
+}
+
+func builtinDisplayID(connector string) string {
+	c := strings.TrimSpace(connector)
+	if c == "" {
+		c = "builtin"
+	}
+	return "builtin:" + c
+}
+
+func externalDisplayID(connector string) string {
+	c := strings.TrimSpace(connector)
+	if c == "" {
+		c = "external"
+	}
+	return "ext:" + c
+}
+
+func isFullDaySchedule(s NightLightSchedule) bool {
+	return !s.Automatic && s.From <= 0.01 && s.To >= 23.95
+}
+
+func rawToPercent(value, minVal, maxVal int) int {
+	if maxVal <= minVal {
+		return clampInt(value, 0, 100)
+	}
+	if value <= minVal {
+		return 0
+	}
+	if value >= maxVal {
+		return 100
+	}
+	ratio := float64(value-minVal) / float64(maxVal-minVal)
+	return clampInt(int(math.Round(ratio*100.0)), 0, 100)
+}
+
+func percentToRaw(percent, minVal, maxVal int) int {
+	p := clampInt(percent, 0, 100)
+	if maxVal <= minVal {
+		return minVal
+	}
+	raw := float64(minVal) + (float64(p)/100.0)*float64(maxVal-minVal)
+	return clampInt(int(math.Round(raw)), minVal, maxVal)
+}
+
+func clampInt(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func cloneDisplayState(s transport.DisplayStatePayload) transport.DisplayStatePayload {
+	cp := s
+	if s.Displays == nil {
+		cp.Displays = []transport.DisplayInfoPayload{}
+	} else {
+		cp.Displays = make([]transport.DisplayInfoPayload, len(s.Displays))
+		copy(cp.Displays, s.Displays)
+	}
+	return cp
+}
