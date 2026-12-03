@@ -75,6 +75,7 @@ fun PairingProgressSheet(
   onCancel: () -> Unit,
   onRetry: () -> Unit,
   onDismiss: () -> Unit,
+  onContinue: () -> Unit = onDismiss,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val clipboard = LocalClipboardManager.current
@@ -298,6 +299,19 @@ fun PairingProgressSheet(
             style = MaterialTheme.typography.bodyMedium,
             color = UcpColors.EmeraldConnected,
           )
+          Button(
+            onClick = onContinue,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = UcpColors.EmeraldConnected,
+              contentColor = UcpColors.SlateBg,
+            ),
+          ) {
+            Text("Continue", style = MaterialTheme.typography.labelLarge)
+          }
         }
 
         is ConnectionState.Error -> {

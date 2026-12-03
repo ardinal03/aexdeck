@@ -7,6 +7,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.PreferencesRepository
@@ -33,6 +34,7 @@ class AppSessionViewModel @Inject constructor(
   @ApplicationContext private val appContext: Context,
   private val connectionRepository: ConnectionRepository,
   private val macroRepository: MacroRepository,
+  private val appsRepository: AppsRepository,
   private val preferencesRepository: PreferencesRepository,
   private val savedHostRepository: SavedHostRepository,
   private val observeHostWakeRequestsUseCase: ObserveHostWakeRequestsUseCase,
@@ -46,7 +48,8 @@ class AppSessionViewModel @Inject constructor(
   val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
   private var wakeListenerJob: Job? = null
-  private var autoReconnectAllowed = false
+  private var smartReconnectJob: Job? = null
+  private var lastConnectedHostId: String? = null
 
   init {
     ProcessLifecycleOwner.get().lifecycle.addObserver(this)
@@ -65,15 +68,20 @@ class AppSessionViewModel @Inject constructor(
       connectionRepository.connectionState.collect { state ->
         when (state) {
           is ConnectionState.Connected -> {
-            autoReconnectAllowed = true
+            if (lastConnectedHostId != null && lastConnectedHostId != state.hostId) {
+              appsRepository.clearSessionCache()
+            }
+            lastConnectedHostId = state.hostId
             UcpConnectionService.start(appContext, state.host.name)
             savedHostRepository.saveConnectedHost(state.host, state.hostId)
             macroRepository.refreshVolume()
           }
           ConnectionState.Disconnected -> {
+            appsRepository.clearSessionCache()
             UcpConnectionService.stop(appContext)
           }
           is ConnectionState.Error -> {
+            appsRepository.clearSessionCache()
             UcpConnectionService.stop(appContext)
           }
           is ConnectionState.Connecting, is ConnectionState.PendingApproval -> Unit
@@ -94,7 +102,7 @@ class AppSessionViewModel @Inject constructor(
     // Trigger lightweight smart auto-reconnect when Wi-Fi/LAN recovers after an unexpected drop.
     viewModelScope.launch {
       connectionRepository.isLocalNetworkAvailable.collect { available ->
-        if (available && autoReconnectAllowed && connectionState.value is ConnectionState.Disconnected) {
+        if (available && connectionRepository.isAutoReconnectAllowed() && connectionState.value is ConnectionState.Disconnected) {
           attemptSmartReconnect("network_recovered")
         }
       }
@@ -103,7 +111,7 @@ class AppSessionViewModel @Inject constructor(
 
   override fun onStart(owner: LifecycleOwner) {
     // App returned to foreground: gently reconnect if previously connected and Wi-Fi is available.
-    if (autoReconnectAllowed &&
+    if (connectionRepository.isAutoReconnectAllowed() &&
       connectionState.value is ConnectionState.Disconnected &&
       connectionRepository.isLocalNetworkAvailable.value
     ) {
@@ -112,15 +120,26 @@ class AppSessionViewModel @Inject constructor(
   }
 
   fun markManualDisconnect() {
-    autoReconnectAllowed = false
+    connectionRepository.markManualDisconnect()
   }
 
   private fun attemptSmartReconnect(reason: String) {
-    viewModelScope.launch {
-      val recent = savedHostRepository.getMostRecentHost() ?: return@launch
-      if (connectionState.value !is ConnectionState.Disconnected) return@launch
-      Timber.d("Smart auto-reconnect (%s) -> %s:%d", reason, recent.address, recent.tcpPort)
-      connectHostUseCase(recent.toDiscoveredHost())
+    if (smartReconnectJob?.isActive == true) return
+    smartReconnectJob = viewModelScope.launch {
+      try {
+        val recent = savedHostRepository.getMostRecentHost() ?: return@launch
+        if (recent.hostId.isBlank()) {
+          Timber.w("Skipping smart auto-reconnect (%s): saved host %s:%d has blank hostId", reason, recent.address, recent.tcpPort)
+          return@launch
+        }
+        if (connectionRepository.connectionState.value !is ConnectionState.Disconnected) return@launch
+        Timber.d("Smart auto-reconnect (%s) -> %s:%d", reason, recent.address, recent.tcpPort)
+        connectHostUseCase(recent.toDiscoveredHost())
+      } finally {
+        if (smartReconnectJob === coroutineContext[Job]) {
+          smartReconnectJob = null
+        }
+      }
     }
   }
 

@@ -15,11 +15,13 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.ucp.client.MainActivity
 import com.ucp.client.R
+import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.repository.ConnectionRepository
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -35,6 +37,7 @@ class UcpConnectionService : Service() {
   @Inject lateinit var connectionRepository: ConnectionRepository
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private var connectionObserverJob: Job? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,9 +47,15 @@ class UcpConnectionService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    when (intent?.action) {
+    if (intent == null) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
+    when (intent.action) {
       ACTION_DISCONNECT -> {
         Timber.d("Disconnect triggered from foreground notification")
+        connectionRepository.markManualDisconnect()
         serviceScope.launch {
           connectionRepository.disconnect()
           stopSelf()
@@ -59,7 +68,12 @@ class UcpConnectionService : Service() {
       }
     }
 
-    val hostName = intent?.getStringExtra(EXTRA_HOST_NAME).orEmpty().ifBlank { "Ubuntu Host" }
+    if (connectionRepository.connectionState.value !is ConnectionState.Connected) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
+    val hostName = intent.getStringExtra(EXTRA_HOST_NAME).orEmpty().ifBlank { "Ubuntu Host" }
     val notification = buildNotification(hostName)
 
     runCatching {
@@ -73,7 +87,19 @@ class UcpConnectionService : Service() {
       Timber.w(err, "Unable to promote UcpConnectionService to foreground")
     }
 
-    return START_STICKY
+    observeConnectionState()
+    return START_NOT_STICKY
+  }
+
+  private fun observeConnectionState() {
+    if (connectionObserverJob?.isActive == true) return
+    connectionObserverJob = serviceScope.launch {
+      connectionRepository.connectionState.collect { state ->
+        if (state is ConnectionState.Disconnected || state is ConnectionState.Error) {
+          stopSelf()
+        }
+      }
+    }
   }
 
   override fun onDestroy() {

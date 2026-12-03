@@ -391,6 +391,7 @@ object UcpProtocol {
     @SerialName("target_device_id") val targetDeviceId: String = "",
     @SerialName("tcp_port") val tcpPort: Int = 0,
     val timestamp: Long = 0L,
+    @SerialName("host_ip") val hostIp: String = "",
     @SerialName("signature") val signatureBase64: String = "",
   )
 
@@ -434,8 +435,12 @@ object UcpProtocol {
     targetDeviceId: String,
     tcpPort: Int,
     timestamp: Long,
-  ): ByteArray = "$VERSION\n$TYPE_CONNECT_REQ\n$hostId\n$targetDeviceId\n$tcpPort\n$timestamp"
-    .toByteArray(Charsets.UTF_8)
+    hostIp: String = "",
+  ): ByteArray {
+    val base = "$VERSION\n$TYPE_CONNECT_REQ\n$hostId\n$targetDeviceId\n$tcpPort\n$timestamp"
+    val canonical = if (hostIp.isNotBlank()) "$base\n$hostIp" else base
+    return canonical.toByteArray(Charsets.UTF_8)
+  }
 
   fun encodeEnvelope(type: String, payload: JsonElement? = null): ByteArray =
     json.encodeToString(EnvelopeDto(type = type, payload = payload)).toByteArray(Charsets.UTF_8)
@@ -528,7 +533,9 @@ object UcpProtocol {
 
   fun parseMediaArtworkJson(raw: String): MediaArtworkDto? = runCatching {
     val el = json.parseToJsonElement(raw)
-    if (el !is JsonObject || !el.containsKey("data_base64")) return@runCatching null
+    if (el !is JsonObject || !el.containsKey("artwork_id") || !el.containsKey("data_base64")) {
+      return@runCatching null
+    }
     json.decodeFromJsonElement(MediaArtworkDto.serializer(), el)
   }.getOrNull()
 
@@ -597,7 +604,9 @@ object UcpProtocol {
 
   fun parseAppIconJson(raw: String): AppIconDto? = runCatching {
     val el = json.parseToJsonElement(raw)
-    if (el !is JsonObject || !el.containsKey("data_base64")) return@runCatching null
+    if (el !is JsonObject || !el.containsKey("icon_id") || !el.containsKey("data_base64")) {
+      return@runCatching null
+    }
     json.decodeFromJsonElement(AppIconDto.serializer(), el)
   }.getOrNull()
 

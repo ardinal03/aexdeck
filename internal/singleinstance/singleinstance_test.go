@@ -1,6 +1,7 @@
 package singleinstance
 
 import (
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -56,5 +57,52 @@ func TestSingleInstanceAcquireAndTryOpen(t *testing.T) {
 	if err2 == nil {
 		inst2.Close()
 		t.Errorf("expected secondary Acquire to fail, but it succeeded")
+	}
+}
+
+func TestSingleInstanceDoubleCloseAndStalledClient(t *testing.T) {
+	tmpDir := t.TempDir()
+	runtimeName := "test-ucp-double-close"
+
+	inst1, err := Acquire(tmpDir, runtimeName)
+	if err != nil {
+		t.Fatalf("Acquire inst1 failed: %v", err)
+	}
+	if err := inst1.Close(); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+
+	// Acquire a new instance on the same socket path.
+	inst2, err := Acquire(tmpDir, runtimeName)
+	if err != nil {
+		t.Fatalf("Acquire inst2 failed: %v", err)
+	}
+	defer inst2.Close()
+
+	// Calling Close() again on inst1 must NOT unlink inst2's socket!
+	if err := inst1.Close(); err != nil {
+		t.Fatalf("second Close on inst1 failed: %v", err)
+	}
+
+	openedCh := make(chan struct{}, 2)
+	inst2.ReceiveOpen(func() {
+		openedCh <- struct{}{}
+	})
+
+	// Connect a stalled client that writes nothing.
+	stalledConn, err := net.Dial("unix", socketPath(tmpDir, runtimeName))
+	if err != nil {
+		t.Fatalf("stalled client dial failed (inst2 socket was unlinked?): %v", err)
+	}
+	defer stalledConn.Close()
+
+	// A real repeat-launch TryOpen must still succeed promptly while stalledConn is open.
+	if !TryOpen(tmpDir, runtimeName) {
+		t.Fatalf("expected TryOpen to succeed despite stalled client")
+	}
+	select {
+	case <-openedCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("ReceiveOpen blocked by stalled client")
 	}
 }

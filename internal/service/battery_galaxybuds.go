@@ -100,7 +100,7 @@ type GalaxyBudsBatteryMonitor struct {
 	channelCache map[string]uint8
 
 	// Injectable hooks for tests.
-	resolveChannelFn func(ctx context.Context, mac, sppUUID string) uint8
+	resolveChannelFn func(ctx context.Context, mac, sppUUID string) (uint8, bool)
 	dialRFCOMMFn     func(ctx context.Context, mac string, channel uint8) (*rfcommConn, error)
 	nowFn            func() time.Time
 }
@@ -129,6 +129,7 @@ func (m *GalaxyBudsBatteryMonitor) Start(ctx context.Context) {
 			sess.cancel()
 			delete(m.sessions, mac)
 			delete(m.snapshots, mac)
+			delete(m.channelCache, mac)
 		}
 		m.mu.Unlock()
 	}()
@@ -183,6 +184,7 @@ func (m *GalaxyBudsBatteryMonitor) Reconcile(devices []BlueZDeviceSnapshot) {
 			sess.cancel()
 			delete(m.sessions, mac)
 			delete(m.snapshots, mac)
+			delete(m.channelCache, mac)
 		}
 	}
 
@@ -250,7 +252,7 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 			return
 		}
 
-		ch, fromFastPath := m.pickChannel(ctx, sess.mac, sess.sppUUID, !triedDefaultFastPath)
+		ch, fromFastPath, fromCache := m.pickChannel(ctx, sess.mac, sess.sppUUID, !triedDefaultFastPath)
 		if fromFastPath {
 			triedDefaultFastPath = true
 		}
@@ -263,10 +265,15 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 			if ctx.Err() != nil {
 				return
 			}
+			if fromCache {
+				m.mu.Lock()
+				delete(m.channelCache, sess.mac)
+				m.mu.Unlock()
+			}
 			// If default fast-path channel failed, immediately resolve via SDP before backing off.
 			if fromFastPath {
-				resolved := m.resolveAndCacheChannel(ctx, sess.mac, sess.sppUUID)
-				if resolved > 0 && resolved != ch {
+				resolved, ok := m.resolveAndCacheChannel(ctx, sess.mac, sess.sppUUID)
+				if ok && resolved > 0 && resolved != ch {
 					continue
 				}
 			}
@@ -292,11 +299,18 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 			m.mu.Lock()
 			m.channelCache[sess.mac] = ch
 			m.mu.Unlock()
-		} else if fromFastPath && ctx.Err() == nil {
-			// Connected on fast-path channel but received no valid SPP frame; resolve via SDP.
-			resolved := m.resolveAndCacheChannel(ctx, sess.mac, sess.sppUUID)
-			if resolved > 0 && resolved != ch {
-				continue
+		} else {
+			if fromCache {
+				m.mu.Lock()
+				delete(m.channelCache, sess.mac)
+				m.mu.Unlock()
+			}
+			if fromFastPath && ctx.Err() == nil {
+				// Connected on fast-path channel but received no valid SPP frame; resolve via SDP.
+				resolved, ok := m.resolveAndCacheChannel(ctx, sess.mac, sess.sppUUID)
+				if ok && resolved > 0 && resolved != ch {
+					continue
+				}
 			}
 		}
 
@@ -312,15 +326,20 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 }
 
 func (m *GalaxyBudsBatteryMonitor) readLoop(ctx context.Context, sess *galaxyBudsSession, conn *rfcommConn) (bool, error) {
-	// Ensure socket unblocks promptly on context cancellation.
+	// Ensure socket unblocks promptly on context cancellation without closing fd concurrently.
 	stopCancel := make(chan struct{})
-	defer close(stopCancel)
+	cancelDone := make(chan struct{})
 	go func() {
+		defer close(cancelDone)
 		select {
 		case <-ctx.Done():
-			_ = conn.Close()
+			conn.Shutdown()
 		case <-stopCancel:
 		}
+	}()
+	defer func() {
+		close(stopCancel)
+		<-cancelDone
 	}()
 
 	tmp := make([]byte, 1024)
@@ -388,30 +407,31 @@ func (m *GalaxyBudsBatteryMonitor) handleFrame(sess *galaxyBudsSession, frame ga
 	}
 }
 
-func (m *GalaxyBudsBatteryMonitor) pickChannel(ctx context.Context, mac, sppUUID string, allowFastPath bool) (uint8, bool) {
+func (m *GalaxyBudsBatteryMonitor) pickChannel(ctx context.Context, mac, sppUUID string, allowFastPath bool) (uint8, bool, bool) {
 	m.mu.Lock()
 	if ch, ok := m.channelCache[mac]; ok && ch > 0 {
 		m.mu.Unlock()
-		return ch, false
+		return ch, false, true
 	}
 	m.mu.Unlock()
 
 	// Fast-path: modern Galaxy Buds (SppNew UUID) almost universally host GEARMANAGER on RFCOMM channel 27.
 	if allowFastPath && strings.EqualFold(sppUUID, galaxyBudsSppNewUUID) {
-		return galaxyBudsDefaultRFCOMMChannel, true
+		return galaxyBudsDefaultRFCOMMChannel, true, false
 	}
-	return m.resolveAndCacheChannel(ctx, mac, sppUUID), false
+	ch, _ := m.resolveAndCacheChannel(ctx, mac, sppUUID)
+	return ch, false, false
 }
 
-func (m *GalaxyBudsBatteryMonitor) resolveAndCacheChannel(ctx context.Context, mac, sppUUID string) uint8 {
-	ch := m.resolveChannelFn(ctx, mac, sppUUID)
-	if ch == 0 {
-		ch = galaxyBudsDefaultRFCOMMChannel
+func (m *GalaxyBudsBatteryMonitor) resolveAndCacheChannel(ctx context.Context, mac, sppUUID string) (uint8, bool) {
+	ch, resolved := m.resolveChannelFn(ctx, mac, sppUUID)
+	if resolved && ch > 0 {
+		m.mu.Lock()
+		m.channelCache[mac] = ch
+		m.mu.Unlock()
+		return ch, true
 	}
-	m.mu.Lock()
-	m.channelCache[mac] = ch
-	m.mu.Unlock()
-	return ch
+	return galaxyBudsDefaultRFCOMMChannel, false
 }
 
 func (m *GalaxyBudsBatteryMonitor) waitBackoff(ctx context.Context, retryCh <-chan struct{}, d time.Duration) {
@@ -681,8 +701,8 @@ func galaxyBudsSnapshotsEquivalent(a, b GalaxyBudsBatterySnapshot) bool {
 }
 
 // resolveGalaxyBudsRFCOMMChannel queries SDP via sdptool to find the RFCOMM channel
-// for sppUUID, falling back to channel 27 (standard Samsung GEARMANAGER channel).
-func resolveGalaxyBudsRFCOMMChannel(ctx context.Context, mac, sppUUID string) uint8 {
+// for sppUUID, returning (channel, true) only when SDP genuinely resolved a channel.
+func resolveGalaxyBudsRFCOMMChannel(ctx context.Context, mac, sppUUID string) (uint8, bool) {
 	sdpCtx, cancel := context.WithTimeout(ctx, galaxyBudsSDPTimeout)
 	defer cancel()
 
@@ -690,10 +710,10 @@ func resolveGalaxyBudsRFCOMMChannel(ctx context.Context, mac, sppUUID string) ui
 	out, err := cmd.Output()
 	if err == nil {
 		if ch, ok := parseSDPToolRFCOMMChannel(string(out), sppUUID); ok {
-			return ch
+			return ch, true
 		}
 	}
-	return galaxyBudsDefaultRFCOMMChannel
+	return 0, false
 }
 
 // parseSDPToolRFCOMMChannel parses `sdptool records <MAC>` output to locate the RFCOMM
@@ -766,7 +786,9 @@ func parseRFCOMMMAC(mac string) ([6]uint8, error) {
 }
 
 type rfcommConn struct {
+	mu        sync.Mutex
 	fd        int
+	closed    bool
 	closeOnce sync.Once
 }
 
@@ -787,10 +809,12 @@ func dialGalaxyBudsRFCOMM(ctx context.Context, mac string, channel uint8) (*rfco
 	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv)
 
 	doneDial := make(chan struct{})
+	cancelDone := make(chan struct{})
 	go func() {
+		defer close(cancelDone)
 		select {
 		case <-ctx.Done():
-			_ = conn.Close()
+			conn.Shutdown()
 		case <-doneDial:
 		}
 	}()
@@ -800,9 +824,14 @@ func dialGalaxyBudsRFCOMM(ctx context.Context, mac string, channel uint8) (*rfco
 		Channel: channel,
 	})
 	close(doneDial)
+	<-cancelDone
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("rfcomm connect: %w", err)
+	}
+	if ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, ctx.Err()
 	}
 	return conn, nil
 }
@@ -811,11 +840,28 @@ func (c *rfcommConn) Read(p []byte) (int, error) {
 	return unix.Read(c.fd, p)
 }
 
+// Shutdown unblocks in-flight Connect/Read syscalls without closing the underlying fd.
+func (c *rfcommConn) Shutdown() {
+	c.mu.Lock()
+	closed := c.closed
+	fd := c.fd
+	c.mu.Unlock()
+	if !closed && fd >= 0 {
+		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
+	}
+}
+
 func (c *rfcommConn) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
-		closeErr = unix.Close(c.fd)
+		c.mu.Lock()
+		c.closed = true
+		fd := c.fd
+		c.mu.Unlock()
+		if fd >= 0 {
+			_ = unix.Shutdown(fd, unix.SHUT_RDWR)
+			closeErr = unix.Close(fd)
+		}
 	})
 	return closeErr
 }

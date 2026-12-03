@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,20 +21,22 @@ class NetworkMonitor @Inject constructor(
   private val connectivityManager =
     context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+  private val localNetworks = ConcurrentHashMap.newKeySet<Network>()
+
   private val _isLocalNetworkAvailable = MutableStateFlow(checkCurrentLocalNetwork())
   val isLocalNetworkAvailable: StateFlow<Boolean> = _isLocalNetworkAvailable.asStateFlow()
 
   private val callback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
-      updateState()
+      onLocalNetworkAvailable(network)
     }
 
     override fun onLost(network: Network) {
-      updateState()
+      onLocalNetworkLost(network)
     }
 
     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-      updateState()
+      onLocalNetworkCapabilitiesChanged(network, networkCapabilities)
     }
   }
 
@@ -49,8 +52,31 @@ class NetworkMonitor @Inject constructor(
     }
   }
 
-  private fun updateState() {
-    val available = checkCurrentLocalNetwork()
+  internal fun onLocalNetworkAvailable(network: Network) {
+    localNetworks.add(network)
+    publishAvailability(localNetworks.isNotEmpty())
+  }
+
+  internal fun onLocalNetworkLost(network: Network) {
+    localNetworks.remove(network)
+    publishAvailability(localNetworks.isNotEmpty())
+  }
+
+  internal fun onLocalNetworkCapabilitiesChanged(
+    network: Network,
+    networkCapabilities: NetworkCapabilities,
+  ) {
+    val isLocal = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+      networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    if (isLocal) {
+      localNetworks.add(network)
+    } else {
+      localNetworks.remove(network)
+    }
+    publishAvailability(localNetworks.isNotEmpty())
+  }
+
+  private fun publishAvailability(available: Boolean) {
     if (_isLocalNetworkAvailable.value != available) {
       Timber.d("Local Wi-Fi/LAN availability changed: %s", available)
       _isLocalNetworkAvailable.value = available

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -345,5 +346,134 @@ func TestMediaControllerCapabilitiesAndHybridArtwork(t *testing.T) {
 	}
 	if cfg.Width > mediaArtworkMaxDim || cfg.Height > mediaArtworkMaxDim {
 		t.Fatalf("expected downscaled <= %dpx, got %dx%d", mediaArtworkMaxDim, cfg.Width, cfg.Height)
+	}
+}
+
+func TestMediaControllerManualSelectPersistsWhileOtherPlayerPlaying(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	playerA := MediaPlayerSnapshot{
+		BusName:        "org.mpris.MediaPlayer2.chromium.instance1",
+		Identity:       "Chromium",
+		Title:          "Live Stream",
+		PlaybackStatus: PlaybackStatusPlaying,
+		CanPlay:        true,
+		CanPause:       true,
+	}
+	playerB := MediaPlayerSnapshot{
+		BusName:        "org.mpris.MediaPlayer2.spotify",
+		Identity:       "Spotify",
+		Title:          "Paused Song",
+		PlaybackStatus: PlaybackStatusPaused,
+		CanPlay:        true,
+		CanPause:       true,
+	}
+	backend.setPlayer(playerA)
+	backend.setPlayer(playerB)
+
+	// Initial state selects playing Player A.
+	state := ctrl.GetState(ctx)
+	if state.PlayerID != playerA.BusName {
+		t.Fatalf("expected initial selection %q, got %q", playerA.BusName, state.PlayerID)
+	}
+
+	// Manually select paused Player B while Player A is still Playing.
+	state, err := ctrl.SelectPlayer(ctx, playerB.BusName)
+	if err != nil {
+		t.Fatalf("SelectPlayer(B) failed: %v", err)
+	}
+	if state.PlayerID != playerB.BusName {
+		t.Fatalf("expected Player B after SelectPlayer, got %q", state.PlayerID)
+	}
+
+	// Subsequent SyncNow must NOT snap back to Player A.
+	state = ctrl.SyncNow(ctx)
+	if state.PlayerID != playerB.BusName {
+		t.Fatalf("expected SyncNow to keep manually selected Player B, got %q", state.PlayerID)
+	}
+
+	// PlayPause must target Player B (not Player A).
+	state, err = ctrl.PlayPause(ctx)
+	if err != nil {
+		t.Fatalf("PlayPause failed: %v", err)
+	}
+	if len(backend.playPauseCalls) != 1 || backend.playPauseCalls[0] != playerB.BusName {
+		t.Fatalf("expected PlayPause to target Player B (%q), got %+v", playerB.BusName, backend.playPauseCalls)
+	}
+	if state.PlayerID != playerB.BusName || state.PlaybackStatus != PlaybackStatusPlaying {
+		t.Fatalf("expected Player B Playing after PlayPause, got id=%q status=%q", state.PlayerID, state.PlaybackStatus)
+	}
+}
+
+func TestMediaControllerArtworkSourcesLRUBounded(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	// Secondary active player with a pinned artwork URL.
+	pinnedPlayerURL := "https://example.com/art/pinned-player.jpg"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        "org.mpris.MediaPlayer2.vlc",
+		Identity:       "VLC",
+		Title:          "Pinned Track",
+		PlaybackStatus: PlaybackStatusPaused,
+		ArtURL:         pinnedPlayerURL,
+		CanPlay:        true,
+		CanPause:       true,
+	})
+	// Register pinned player's artwork first so it becomes the oldest entry in artworkSourcesOrder.
+	_ = ctrl.SyncNow(ctx)
+	pinnedPlayerID := shortHash(pinnedPlayerURL)
+
+	// Also insert a cached entry in artworkCache to verify cached IDs are preserved during eviction.
+	cachedURL := "https://example.com/art/cached.jpg"
+	cachedID := shortHash(cachedURL)
+	ctrl.mu.Lock()
+	ctrl.putArtworkSourceLocked(cachedID, cachedURL)
+	ctrl.putArtworkCacheLocked(cachedID, artworkCacheEntry{mimeType: "image/jpeg", dataBase64: "AAAA"})
+	ctrl.mu.Unlock()
+
+	// Cycle primary player through 120 distinct artwork URIs (>100).
+	var firstTrackID, lastTrackID string
+	for i := 0; i < 120; i++ {
+		artURL := fmt.Sprintf("https://example.com/art/track-%03d.jpg", i)
+		if i == 0 {
+			firstTrackID = shortHash(artURL)
+		}
+		if i == 119 {
+			lastTrackID = shortHash(artURL)
+		}
+		backend.setPlayer(MediaPlayerSnapshot{
+			BusName:        "org.mpris.MediaPlayer2.spotify",
+			Identity:       "Spotify",
+			Title:          fmt.Sprintf("Track %d", i),
+			TrackID:        fmt.Sprintf("/track/%d", i),
+			PlaybackStatus: PlaybackStatusPlaying,
+			ArtURL:         artURL,
+			CanPlay:        true,
+			CanPause:       true,
+		})
+		_ = ctrl.SyncNow(ctx)
+	}
+
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+
+	if len(ctrl.artworkSources) > mediaArtworkSourcesLimit {
+		t.Fatalf("expected len(artworkSources) <= %d, got %d", mediaArtworkSourcesLimit, len(ctrl.artworkSources))
+	}
+	if _, ok := ctrl.artworkSources[firstTrackID]; ok {
+		t.Fatalf("expected oldest unreferenced artwork ID %q to be evicted", firstTrackID)
+	}
+	if _, ok := ctrl.artworkSources[lastTrackID]; !ok {
+		t.Fatalf("expected latest active artwork ID %q to be retained", lastTrackID)
+	}
+	if _, ok := ctrl.artworkSources[pinnedPlayerID]; !ok {
+		t.Fatalf("expected active secondary player's artwork ID %q to be preserved", pinnedPlayerID)
+	}
+	if _, ok := ctrl.artworkSources[cachedID]; !ok {
+		t.Fatalf("expected cached artwork ID %q to be preserved", cachedID)
 	}
 }

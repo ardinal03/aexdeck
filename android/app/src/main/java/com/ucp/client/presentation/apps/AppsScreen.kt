@@ -1,6 +1,7 @@
 package com.ucp.client.presentation.apps
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -50,10 +50,12 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,6 +71,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.presentation.theme.UcpColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val AppIconBitmapCache = LruCache<String, ImageBitmap>(96)
 
 fun appCategoryIcon(category: AppCategory): ImageVector = when (category) {
   AppCategory.DEV -> Icons.Rounded.Code
@@ -103,7 +109,6 @@ fun AppsScreen(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
-        .navigationBarsPadding()
         .padding(horizontal = 18.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -166,13 +171,25 @@ fun AppsScreen(
         }
       }
 
-      if (state.statusMessage.isNotBlank()) {
-        AppsStatusFooter(
-          message = state.statusMessage,
-          modifier = Modifier.padding(bottom = 14.dp),
-        )
-      } else {
-        Spacer(modifier = Modifier.height(6.dp))
+      val footerError = state.errorMessage.takeIf { it.isNotBlank() && state.catalog.apps.isNotEmpty() }
+      when {
+        footerError != null -> {
+          AppsStatusFooter(
+            message = footerError,
+            isError = true,
+            modifier = Modifier.padding(bottom = 14.dp),
+          )
+        }
+        state.statusMessage.isNotBlank() -> {
+          AppsStatusFooter(
+            message = state.statusMessage,
+            isError = false,
+            modifier = Modifier.padding(bottom = 14.dp),
+          )
+        }
+        else -> {
+          Spacer(modifier = Modifier.height(6.dp))
+        }
       }
     }
   }
@@ -607,22 +624,44 @@ fun NativeAppIconBox(
   isLoading: Boolean = false,
   containerSize: Dp = 44.dp,
 ) {
-  val bitmap = remember(iconId, iconBytes) {
-    if (iconBytes == null || iconBytes.isEmpty()) {
-      null
-    } else {
+  val cachedBitmap = remember(iconId) {
+    if (iconId.isNotBlank()) AppIconBitmapCache.get(iconId) else null
+  }
+  val bitmap by produceState<ImageBitmap?>(
+    initialValue = cachedBitmap,
+    key1 = iconId,
+    key2 = iconBytes,
+  ) {
+    if (iconId.isNotBlank()) {
+      AppIconBitmapCache.get(iconId)?.let { hit ->
+        value = hit
+        return@produceState
+      }
+    }
+    val bytes = iconBytes
+    if (bytes == null || bytes.isEmpty()) {
+      value = null
+      return@produceState
+    }
+    val decoded = withContext(Dispatchers.Default) {
       runCatching {
-        BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.size)?.asImageBitmap()
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
       }.getOrNull()
     }
+    if (decoded != null && iconId.isNotBlank()) {
+      AppIconBitmapCache.put(iconId, decoded)
+    }
+    value = decoded
   }
+
+  val resolvedBitmap = bitmap
 
   Box(
     modifier = Modifier
       .size(containerSize)
       .clip(RoundedCornerShape(14.dp))
       .background(
-        if (bitmap != null) UcpColors.SlateBg else UcpColors.UbuntuOrange.copy(alpha = 0.18f),
+        if (resolvedBitmap != null) UcpColors.SlateBg else UcpColors.UbuntuOrange.copy(alpha = 0.18f),
       ),
     contentAlignment = Alignment.Center,
   ) {
@@ -634,9 +673,9 @@ fun NativeAppIconBox(
           strokeWidth = 2.2.dp,
         )
       }
-      bitmap != null -> {
+      resolvedBitmap != null -> {
         Image(
-          bitmap = bitmap,
+          bitmap = resolvedBitmap,
           contentDescription = contentDescription,
           contentScale = ContentScale.Fit,
           modifier = Modifier
@@ -765,14 +804,19 @@ private fun AppsEmptyState(
 @Composable
 private fun AppsStatusFooter(
   message: String,
+  isError: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   Row(
     modifier = modifier
       .fillMaxWidth()
       .clip(RoundedCornerShape(12.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
+      .background(if (isError) UcpColors.RoseError.copy(alpha = 0.12f) else UcpColors.SlateSurface)
+      .border(
+        width = 1.dp,
+        color = if (isError) UcpColors.RoseError.copy(alpha = 0.45f) else UcpColors.SlateBorder,
+        shape = RoundedCornerShape(12.dp),
+      )
       .padding(horizontal = 14.dp, vertical = 9.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -781,13 +825,13 @@ private fun AppsStatusFooter(
       modifier = Modifier
         .size(6.dp)
         .clip(CircleShape)
-        .background(UcpColors.UbuntuCoral),
+        .background(if (isError) UcpColors.RoseError else UcpColors.UbuntuCoral),
     )
     Text(
       text = message,
       style = MaterialTheme.typography.bodySmall,
-      color = UcpColors.TextSecondary,
-      maxLines = 1,
+      color = if (isError) UcpColors.RoseError else UcpColors.TextSecondary,
+      maxLines = 2,
       overflow = TextOverflow.Ellipsis,
     )
   }

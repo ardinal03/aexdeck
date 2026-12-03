@@ -160,6 +160,9 @@ func (b *DBusDisplayBackend) setCrtcGamma(ctx context.Context, serial uint32, cr
 // ProbeSoftwareBrightness verifies that Mutter exposes CRTC gamma control for the given connector
 // and returns its current effective brightness percentage (0..100).
 func (b *DBusDisplayBackend) ProbeSoftwareBrightness(ctx context.Context, connector string) (int, error) {
+	b.gammaOpMu.Lock()
+	defer b.gammaOpMu.Unlock()
+
 	var serial, crtcID uint32
 	var curLUT gammaLUT
 	var lastErr error
@@ -214,6 +217,9 @@ func (b *DBusDisplayBackend) ProbeSoftwareBrightness(ctx context.Context, connec
 
 // SetSoftwareBrightness applies software dimming (0..100%) to a connector via Mutter CRTC gamma.
 func (b *DBusDisplayBackend) SetSoftwareBrightness(ctx context.Context, connector string, percent int) error {
+	b.gammaOpMu.Lock()
+	defer b.gammaOpMu.Unlock()
+
 	clamped := clampInt(percent, 0, 100)
 	key := normalizeDRMConnector(connector)
 
@@ -264,21 +270,31 @@ func (b *DBusDisplayBackend) SetSoftwareBrightness(ctx context.Context, connecto
 // ReapplySoftwareBrightness re-applies active software dimming (<100%) on connectors whose
 // CRTC gamma LUT was overwritten (for example, when GNOME Night Light toggles or changes temperature).
 func (b *DBusDisplayBackend) ReapplySoftwareBrightness(ctx context.Context) error {
+	b.gammaOpMu.Lock()
+	defer b.gammaOpMu.Unlock()
+
 	b.gammaMu.Lock()
-	targets := make(map[string]int)
+	connectors := make([]string, 0, len(b.gammaPercent))
 	for conn, pct := range b.gammaPercent {
 		if pct < 100 {
-			targets[conn] = pct
+			connectors = append(connectors, conn)
 		}
 	}
 	b.gammaMu.Unlock()
 
-	if len(targets) == 0 {
+	if len(connectors) == 0 {
 		return nil
 	}
 
 	var firstErr error
-	for conn, pct := range targets {
+	for _, conn := range connectors {
+		b.gammaMu.Lock()
+		pct, ok := b.gammaPercent[conn]
+		b.gammaMu.Unlock()
+		if !ok || pct >= 100 {
+			continue
+		}
+
 		serial, crtcID, err := b.findOutputCrtc(ctx, conn)
 		if err != nil {
 			if firstErr == nil {

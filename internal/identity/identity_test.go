@@ -122,3 +122,109 @@ func TestStorePersistenceAndRemoval(t *testing.T) {
 		t.Errorf("expected device to be removed from store")
 	}
 }
+
+func TestStoreUpdateIfTrustedAndRemoveIfUntrusted(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	devID := DeviceID(pub)
+	pubB64 := EncodePublicKey(pub)
+
+	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	otherPubB64 := EncodePublicKey(otherPub)
+
+	// Missing device -> returns (false, nil) and does NOT insert.
+	ok, err := store.UpdateIfTrusted(Device{
+		ID:              devID,
+		Name:            "Phone",
+		PublicKeyBase64: pubB64,
+		Trusted:         true,
+		LastIP:          "192.168.1.50",
+		ActiveTransport: "wifi",
+	})
+	if err != nil || ok {
+		t.Fatalf("expected UpdateIfTrusted on missing device to return (false, nil), got (%v, %v)", ok, err)
+	}
+	if _, exists := store.Get(devID); exists {
+		t.Fatalf("UpdateIfTrusted must not insert missing device")
+	}
+
+	// Untrusted device -> returns (false, nil) and does NOT modify.
+	if err := store.AddOrUpdate(Device{
+		ID:              devID,
+		Name:            "Untrusted Phone",
+		PublicKeyBase64: pubB64,
+		Trusted:         false,
+	}); err != nil {
+		t.Fatalf("AddOrUpdate failed: %v", err)
+	}
+	ok, err = store.UpdateIfTrusted(Device{
+		ID:              devID,
+		Name:            "Renamed",
+		PublicKeyBase64: pubB64,
+		Trusted:         true,
+		LastIP:          "192.168.1.50",
+		ActiveTransport: "wifi",
+	})
+	if err != nil || ok {
+		t.Fatalf("expected UpdateIfTrusted on untrusted device to return (false, nil), got (%v, %v)", ok, err)
+	}
+	got, _ := store.Get(devID)
+	if got.Trusted || got.Name != "Untrusted Phone" || got.LastIP != "" {
+		t.Fatalf("untrusted device must not be modified: %+v", got)
+	}
+
+	// RemoveIfUntrusted removes untrusted device.
+	if err := store.RemoveIfUntrusted(devID); err != nil {
+		t.Fatalf("RemoveIfUntrusted failed: %v", err)
+	}
+	if _, exists := store.Get(devID); exists {
+		t.Fatalf("expected untrusted device to be removed")
+	}
+
+	// Trusted device -> key mismatch returns (false, nil); matching key updates fields.
+	if err := store.AddOrUpdate(Device{
+		ID:              devID,
+		Name:            "Trusted Phone",
+		PublicKeyBase64: pubB64,
+		Trusted:         true,
+	}); err != nil {
+		t.Fatalf("AddOrUpdate trusted failed: %v", err)
+	}
+	ok, err = store.UpdateIfTrusted(Device{
+		ID:              devID,
+		Name:            "Spoofed",
+		PublicKeyBase64: otherPubB64,
+		Trusted:         true,
+	})
+	if err != nil || ok {
+		t.Fatalf("expected key mismatch to return (false, nil), got (%v, %v)", ok, err)
+	}
+
+	ok, err = store.UpdateIfTrusted(Device{
+		ID:              devID,
+		Name:            "Trusted Phone v2",
+		PublicKeyBase64: pubB64,
+		Trusted:         true,
+		LastIP:          "10.0.0.5",
+		ActiveTransport: "wifi",
+	})
+	if err != nil || !ok {
+		t.Fatalf("expected UpdateIfTrusted to succeed, got (%v, %v)", ok, err)
+	}
+	got, _ = store.Get(devID)
+	if got.Name != "Trusted Phone v2" || got.LastIP != "10.0.0.5" || got.ActiveTransport != "wifi" || !got.Trusted {
+		t.Fatalf("unexpected updated trusted device: %+v", got)
+	}
+
+	// RemoveIfUntrusted must NOT remove a trusted device.
+	if err := store.RemoveIfUntrusted(devID); err != nil {
+		t.Fatalf("RemoveIfUntrusted on trusted failed: %v", err)
+	}
+	if _, exists := store.Get(devID); !exists {
+		t.Fatalf("RemoveIfUntrusted must not remove a trusted device")
+	}
+}

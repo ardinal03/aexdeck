@@ -70,11 +70,17 @@ class Ed25519IdentityManager @Inject constructor(
   fun sign(message: ByteArray): ByteArray =
     Ed25519Crypto.sign(privateKeySeed, message)
 
-  fun getPinnedHostPublicKey(hostId: String): String? =
-    prefs.getString("$KEY_TRUSTED_HOST_PREFIX$hostId", null)
+  fun getPinnedHostPublicKey(hostId: String): String? {
+    val cleanId = hostId.trim()
+    if (cleanId.isEmpty()) return null
+    return prefs.getString("$KEY_TRUSTED_HOST_PREFIX$cleanId", null)
+  }
 
   fun pinHostPublicKey(hostId: String, publicKeyBase64: String) {
-    prefs.edit().putString("$KEY_TRUSTED_HOST_PREFIX$hostId", publicKeyBase64).apply()
+    val cleanId = hostId.trim()
+    val cleanPub = publicKeyBase64.trim()
+    if (cleanId.isEmpty() || cleanPub.isEmpty()) return
+    prefs.edit().putString("$KEY_TRUSTED_HOST_PREFIX$cleanId", cleanPub).apply()
   }
 
   private fun createEncryptedPrefsWithMigration(): SharedPreferences {

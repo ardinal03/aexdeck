@@ -21,14 +21,18 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -136,5 +140,119 @@ class AudioViewModelTest {
     vm.toggleAppMute(chromeStream)
     advanceUntilIdle()
     coVerify(exactly = 1) { audioRepo.setAppMute(100, true) }
+  }
+
+  @Test
+  fun micDragOptimisticallyUpdatesCoalescesAndResistsStaleRemoteEcho() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Int>()
+    coEvery { audioRepo.setMicVolume(any()) } coAnswers {
+      val vol = firstArg<Int>()
+      dispatched += vol
+      audioFlow.value = audioFlow.value.copy(micVolume = vol, micMuted = vol == 0)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Leading-edge drag to 0 auto-mutes optimistically and locks against stale remote echoes.
+    vm.onMicVolumeChange(0)
+    assertEquals(0, vm.uiState.value.audioState.micVolume)
+    assertTrue(vm.uiState.value.audioState.micMuted)
+
+    advanceTimeBy(15)
+    assertEquals(listOf(0), dispatched)
+
+    // Rapid intermediate drag values inside 60ms throttle coalesce to final value on release.
+    vm.onMicVolumeChange(25)
+    vm.onMicVolumeChange(40)
+    vm.onMicVolumeChange(65)
+    assertEquals(65, vm.uiState.value.audioState.micVolume)
+    assertFalse(vm.uiState.value.audioState.micMuted)
+
+    // Stale remote echo during active drag must not snap slider back.
+    audioFlow.value = audioFlow.value.copy(micVolume = 90, micMuted = false)
+    advanceTimeBy(10)
+    assertEquals(65, vm.uiState.value.audioState.micVolume)
+
+    vm.onMicVolumeChangeFinished(65)
+    advanceTimeBy(20)
+    assertEquals(listOf(0, 65), dispatched)
+
+    // Stale remote echo during settle grace window must not snap slider back.
+    audioFlow.value = audioFlow.value.copy(micVolume = 88, micMuted = false)
+    advanceTimeBy(100)
+    assertEquals(65, vm.uiState.value.audioState.micVolume)
+
+    // After settle unlocks, remote updates apply normally.
+    advanceUntilIdle()
+    audioFlow.value = audioFlow.value.copy(micVolume = 50, micMuted = false)
+    advanceUntilIdle()
+    assertEquals(50, vm.uiState.value.audioState.micVolume)
+  }
+
+  @Test
+  fun appStreamFailureReconcilesUiAndAllowsRetryAndPrunesDisappearedStream() = runTest(testDispatcher) {
+    var failFirst = true
+    coEvery { audioRepo.setAppVolume(100, 30) } coAnswers {
+      if (failFirst) {
+        failFirst = false
+        MacroResult(success = false, error = "pactl busy")
+      } else {
+        audioFlow.value = audioFlow.value.copy(
+          appStreams = audioFlow.value.appStreams.map { s ->
+            if (s.id == 100) s.copy(volume = 30, muted = false) else s
+          },
+        )
+        MacroResult(success = true)
+      }
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Failed app volume RPC reconciles UI back to remote (70) and clears lastSent so retry works.
+    vm.onAppVolumeChange(chromeStream, 30)
+    assertEquals(30, vm.uiState.value.audioState.appStreams.first().volume)
+    vm.onAppVolumeChangeFinished(chromeStream, 30)
+    advanceUntilIdle()
+
+    assertEquals(70, vm.uiState.value.audioState.appStreams.first().volume)
+    assertEquals("pactl busy", vm.uiState.value.statusMessage)
+    coVerify(exactly = 1) { audioRepo.setAppVolume(100, 30) }
+
+    // Retrying the exact same value 30 must dispatch again and succeed.
+    vm.onAppVolumeChangeFinished(chromeStream, 30)
+    advanceUntilIdle()
+    coVerify(exactly = 2) { audioRepo.setAppVolume(100, 30) }
+    assertEquals(30, vm.uiState.value.audioState.appStreams.first().volume)
+
+    // When stream 100 disappears and later reappears with same ID, pruned cache allows setting 30 again.
+    audioFlow.value = audioFlow.value.copy(appStreams = emptyList())
+    advanceUntilIdle()
+    audioFlow.value = audioFlow.value.copy(appStreams = listOf(chromeStream.copy(volume = 80)))
+    advanceUntilIdle()
+
+    vm.onAppVolumeChangeFinished(chromeStream, 30)
+    advanceUntilIdle()
+    coVerify(exactly = 3) { audioRepo.setAppVolume(100, 30) }
+  }
+
+  @Test
+  fun micSourceSwitchClearsLastSentMicVolume() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.onMicVolumeChangeFinished(55)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { audioRepo.setMicVolume(55) }
+
+    // Switching microphone source must clear cached lastSentMicVolume.
+    vm.selectInputSource(laptopMic)
+    advanceUntilIdle()
+
+    vm.onMicVolumeChangeFinished(55)
+    advanceUntilIdle()
+    coVerify(exactly = 2) { audioRepo.setMicVolume(55) }
   }
 }

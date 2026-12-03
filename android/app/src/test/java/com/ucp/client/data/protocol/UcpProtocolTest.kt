@@ -125,6 +125,11 @@ class UcpProtocolTest {
     assertEquals("abcd1234", art!!.artworkId)
     assertEquals("image/jpeg", art.mimeType)
     assertEquals("AQID", art.dataBase64)
+
+    // Artwork and app icon parsers must be mutually exclusive (BUG-03)
+    val iconJson = """{"icon_id":"4f8a9c12e3b07d55","mime_type":"image/png","data_base64":"iVBORw0K"}"""
+    assertNull(UcpProtocol.parseMediaArtworkJson(iconJson))
+    assertNull(UcpProtocol.parseAppIconJson("""{"artwork_id":"abcd1234","mime_type":"image/jpeg","data_base64":"AQID"}"""))
   }
 
   @Test
@@ -172,6 +177,51 @@ class UcpProtocolTest {
         hostPub,
         UcpProtocol.connectRequestSigningPayload(parsed.hostId, parsed.targetDeviceId, parsed.tcpPort, parsed.timestamp),
         Ed25519Crypto.decodeBase64(parsed.signatureBase64),
+      ),
+    )
+
+    // Host IP binding in connect_req canonical payload and JSON deserialization (BUG-07)
+    val hostIp = "192.168.1.42"
+    val ipBoundPayload = UcpProtocol.connectRequestSigningPayload(
+      hostId = hostId,
+      targetDeviceId = targetDeviceId,
+      tcpPort = 18443,
+      timestamp = ts,
+      hostIp = hostIp,
+    )
+    assertEquals(
+      "ucp-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000\n192.168.1.42",
+      String(ipBoundPayload, Charsets.UTF_8),
+    )
+    val ipBoundSigB64 = Ed25519Crypto.encodeBase64(Ed25519Crypto.sign(hostSeed, ipBoundPayload))
+    val ipBoundWireJson = """
+      {
+        "type": "connect_req",
+        "protocol_version": "ucp-1",
+        "host_id": "$hostId",
+        "host_name": "Ubuntu Control Panel",
+        "target_device_id": "$targetDeviceId",
+        "tcp_port": 18443,
+        "timestamp": $ts,
+        "host_ip": "$hostIp",
+        "signature": "$ipBoundSigB64"
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+
+    val parsedWithIp = UcpProtocol.parseConnectRequest(ipBoundWireJson)
+    assertNotNull(parsedWithIp)
+    assertEquals(hostIp, parsedWithIp!!.hostIp)
+    assertTrue(
+      Ed25519Crypto.verify(
+        hostPub,
+        UcpProtocol.connectRequestSigningPayload(
+          parsedWithIp.hostId,
+          parsedWithIp.targetDeviceId,
+          parsedWithIp.tcpPort,
+          parsedWithIp.timestamp,
+          parsedWithIp.hostIp,
+        ),
+        Ed25519Crypto.decodeBase64(parsedWithIp.signatureBase64),
       ),
     )
   }

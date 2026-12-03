@@ -6,6 +6,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
@@ -46,9 +47,9 @@ fun UcpNavHost(
   val connectionState by sessionViewModel.connectionState.collectAsStateWithLifecycle()
   val backStackEntry by navController.currentBackStackEntryAsState()
 
-  // Auto-return to PairingScreen whenever an active session disconnects or drops.
-  LaunchedEffect(connectionState) {
-    if (connectionState is ConnectionState.Disconnected) {
+  // Auto-return to PairingScreen whenever an active session disconnects or errors.
+  LaunchedEffect(connectionState, backStackEntry) {
+    if (connectionState is ConnectionState.Disconnected || connectionState is ConnectionState.Error) {
       val onSessionScreen = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true ||
         backStackEntry?.destination?.hasRoute<DisplayRoute>() == true ||
         backStackEntry?.destination?.hasRoute<AppsRoute>() == true ||
@@ -62,10 +63,12 @@ fun UcpNavHost(
     }
   }
 
-  val startDestination: Any = if (connectionState is ConnectionState.Connected) {
-    DashboardRoute
-  } else {
-    PairingRoute(manageMode = false)
+  val startDestination: Any = remember {
+    if (sessionViewModel.connectionState.value is ConnectionState.Connected) {
+      DashboardRoute
+    } else {
+      PairingRoute(manageMode = false)
+    }
   }
 
   NavHost(
@@ -78,6 +81,7 @@ fun UcpNavHost(
       val args = entry.toRoute<PairingRoute>()
       PairingScreen(
         manageMode = args.manageMode,
+        windowWidthSizeClass = windowWidthSizeClass,
         onNavigateToDashboard = {
           navController.navigate(DashboardRoute) {
             popUpTo(0) { inclusive = true }
@@ -85,8 +89,17 @@ fun UcpNavHost(
           }
         },
         onNavigateBack = {
-          if (!navController.popBackStack()) {
-            navController.navigate(DashboardRoute) {
+          if (sessionViewModel.connectionState.value is ConnectionState.Connected) {
+            if (navController.currentBackStackEntry?.destination?.hasRoute<PairingRoute>() == true) {
+              if (!navController.popBackStack()) {
+                navController.navigate(DashboardRoute) {
+                  popUpTo(0) { inclusive = true }
+                  launchSingleTop = true
+                }
+              }
+            }
+          } else if (args.manageMode) {
+            navController.navigate(PairingRoute(manageMode = false)) {
               popUpTo(0) { inclusive = true }
               launchSingleTop = true
             }
@@ -127,7 +140,9 @@ fun UcpNavHost(
       DisplayScreen(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
-          navController.popBackStack()
+          if (navController.currentBackStackEntry?.destination?.hasRoute<DisplayRoute>() == true) {
+            navController.popBackStack()
+          }
         },
       )
     }
@@ -136,7 +151,9 @@ fun UcpNavHost(
       AppsScreen(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
-          navController.popBackStack()
+          if (navController.currentBackStackEntry?.destination?.hasRoute<AppsRoute>() == true) {
+            navController.popBackStack()
+          }
         },
       )
     }
@@ -145,7 +162,9 @@ fun UcpNavHost(
       AudioScreen(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
-          navController.popBackStack()
+          if (navController.currentBackStackEntry?.destination?.hasRoute<AudioRoute>() == true) {
+            navController.popBackStack()
+          }
         },
       )
     }

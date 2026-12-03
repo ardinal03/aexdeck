@@ -27,6 +27,9 @@ class UdpConnectRequestListener @Inject constructor(
   @ApplicationContext private val context: Context,
   private val identityManager: Ed25519IdentityManager,
 ) {
+  private val seenLock = Any()
+  private val seenWakePackets = LinkedHashMap<String, Long>(MAX_SEEN_WAKE_ENTRIES + 1, 0.75f, false)
+
   fun listen(udpPort: Int): Flow<DiscoveredHost> = flow {
     val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     val multicastLock = wifiManager?.createMulticastLock("ucp_wake_lock")?.apply {
@@ -56,7 +59,7 @@ class UdpConnectRequestListener @Inject constructor(
           val data = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
           val req = UcpProtocol.parseConnectRequest(data) ?: continue
 
-          if (!verifyConnectRequest(req, myDeviceId)) {
+          if (!verifyConnectRequest(req, sourceAddress, myDeviceId)) {
             Log.d(TAG, "Ignored connect_req from $sourceAddress (verification failed)")
             continue
           }
@@ -83,17 +86,21 @@ class UdpConnectRequestListener @Inject constructor(
     }
   }.flowOn(Dispatchers.IO)
 
-  private fun verifyConnectRequest(
+  internal fun verifyConnectRequest(
     req: UcpProtocol.ConnectRequestPacket,
+    sourceAddress: String,
     myDeviceId: String,
+    nowMs: Long = System.currentTimeMillis(),
   ): Boolean {
     if (req.protocolVersion != UcpProtocol.VERSION) return false
     if (req.targetDeviceId != myDeviceId) return false
     if (req.tcpPort !in 1..65535) return false
     if (req.hostId.isBlank() || req.signatureBase64.isBlank()) return false
+    val claimedHostIp = req.hostIp.trim()
+    if (claimedHostIp.isBlank() || claimedHostIp != sourceAddress.trim()) return false
 
-    val nowSec = System.currentTimeMillis() / 1_000L
-    if (abs(nowSec - req.timestamp) > UcpProtocol.TIMESTAMP_WINDOW_SECONDS) return false
+    val nowSec = nowMs / 1_000L
+    if (abs(nowSec - req.timestamp) > WAKE_TIMESTAMP_WINDOW_SECONDS) return false
 
     val pinnedPubB64 = identityManager.getPinnedHostPublicKey(req.hostId) ?: return false
     val pinnedPubBytes = runCatching { Ed25519Crypto.decodeBase64(pinnedPubB64) }.getOrNull() ?: return false
@@ -104,12 +111,36 @@ class UdpConnectRequestListener @Inject constructor(
       targetDeviceId = req.targetDeviceId,
       tcpPort = req.tcpPort,
       timestamp = req.timestamp,
+      hostIp = claimedHostIp,
     )
-    return Ed25519Crypto.verify(pinnedPubBytes, payload, sigBytes)
+    if (!Ed25519Crypto.verify(pinnedPubBytes, payload, sigBytes)) return false
+
+    val replayKey = "${req.hostId}:${req.timestamp}:${req.signatureBase64}"
+    synchronized(seenLock) {
+      val iter = seenWakePackets.entries.iterator()
+      while (iter.hasNext()) {
+        val entry = iter.next()
+        if (nowMs - entry.value > REPLAY_CACHE_TTL_MS) {
+          iter.remove()
+        }
+      }
+      if (seenWakePackets.containsKey(replayKey)) {
+        return false
+      }
+      seenWakePackets[replayKey] = nowMs
+      while (seenWakePackets.size > MAX_SEEN_WAKE_ENTRIES) {
+        val eldest = seenWakePackets.entries.firstOrNull()?.key ?: break
+        seenWakePackets.remove(eldest)
+      }
+    }
+    return true
   }
 
-  private companion object {
+  internal companion object {
     const val TAG = "UcpWake"
     const val SOCKET_POLL_TIMEOUT_MS = 1_000
+    const val WAKE_TIMESTAMP_WINDOW_SECONDS = 30L
+    const val REPLAY_CACHE_TTL_MS = 120_000L
+    const val MAX_SEEN_WAKE_ENTRIES = 64
   }
 }

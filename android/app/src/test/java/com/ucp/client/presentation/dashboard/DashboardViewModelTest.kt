@@ -65,6 +65,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -781,5 +782,85 @@ class DashboardViewModelTest {
     tilesFlow.value = tilesFlow.value.filterNot { it.isPinnedApp }
     advanceUntilIdle()
     assertFalse(vm.uiState.value.isEditDeckMode)
+  }
+
+  @Test
+  fun rapidReorderTilesCoalescesRoomWritesAndResistsStaleEmissions() = runTest(testDispatcher) {
+    tilesFlow.value = listOf(
+      MacroTile("t1", "Lock", "", "lock_screen", "lock", 0, true),
+      MacroTile("t2", "Display", "", "open_display", "display", 1, true),
+      MacroTile("t3", "Apps", "", "open_apps", "apps", 2, true),
+    )
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Perform rapid multi-step drag: t1 from 0 -> 1 -> 2 within the 120ms debounce window.
+    vm.reorderTiles(fromIndex = 0, toIndex = 1)
+    advanceTimeBy(40)
+    vm.reorderTiles(fromIndex = 1, toIndex = 2)
+    assertEquals(listOf("t2", "t3", "t1"), vm.uiState.value.macroTiles.map { it.id })
+
+    // Stale Room emission arriving mid-drag must not overwrite the user's in-progress order.
+    tilesFlow.value = listOf(
+      MacroTile("t1", "Lock", "", "lock_screen", "lock", 0, true),
+      MacroTile("t2", "Display", "", "open_display", "display", 1, true),
+      MacroTile("t3", "Apps", "", "open_apps", "apps", 2, true),
+    )
+    advanceTimeBy(40)
+    assertEquals(listOf("t2", "t3", "t1"), vm.uiState.value.macroTiles.map { it.id })
+    coVerify(exactly = 0) { macroRepo.reorderMacroTiles(any()) }
+
+    // After 120ms debounce completes, only the final coalesced order is persisted once.
+    advanceUntilIdle()
+    coVerify(exactly = 1) { macroRepo.reorderMacroTiles(listOf("t2", "t3", "t1")) }
+  }
+
+  @Test
+  fun disconnectCancelsInFlightSeekAndSuppressesErrorBanner() = runTest(testDispatcher) {
+    coEvery { mediaRepo.seekRelative(any()) } coAnswers {
+      delay(300)
+      MacroResult(success = false, error = "Disconnected")
+    }
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "org.mpris.MediaPlayer2.spotify",
+      playerName = "Spotify",
+      title = "Track 1",
+      playbackStatus = MediaPlaybackStatus.PLAYING,
+      canPlay = true,
+      canPause = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.mediaForward10s()
+    advanceTimeBy(390) // seekDispatchJob is now in-flight inside mediaRepo.seekRelative
+
+    connectionStateFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+    assertFalse(vm.uiState.value.lastMessage.startsWith("Seek failed:"))
+  }
+
+  @Test
+  fun dashboardUiStateUsesValueEqualityForAppIconBytesMap() {
+    val stateA = DashboardUiState(
+      appIconBytesById = mapOf("icon-1" to byteArrayOf(1, 2, 3)),
+    )
+    val stateB = DashboardUiState(
+      appIconBytesById = mapOf("icon-1" to byteArrayOf(1, 2, 3)),
+    )
+    val stateC = DashboardUiState(
+      appIconBytesById = mapOf("icon-1" to byteArrayOf(9, 8, 7)),
+    )
+
+    assertEquals(stateA, stateB)
+    assertEquals(stateA.hashCode(), stateB.hashCode())
+    assertNotEquals(stateA, stateC)
   }
 }

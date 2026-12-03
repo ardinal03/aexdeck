@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"ubuntu-control-panel/internal/transport"
 )
 
@@ -344,5 +345,139 @@ func TestParseGalaxyBudsFrames_SyntheticFrameRoundTrip(t *testing.T) {
 	}
 	if frames[0].MsgID != galaxyBudsMsgStatusUpdated || len(frames[0].Payload) != 8 {
 		t.Fatalf("unexpected synthetic frame: %+v", frames[0])
+	}
+}
+
+func TestGalaxyBudsReadLoopCancelUsesShutdownWithoutPrematureClose(t *testing.T) {
+	mac := "78:c1:1d:c0:83:4c"
+	for iter := 0; iter < 5; iter++ {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair failed: %v", err)
+		}
+
+		conn := &rfcommConn{fd: fds[0]}
+		monitor := NewGalaxyBudsBatteryMonitor()
+		ctx, cancel := context.WithCancel(context.Background())
+		sess := &galaxyBudsSession{
+			mac:     mac,
+			sppUUID: galaxyBudsSppNewUUID,
+			cancel:  cancel,
+			retryCh: make(chan struct{}, 1),
+			readyCh: make(chan struct{}),
+		}
+		monitor.mu.Lock()
+		monitor.sessions[mac] = sess
+		monitor.mu.Unlock()
+
+		doneCh := make(chan bool, 1)
+		go func() {
+			gotValid, _ := monitor.readLoop(ctx, sess, conn)
+			doneCh <- gotValid
+		}()
+
+		// Send one valid frame so readLoop is active and then blocks waiting for next read.
+		frame := buildTestGalaxyBudsFrame(galaxyBudsMsgStatusUpdated, []byte{0x0b, 85, 80, 0x01, 0x01, 0x11, 50, 0x00})
+		if _, err := unix.Write(fds[1], frame); err != nil {
+			cancel()
+			_ = unix.Close(fds[1])
+			_ = conn.Close()
+			t.Fatalf("write frame failed: %v", err)
+		}
+
+		select {
+		case <-sess.readyCh:
+		case <-time.After(2 * time.Second):
+			cancel()
+			_ = unix.Close(fds[1])
+			_ = conn.Close()
+			t.Fatal("timed out waiting for frame to be processed")
+		}
+
+		// Cancel context while readLoop is blocked in unix.Read.
+		cancel()
+
+		select {
+		case gotValid := <-doneCh:
+			if !gotValid {
+				_ = unix.Close(fds[1])
+				_ = conn.Close()
+				t.Fatal("expected gotValid=true before cancellation")
+			}
+		case <-time.After(2 * time.Second):
+			_ = unix.Close(fds[1])
+			_ = conn.Close()
+			t.Fatal("readLoop did not unblock promptly on cancellation")
+		}
+
+		// fd must STILL be open until the owning goroutine explicitly calls conn.Close().
+		if _, err := unix.FcntlInt(uintptr(fds[0]), unix.F_GETFD, 0); err != nil {
+			_ = unix.Close(fds[1])
+			_ = conn.Close()
+			t.Fatalf("fd %d was closed prematurely during readLoop cancel: %v", fds[0], err)
+		}
+
+		if err := conn.Close(); err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatalf("conn.Close failed: %v", err)
+		}
+		// Calling Close/Shutdown again must be safe and idempotent.
+		conn.Shutdown()
+		if err := conn.Close(); err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatalf("second conn.Close failed: %v", err)
+		}
+		_ = unix.Close(fds[1])
+	}
+}
+
+func TestGalaxyBudsChannelCacheNotPoisonedAndEvictsOnDisconnect(t *testing.T) {
+	mac := "78:c1:1d:c0:83:4c"
+	monitor := NewGalaxyBudsBatteryMonitor()
+
+	// 1. Transient SDP failure must return fallback 27 WITHOUT poisoning channelCache.
+	sdpCalls := 0
+	monitor.resolveChannelFn = func(_ context.Context, _ string, _ string) (uint8, bool) {
+		sdpCalls++
+		if sdpCalls == 1 {
+			return 0, false
+		}
+		return 15, true
+	}
+
+	ch, ok := monitor.resolveAndCacheChannel(context.Background(), mac, galaxyBudsSppLegacyUUID)
+	if ok || ch != galaxyBudsDefaultRFCOMMChannel {
+		t.Fatalf("expected fallback (27, false) on SDP failure, got (%d, %v)", ch, ok)
+	}
+	monitor.mu.Lock()
+	_, cached := monitor.channelCache[mac]
+	monitor.mu.Unlock()
+	if cached {
+		t.Fatalf("transient SDP failure must NOT populate channelCache")
+	}
+
+	// 2. Subsequent genuine SDP resolution caches channel 15.
+	ch, ok = monitor.resolveAndCacheChannel(context.Background(), mac, galaxyBudsSppLegacyUUID)
+	if !ok || ch != 15 {
+		t.Fatalf("expected genuine SDP channel (15, true), got (%d, %v)", ch, ok)
+	}
+	monitor.mu.Lock()
+	cachedCh := monitor.channelCache[mac]
+	monitor.mu.Unlock()
+	if cachedCh != 15 {
+		t.Fatalf("expected channel 15 cached, got %d", cachedCh)
+	}
+
+	// 3. Disconnecting the device in Reconcile evicts channelCache[mac].
+	monitor.mu.Lock()
+	monitor.sessions[mac] = &galaxyBudsSession{mac: mac, cancel: func() {}}
+	monitor.mu.Unlock()
+	monitor.Reconcile(nil)
+
+	monitor.mu.Lock()
+	_, stillCached := monitor.channelCache[mac]
+	monitor.mu.Unlock()
+	if stillCached {
+		t.Fatalf("expected channelCache entry evicted on disconnect in Reconcile")
 	}
 }

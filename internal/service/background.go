@@ -220,8 +220,21 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				desktop.GetWindow(),
 				pending.DeviceName,
 				pending.DeviceID,
-				func() { _ = b.connManager.ApprovePairing(pending.DeviceID); desktop.OpenCurrent() },
-				func() { _ = b.connManager.RejectPairing(pending.DeviceID) },
+				func() {
+					go func(deviceID string) {
+						if err := b.connManager.ApprovePairing(deviceID); err != nil {
+							log.Printf("ApprovePairing failed for %s: %v", deviceID, err)
+						}
+						desktop.OpenCurrent()
+					}(pending.DeviceID)
+				},
+				func() {
+					go func(deviceID string) {
+						if err := b.connManager.RejectPairing(deviceID); err != nil {
+							log.Printf("RejectPairing failed for %s: %v", deviceID, err)
+						}
+					}(pending.DeviceID)
+				},
 			)
 		},
 		OnSessionStart: func(sess *connmanager.Session) {

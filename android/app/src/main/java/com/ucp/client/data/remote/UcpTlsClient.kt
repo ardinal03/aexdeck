@@ -108,7 +108,9 @@ class UcpTlsClient @Inject constructor(
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
+  private val socketStateLock = Any()
   @Volatile private var socket: SSLSocket? = null
+  @Volatile private var connectingSocket: SSLSocket? = null
   @Volatile private var readerJob: Job? = null
   @Volatile private var lastConnectedAtMs: Long = 0L
   @Volatile private var intentionalDisconnect: Boolean = false
@@ -123,6 +125,10 @@ class UcpTlsClient @Inject constructor(
   }
 
   suspend fun handleHostWake(host: DiscoveredHost): Boolean = withContext(Dispatchers.IO) {
+    if (host.hostId.isBlank()) {
+      Timber.w("Ignoring host wake with blank hostId from %s:%d", host.address, host.tcpPort)
+      return@withContext false
+    }
     when (val current = _state.value) {
       is ConnectionState.Connecting, is ConnectionState.PendingApproval -> return@withContext false
       is ConnectionState.Connected -> {
@@ -150,13 +156,28 @@ class UcpTlsClient @Inject constructor(
 
   private fun connectLocked(host: DiscoveredHost) {
     disconnectInternal(intentional = true)
-    intentionalDisconnect = false
+    synchronized(socketStateLock) {
+      intentionalDisconnect = false
+    }
     _state.value = ConnectionState.Connecting(host)
     Timber.d("Connecting TLS to %s:%d (%s)", host.address, host.tcpPort, host.name)
 
     try {
+      val expectedHostId = host.hostId.trim()
       val tlsSocket = openTlsSocket(host.address, host.tcpPort)
-      socket = tlsSocket
+      val abortedAfterOpen = synchronized(socketStateLock) {
+        if (intentionalDisconnect) {
+          true
+        } else {
+          socket = tlsSocket
+          false
+        }
+      }
+      if (abortedAfterOpen) {
+        runCatching { tlsSocket.close() }
+        _state.value = ConnectionState.Disconnected
+        return
+      }
 
       val identity = identityManager.getIdentity()
       val nowSec = System.currentTimeMillis() / 1_000L
@@ -205,6 +226,7 @@ class UcpTlsClient @Inject constructor(
         challengeHex = chDto.challengeHex,
         challengeTs = chDto.timestamp,
         challengeHostSig = chDto.hostSignature,
+        expectedHostId = expectedHostId,
       )
 
       when (firstResp.status) {
@@ -220,6 +242,7 @@ class UcpTlsClient @Inject constructor(
             challengeHex = chDto.challengeHex,
             challengeTs = chDto.timestamp,
             challengeHostSig = chDto.hostSignature,
+            expectedHostId = expectedHostId.ifBlank { firstResp.hostId },
           )
           if (finalResp.status != UcpProtocol.STATUS_APPROVED) {
             throw IOException(finalResp.error.ifBlank { "Pairing ${finalResp.status}" })
@@ -248,13 +271,27 @@ class UcpTlsClient @Inject constructor(
     identityManager.pinHostPublicKey(resp.hostId, resp.hostPublicKey)
     tlsSocket.soTimeout = 0
     tlsSocket.keepAlive = true
-    lastConnectedAtMs = System.currentTimeMillis()
-    _volumeState.value = VolumeState()
-    _mediaState.value = MediaState()
-    _displayState.value = DisplayState()
-    _batteryState.value = BatteryState()
-    _audioState.value = AudioState()
-    _state.value = ConnectionState.Connected(host, resp.hostId)
+    val published = synchronized(socketStateLock) {
+      if (intentionalDisconnect || socket !== tlsSocket || tlsSocket.isClosed) {
+        false
+      } else {
+        lastConnectedAtMs = System.currentTimeMillis()
+        _volumeState.value = VolumeState()
+        _mediaState.value = MediaState()
+        _displayState.value = DisplayState()
+        _batteryState.value = BatteryState()
+        _audioState.value = AudioState()
+        _state.value = ConnectionState.Connected(host, resp.hostId)
+        true
+      }
+    }
+    if (!published) {
+      runCatching { tlsSocket.close() }
+      if (_state.value !is ConnectionState.Connected) {
+        _state.value = ConnectionState.Disconnected
+      }
+      return
+    }
     Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
     startReaderLoop(tlsSocket)
   }
@@ -262,6 +299,7 @@ class UcpTlsClient @Inject constructor(
   private fun startReaderLoop(tlsSocket: SSLSocket) {
     readerJob?.cancel()
     readerJob = clientScope.launch {
+      var loopError: Throwable? = null
       try {
         while (socket === tlsSocket && !tlsSocket.isClosed) {
           val frame = FrameCodec.readFrame(tlsSocket.inputStream)
@@ -304,11 +342,21 @@ class UcpTlsClient @Inject constructor(
           }
         }
       } catch (e: Exception) {
-        val wasActive = socket === tlsSocket
-        Timber.d(e, "Session reader loop exited (active=%s)", wasActive)
-        failPendingRequests(e)
+        loopError = e
+      } finally {
+        val wasActive = synchronized(socketStateLock) {
+          if (socket === tlsSocket) {
+            socket = null
+            true
+          } else {
+            false
+          }
+        }
+        if (loopError != null) {
+          Timber.d(loopError, "Session reader loop exited (active=%s)", wasActive)
+        }
         if (wasActive) {
-          socket = null
+          failPendingRequests(loopError ?: IOException("Connection closed"))
           runCatching { tlsSocket.close() }
           if (_state.value is ConnectionState.Connected) {
             _state.value = ConnectionState.Disconnected
@@ -498,11 +546,15 @@ class UcpTlsClient @Inject constructor(
         }
         Result.success(System.currentTimeMillis() - startMs)
       } catch (e: TimeoutCancellationException) {
+        if (socket === s) {
+          disconnectInternal(intentional = false)
+          _state.value = ConnectionState.Disconnected
+        }
         Result.failure(e)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        if (e is IOException) {
+        if (e is IOException && socket === s) {
           disconnectInternal(intentional = false)
           _state.value = ConnectionState.Disconnected
         }
@@ -539,11 +591,15 @@ class UcpTlsClient @Inject constructor(
           }
         }
       } catch (e: TimeoutCancellationException) {
+        if (socket === s) {
+          disconnectInternal(intentional = false)
+          _state.value = ConnectionState.Disconnected
+        }
         MacroResult(success = false, error = e.message ?: "Macro dispatch timed out")
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        if (e is IOException) {
+        if (e is IOException && socket === s) {
           disconnectInternal(intentional = false)
           _state.value = ConnectionState.Disconnected
         }
@@ -561,12 +617,29 @@ class UcpTlsClient @Inject constructor(
     challengeHex: String,
     challengeTs: Long,
     challengeHostSig: String,
+    expectedHostId: String = "",
   ): VerifiedHandshakeResponse {
     val env = UcpProtocol.decodeEnvelope(FrameCodec.readFrame(socket.inputStream))
     val dto = UcpProtocol.decodePayload<UcpProtocol.HandshakeResponseDto>(env.payload)
     if (env.type != UcpProtocol.TYPE_HANDSHAKE_RESP || dto == null) {
       throw IOException("Expected handshake_resp, got ${env.type}")
     }
+    return verifyHandshakeResponse(
+      dto = dto,
+      challengeHex = challengeHex,
+      challengeTs = challengeTs,
+      challengeHostSig = challengeHostSig,
+      expectedHostId = expectedHostId,
+    )
+  }
+
+  internal fun verifyHandshakeResponse(
+    dto: UcpProtocol.HandshakeResponseDto,
+    challengeHex: String,
+    challengeTs: Long,
+    challengeHostSig: String,
+    expectedHostId: String = "",
+  ): VerifiedHandshakeResponse {
     if (dto.protocolVersion != UcpProtocol.VERSION) {
       throw IOException("Unsupported handshake response protocol version")
     }
@@ -576,6 +649,17 @@ class UcpTlsClient @Inject constructor(
     val hostPubKey = Ed25519Crypto.decodeBase64(dto.hostPublicKey)
     if (Ed25519Crypto.deviceId(hostPubKey) != dto.hostId) {
       throw IOException("Host ID does not match host public key")
+    }
+
+    val normalizedExpectedHostId = expectedHostId.trim()
+    if (normalizedExpectedHostId.isNotBlank()) {
+      if (dto.hostId != normalizedExpectedHostId) {
+        throw IOException("Host ID mismatch: expected $normalizedExpectedHostId, got ${dto.hostId}")
+      }
+      val expectedPinnedPubKey = identityManager.getPinnedHostPublicKey(normalizedExpectedHostId)
+      if (expectedPinnedPubKey != null && expectedPinnedPubKey != dto.hostPublicKey) {
+        throw IOException("Host public key changed from pinned identity")
+      }
     }
 
     val pinnedPubKey = identityManager.getPinnedHostPublicKey(dto.hostId)
@@ -627,15 +711,33 @@ class UcpTlsClient @Inject constructor(
     val sslContext = SSLContext.getInstance("TLS")
     sslContext.init(null, trustManagers, SecureRandom())
     val tlsSocket = sslContext.socketFactory.createSocket() as SSLSocket
-    tlsSocket.enabledProtocols = tlsSocket.supportedProtocols
-      .filter { it == "TLSv1.2" || it == "TLSv1.3" }
-      .toTypedArray()
-    tlsSocket.keepAlive = true
-    tlsSocket.tcpNoDelay = true
-    tlsSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
-    tlsSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
-    tlsSocket.startHandshake()
-    return tlsSocket
+    synchronized(socketStateLock) {
+      if (intentionalDisconnect) {
+        runCatching { tlsSocket.close() }
+        throw IOException("Disconnected")
+      }
+      connectingSocket = tlsSocket
+    }
+    try {
+      tlsSocket.enabledProtocols = tlsSocket.supportedProtocols
+        .filter { it == "TLSv1.2" || it == "TLSv1.3" }
+        .toTypedArray()
+      tlsSocket.keepAlive = true
+      tlsSocket.tcpNoDelay = true
+      tlsSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+      tlsSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
+      tlsSocket.startHandshake()
+      return tlsSocket
+    } catch (e: Exception) {
+      runCatching { tlsSocket.close() }
+      throw e
+    } finally {
+      synchronized(socketStateLock) {
+        if (connectingSocket === tlsSocket) {
+          connectingSocket = null
+        }
+      }
+    }
   }
 
   private fun failPendingRequests(cause: Throwable) {
@@ -646,29 +748,36 @@ class UcpTlsClient @Inject constructor(
   }
 
   private fun disconnectInternal(intentional: Boolean) {
-    if (intentional) {
-      intentionalDisconnect = true
+    val active: SSLSocket?
+    val connecting: SSLSocket?
+    synchronized(socketStateLock) {
+      if (intentional) {
+        intentionalDisconnect = true
+      }
+      active = socket
+      socket = null
+      connecting = connectingSocket
+      connectingSocket = null
     }
-    val active = socket
-    socket = null
     readerJob?.cancel()
     readerJob = null
     failPendingRequests(IOException("Disconnected"))
+    runCatching { connecting?.close() }
     runCatching { active?.close() }
   }
 
-  private data class VerifiedHandshakeResponse(
+  internal data class VerifiedHandshakeResponse(
     val status: String,
     val hostId: String,
     val hostPublicKey: String,
     val error: String,
   )
 
-  private companion object {
+  internal companion object {
     const val CONNECT_TIMEOUT_MS = 5_000
     const val HANDSHAKE_READ_TIMEOUT_MS = 15_000
     const val PENDING_APPROVAL_TIMEOUT_MS = 130_000
-    const val COMMAND_TIMEOUT_MS = 10_000L
+    const val COMMAND_TIMEOUT_MS = 20_000L
     const val WAKE_COOLDOWN_MS = 3_000L
   }
 }

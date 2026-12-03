@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,6 +46,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -118,7 +118,6 @@ fun DisplayScreen(
     val contentModifier = Modifier
       .fillMaxSize()
       .padding(innerPadding)
-      .navigationBarsPadding()
       .padding(horizontal = 18.dp)
 
     if (isWideLayout) {
@@ -430,21 +429,25 @@ private fun BrightnessControlsSection(
         )
 
         unavailable.forEach { disp ->
-          UnavailableNoticeStrip(
-            display = disp,
-            onRefresh = onRefresh,
-          )
+          key(disp.id) {
+            UnavailableNoticeStrip(
+              display = disp,
+              onRefresh = onRefresh,
+            )
+          }
         }
       }
 
       else -> {
         displayState.displays.forEach { disp ->
-          SingleDisplayBrightnessCard(
-            display = disp,
-            onSliderChange = { level -> onDisplayChange(disp.id, disp.isBuiltin, level) },
-            onSliderChangeFinished = { onDisplayFinished(disp.id, disp.isBuiltin) },
-            onRefresh = onRefresh,
-          )
+          key(disp.id) {
+            SingleDisplayBrightnessCard(
+              display = disp,
+              onSliderChange = { level -> onDisplayChange(disp.id, disp.isBuiltin, level) },
+              onSliderChangeFinished = { onDisplayFinished(disp.id, disp.isBuiltin) },
+              onRefresh = onRefresh,
+            )
+          }
         }
       }
     }

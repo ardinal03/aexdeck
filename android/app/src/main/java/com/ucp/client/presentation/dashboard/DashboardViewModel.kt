@@ -101,7 +101,7 @@ data class DashboardUiState(
       mediaSeekPulseKey == other.mediaSeekPulseKey &&
       macroTiles == other.macroTiles &&
       isEditDeckMode == other.isEditDeckMode &&
-      appIconBytesById.keys == other.appIconBytesById.keys &&
+      mapsContentEquals(appIconBytesById, other.appIconBytesById) &&
       lastPingMs == other.lastPingMs &&
       executingTileId == other.executingTileId &&
       lastMessage == other.lastMessage
@@ -125,12 +125,32 @@ data class DashboardUiState(
     result = 31 * result + mediaSeekPulseKey
     result = 31 * result + macroTiles.hashCode()
     result = 31 * result + isEditDeckMode.hashCode()
-    result = 31 * result + appIconBytesById.keys.hashCode()
+    result = 31 * result + mapContentHashCode(appIconBytesById)
     result = 31 * result + (lastPingMs?.hashCode() ?: 0)
     result = 31 * result + (executingTileId?.hashCode() ?: 0)
     result = 31 * result + lastMessage.hashCode()
     return result
   }
+}
+
+private fun mapsContentEquals(
+  first: Map<String, ByteArray>,
+  second: Map<String, ByteArray>,
+): Boolean {
+  if (first.size != second.size) return false
+  for ((key, value) in first) {
+    val otherValue = second[key] ?: return false
+    if (!value.contentEquals(otherValue)) return false
+  }
+  return true
+}
+
+private fun mapContentHashCode(map: Map<String, ByteArray>): Int {
+  var sum = 0
+  for ((key, value) in map) {
+    sum += key.hashCode() xor value.contentHashCode()
+  }
+  return sum
 }
 
 @HiltViewModel
@@ -204,20 +224,23 @@ class DashboardViewModel @Inject constructor(
   private var isVolumeInteractionLocked: Boolean = false
   private var interactionGeneration: Long = 0L
   private val activeAppIconJobs = HashMap<String, Job>()
+  private var reorderPersistJob: Job? = null
+  private var expectedReorderedTileIds: List<String>? = null
 
   init {
     viewModelScope.launch {
       macroRepository.ensureDefaultTiles()
       macroRepository.observeMacroTiles().collect { tiles ->
+        val effectiveTiles = reconcileObservedTilesWithPendingReorder(tiles)
         _uiState.update { current ->
-          val updatedTiles = applyDynamicTileSubtitles(tiles, current.displayState, current.appsCatalog)
+          val updatedTiles = applyDynamicTileSubtitles(effectiveTiles, current.displayState, current.appsCatalog)
           val hasPinned = updatedTiles.any { it.isPinnedApp }
           current.copy(
             macroTiles = updatedTiles.toImmutableList(),
             isEditDeckMode = if (hasPinned) current.isEditDeckMode else false,
           )
         }
-        ensurePinnedTileIconsLoaded(tiles)
+        ensurePinnedTileIconsLoaded(effectiveTiles)
       }
     }
 
@@ -446,7 +469,9 @@ class DashboardViewModel @Inject constructor(
           activeAppIconJobs.remove(iconId)
         }
       }
-      activeAppIconJobs[iconId] = job
+      if (job.isActive) {
+        activeAppIconJobs[iconId] = job
+      }
     }
   }
 
@@ -566,11 +591,41 @@ class DashboardViewModel @Inject constructor(
     val moved = current.removeAt(fromIndex)
     current.add(toIndex, moved)
     val reindexed = current.mapIndexed { idx, tile -> tile.copy(position = idx) }
+    val orderedIds = reindexed.map { it.id }
+    expectedReorderedTileIds = orderedIds
     _uiState.update { it.copy(macroTiles = reindexed.toImmutableList()) }
 
-    viewModelScope.launch {
-      macroRepository.reorderMacroTiles(reindexed.map { it.id })
+    reorderPersistJob?.cancel()
+    reorderPersistJob = viewModelScope.launch {
+      delay(TILE_REORDER_DEBOUNCE_MS)
+      try {
+        macroRepository.reorderMacroTiles(orderedIds)
+      } finally {
+        if (expectedReorderedTileIds == orderedIds) {
+          expectedReorderedTileIds = null
+        }
+        if (reorderPersistJob === coroutineContext[Job]) {
+          reorderPersistJob = null
+        }
+      }
     }
+  }
+
+  private fun reconcileObservedTilesWithPendingReorder(tiles: List<MacroTile>): List<MacroTile> {
+    val expected = expectedReorderedTileIds ?: return tiles
+    val observedIds = tiles.map { it.id }
+    if (observedIds == expected) {
+      expectedReorderedTileIds = null
+      return tiles
+    }
+    if (observedIds.size == expected.size && observedIds.toSet() == expected.toSet()) {
+      val byId = tiles.associateBy { it.id }
+      return expected.mapIndexedNotNull { idx, id ->
+        byId[id]?.copy(position = idx)
+      }
+    }
+    expectedReorderedTileIds = null
+    return tiles
   }
 
   fun refreshVolume() {
@@ -686,15 +741,20 @@ class DashboardViewModel @Inject constructor(
   private fun ensureMediaSeekDispatchLoopRunning() {
     if (seekDispatchJob?.isActive == true) return
     seekDispatchJob = viewModelScope.launch {
-      while (queuedSeekDeltaSec != 0) {
-        val batchSec = queuedSeekDeltaSec
-        queuedSeekDeltaSec = 0
-        val res = mediaSeekRelativeUseCase(batchSec.toLong() * 1_000_000L)
-        if (!res.success) {
-          _uiState.update { it.copy(lastMessage = "Seek failed: ${res.error}") }
+      try {
+        while (queuedSeekDeltaSec != 0) {
+          val batchSec = queuedSeekDeltaSec
+          queuedSeekDeltaSec = 0
+          val res = mediaSeekRelativeUseCase(batchSec.toLong() * 1_000_000L)
+          if (!res.success && connectionRepository.connectionState.value is ConnectionState.Connected) {
+            _uiState.update { it.copy(lastMessage = "Seek failed: ${res.error}") }
+          }
+        }
+      } finally {
+        if (seekDispatchJob === coroutineContext[Job]) {
+          seekDispatchJob = null
         }
       }
-      seekDispatchJob = null
 
       // Hold the committed delta briefly for clean visual fade-out unless a new burst started.
       if (pendingSeekDeltaSec == 0 && queuedSeekDeltaSec == 0) {
@@ -713,6 +773,8 @@ class DashboardViewModel @Inject constructor(
   private fun cancelPendingMediaSeek() {
     seekDebounceJob?.cancel()
     seekDebounceJob = null
+    seekDispatchJob?.cancel()
+    seekDispatchJob = null
     seekBadgeClearJob?.cancel()
     seekBadgeClearJob = null
     pendingSeekDeltaSec = 0
@@ -1029,5 +1091,6 @@ class DashboardViewModel @Inject constructor(
     const val MEDIA_SEEK_STEP_SECONDS = 10
     const val MEDIA_SEEK_DEBOUNCE_MS = 380L
     const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
+    const val TILE_REORDER_DEBOUNCE_MS = 120L
   }
 }

@@ -528,3 +528,58 @@ func TestXDGAppsBackendLaunchFallback(t *testing.T) {
 		t.Fatal("sanity check failed")
 	}
 }
+
+func TestStartDetachedCommandWithWaitChecksExitCodeAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	desktopFile := filepath.Join(tmp, "demo.desktop")
+	writeTestFile(t, desktopFile, "[Desktop Entry]\nType=Application\nName=Demo\nExec=/bin/true\n")
+
+	failGio := filepath.Join(tmp, "gio")
+	if err := os.WriteFile(failGio, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("write fake gio: %v", err)
+	}
+	marker := filepath.Join(tmp, "gtk-launch-ran")
+	okGtkLaunch := filepath.Join(tmp, "gtk-launch")
+	if err := os.WriteFile(okGtkLaunch, []byte("#!/bin/sh\ntouch "+marker+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake gtk-launch: %v", err)
+	}
+
+	backend := &XDGAppsBackend{
+		lookPathFn: func(name string) (string, error) {
+			switch name {
+			case "gio":
+				return failGio, nil
+			case "gtk-launch":
+				return okGtkLaunch, nil
+			default:
+				return "", errors.New("not found")
+			}
+		},
+		launchCmdFn: startDetachedCommand,
+	}
+
+	// Non-zero gio exit must propagate error so LaunchDesktopApp falls back to gtk-launch.
+	if err := backend.LaunchDesktopApp(context.Background(), DiscoveredDesktopApp{
+		DesktopID:       "demo.desktop",
+		DesktopFilePath: desktopFile,
+		Name:            "Demo",
+	}); err != nil {
+		t.Fatalf("expected fallback to gtk-launch to succeed, got: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected gtk-launch fallback to execute when gio exited non-zero: %v", err)
+	}
+
+	// Long-running wrapper still alive past waitTimeout must return nil promptly and reap asynchronously.
+	slowWrapper := filepath.Join(tmp, "slow-gio")
+	if err := os.WriteFile(slowWrapper, []byte("#!/bin/sh\nsleep 0.2\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write slow wrapper: %v", err)
+	}
+	start := time.Now()
+	if err := startDetachedCommandWithWait(slowWrapper, 40*time.Millisecond); err != nil {
+		t.Fatalf("expected slow wrapper to return nil after wait timeout, got: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 180*time.Millisecond {
+		t.Fatalf("expected return after waitTimeout, took %v", elapsed)
+	}
+}

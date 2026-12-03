@@ -43,15 +43,18 @@ import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -96,11 +99,27 @@ class ConnectionRepositoryImpl @Inject constructor(
   override val connectionState: StateFlow<ConnectionState> = tlsClient.state
   override val isLocalNetworkAvailable: StateFlow<Boolean> = networkMonitor.isLocalNetworkAvailable
 
+  @Volatile
+  private var autoReconnectAllowed: Boolean = false
+
   override fun getDeviceIdentity(): DeviceIdentity = identityManager.getIdentity()
 
-  override suspend fun connect(host: DiscoveredHost) = tlsClient.connect(host)
+  override fun markManualDisconnect() {
+    autoReconnectAllowed = false
+  }
 
-  override suspend fun handleHostWake(host: DiscoveredHost): Boolean = tlsClient.handleHostWake(host)
+  override fun isAutoReconnectAllowed(): Boolean = autoReconnectAllowed
+
+  override suspend fun connect(host: DiscoveredHost) {
+    autoReconnectAllowed = true
+    tlsClient.connect(host)
+  }
+
+  override suspend fun handleHostWake(host: DiscoveredHost): Boolean {
+    if (host.hostId.isBlank()) return false
+    autoReconnectAllowed = true
+    return tlsClient.handleHostWake(host)
+  }
 
   override suspend fun disconnect() = tlsClient.disconnect()
 
@@ -565,70 +584,112 @@ class AppsRepositoryImpl @Inject constructor(
       return diskBytes
     }
 
-    // Deduplicate concurrent fetches for the same iconId.
-    var leader = false
-    val deferred: CompletableDeferred<ByteArray?> = synchronized(cacheLock) {
-      memCache[cleanId]?.let { return it }
-      if (cleanId in negativeCache) return null
-      val existing = inFlightIcons[cleanId]
-      if (existing != null) {
-        existing
-      } else {
-        leader = true
-        CompletableDeferred<ByteArray?>().also { inFlightIcons[cleanId] = it }
-      }
-    }
-
-    if (!leader) {
-      return deferred.await()
-    }
-
-    var fetched: ByteArray? = null
-    try {
-      fetched = iconFetchSemaphore.withPermit {
-        val res = tlsClient.sendMacro(
-          macroId = "app-icon-$cleanId",
-          action = "app_get_icon",
-          params = UcpProtocol.json.encodeToJsonElement(
-            UcpProtocol.AppGetIconParamsDto(iconId = cleanId),
-          ),
-        )
-        if (!res.success || res.output.isBlank()) {
-          null
+    // Deduplicate concurrent fetches for the same iconId; if the leader is cancelled,
+    // surviving waiters loop and retry becoming leader.
+    while (true) {
+      var leader = false
+      val deferred: CompletableDeferred<ByteArray?> = synchronized(cacheLock) {
+        memCache[cleanId]?.let { return it }
+        if (cleanId in negativeCache) return null
+        val existing = inFlightIcons[cleanId]
+        if (existing != null) {
+          existing
         } else {
-          val dto = UcpProtocol.parseAppIconJson(res.output)
-          val bytes = dto?.dataBase64?.takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { Base64.decode(raw) }.getOrNull()
-          }
-          bytes?.takeIf { it.isNotEmpty() }
+          leader = true
+          CompletableDeferred<ByteArray?>().also { inFlightIcons[cleanId] = it }
         }
       }
 
-      if (fetched != null) {
-        putMemCache(cleanId, fetched)
-        withContext(ioDispatcher) {
-          runCatching {
-            val out = File(iconCacheDir, "$cleanId.png")
-            out.writeBytes(fetched)
-            pruneDiskCache()
+      if (!leader) {
+        try {
+          return deferred.await()
+        } catch (e: CancellationException) {
+          if (!currentCoroutineContext().isActive) {
+            throw e
           }
-        }
-      } else {
-        synchronized(cacheLock) {
-          negativeCache.add(cleanId)
+          synchronized(cacheLock) {
+            if (inFlightIcons[cleanId] === deferred) {
+              inFlightIcons.remove(cleanId)
+            }
+          }
+          continue
         }
       }
-      deferred.complete(fetched)
-      return fetched
-    } catch (e: Throwable) {
-      deferred.complete(null)
-      throw e
-    } finally {
-      synchronized(cacheLock) {
-        inFlightIcons.remove(cleanId)
+
+      try {
+        var isExplicitlyMissing = false
+        val fetched = iconFetchSemaphore.withPermit {
+          val res = tlsClient.sendMacro(
+            macroId = "app-icon-$cleanId",
+            action = "app_get_icon",
+            params = UcpProtocol.json.encodeToJsonElement(
+              UcpProtocol.AppGetIconParamsDto(iconId = cleanId),
+            ),
+          )
+          if (!res.success) {
+            isExplicitlyMissing = isDefinitiveIconMissError(res.error)
+            null
+          } else if (res.output.isBlank()) {
+            isExplicitlyMissing = true
+            null
+          } else {
+            val dto = UcpProtocol.parseAppIconJson(res.output)
+            val rawBase64 = dto?.dataBase64.orEmpty()
+            if (dto == null || rawBase64.isBlank()) {
+              isExplicitlyMissing = true
+              null
+            } else {
+              val bytes = runCatching { Base64.decode(rawBase64) }.getOrNull()
+              if (bytes == null || bytes.isEmpty()) {
+                isExplicitlyMissing = true
+                null
+              } else {
+                bytes
+              }
+            }
+          }
+        }
+
+        if (fetched != null) {
+          putMemCache(cleanId, fetched)
+          withContext(ioDispatcher) {
+            runCatching {
+              val out = File(iconCacheDir, "$cleanId.png")
+              out.writeBytes(fetched)
+              pruneDiskCache()
+            }
+          }
+        } else if (isExplicitlyMissing) {
+          synchronized(cacheLock) {
+            negativeCache.add(cleanId)
+          }
+        }
+        deferred.complete(fetched)
+        return fetched
+      } catch (e: CancellationException) {
+        synchronized(cacheLock) {
+          if (inFlightIcons[cleanId] === deferred) {
+            inFlightIcons.remove(cleanId)
+          }
+        }
+        deferred.cancel(e)
+        throw e
+      } catch (e: Throwable) {
+        deferred.complete(null)
+        throw e
+      } finally {
+        synchronized(cacheLock) {
+          if (inFlightIcons[cleanId] === deferred) {
+            inFlightIcons.remove(cleanId)
+          }
+        }
       }
     }
   }
+
+  private fun isDefinitiveIconMissError(error: String): Boolean =
+    error.contains("not found", ignoreCase = true) ||
+      error.contains("failed to rasterize", ignoreCase = true)
 
   override fun clearSessionCache() {
     _appsCatalog.value = AppsCatalogState()

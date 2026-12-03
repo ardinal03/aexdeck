@@ -179,12 +179,61 @@ func (s *Store) AddOrUpdate(device Device) error {
 	return s.saveLocked()
 }
 
+// UpdateIfTrusted atomically updates metadata for an existing trusted device whose public key matches.
+// Returns (false, nil) without modifying the store if the device was removed, revoked, or key-mismatched.
+func (s *Store) UpdateIfTrusted(device Device) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, ok := s.devices[device.ID]
+	if !ok || !existing.Trusted || existing.PublicKeyBase64 != device.PublicKeyBase64 {
+		return false, nil
+	}
+
+	updated := existing
+	if device.Name != "" {
+		updated.Name = device.Name
+	}
+	if device.LastIP != "" {
+		updated.LastIP = device.LastIP
+	}
+	if device.ActiveTransport != "" {
+		updated.ActiveTransport = device.ActiveTransport
+	}
+	if !device.LastSeen.IsZero() {
+		updated.LastSeen = device.LastSeen
+	} else {
+		updated.LastSeen = time.Now()
+	}
+
+	s.devices[device.ID] = updated
+	if err := s.saveLocked(); err != nil {
+		s.devices[device.ID] = existing
+		return false, err
+	}
+	return true, nil
+}
+
 // Remove removes a device from known devices by ID.
 func (s *Store) Remove(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if _, ok := s.devices[id]; !ok {
+		return nil
+	}
+
+	delete(s.devices, id)
+	return s.saveLocked()
+}
+
+// RemoveIfUntrusted atomically removes a device only if it is present and still untrusted.
+func (s *Store) RemoveIfUntrusted(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[id]
+	if !ok || d.Trusted {
 		return nil
 	}
 

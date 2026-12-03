@@ -44,7 +44,7 @@ func Start(cfg Config) (*Manager, error) {
 	}
 
 	if cfg.UDPDiscoveryPort > 0 {
-		fallback, err := StartUDPResponder("0.0.0.0", cfg.UDPDiscoveryPort, cfg.HostID, cfg.TCPPort)
+		fallback, err := StartUDPResponder("0.0.0.0", cfg.UDPDiscoveryPort, cfg.HostID, cfg.TCPPort, cfg.InstanceName)
 		if err != nil {
 			log.Printf("Warning: UDP fallback discovery failed: %v", err)
 		} else {
@@ -76,6 +76,7 @@ type ConnectRequest struct {
 	ProtocolVersion string `json:"protocol_version"`
 	HostID          string `json:"host_id"`
 	HostName        string `json:"host_name"`
+	HostIP          string `json:"host_ip,omitempty"`
 	TargetDeviceID  string `json:"target_device_id"`
 	TCPPort         int    `json:"tcp_port"`
 	Timestamp       int64  `json:"timestamp"`
@@ -83,7 +84,14 @@ type ConnectRequest struct {
 }
 
 // ConnectRequestSigningPayload returns the canonical UTF-8 payload signed by the host's Ed25519 key.
-func ConnectRequestSigningPayload(protocolVersion, hostID, targetDeviceID string, tcpPort int, timestamp int64) []byte {
+// When hostIP is provided and non-empty, it is bound into the signed payload so receivers can reject
+// spoofed UDP packets whose source IP does not match host_ip.
+func ConnectRequestSigningPayload(protocolVersion, hostID, targetDeviceID string, tcpPort int, timestamp int64, hostIP ...string) []byte {
+	if len(hostIP) > 0 {
+		if ip := strings.TrimSpace(hostIP[0]); ip != "" {
+			return []byte(fmt.Sprintf("%s\nconnect_req\n%s\n%s\n%d\n%d\n%s", protocolVersion, hostID, targetDeviceID, tcpPort, timestamp, ip))
+		}
+	}
 	return []byte(fmt.Sprintf("%s\nconnect_req\n%s\n%s\n%d\n%d", protocolVersion, hostID, targetDeviceID, tcpPort, timestamp))
 }
 
@@ -161,26 +169,31 @@ func boundedSubContext(parent context.Context, maxDuration time.Duration) (conte
 	return context.WithTimeout(parent, maxDuration)
 }
 
-// SendConnectRequest transmits a signed UDP connect_req to optional unicast target IPs,
+// SendConnectRequest transmits a UDP connect_req to optional unicast target IPs,
 // known Linux ARP neighbor IPs (so routers that drop Wi-Fi broadcast still deliver the wake),
 // and local IPv4 broadcast targets. When sweepLocalSubnet is true, it also unicasts across
 // local /24 IPv4 subnets as a fallback for dynamic IP changes on broadcast-filtering Wi-Fi.
 func SendConnectRequest(unicastIPs []string, udpPort int, req ConnectRequest, sweepLocalSubnet ...bool) error {
+	return SendSignedConnectRequest(unicastIPs, udpPort, req, nil, sweepLocalSubnet...)
+}
+
+// SendSignedConnectRequest resolves the outgoing local IPv4 source address per destination,
+// sets req.HostIP to that source IP, signs the destination-bound payload using signFn (when non-nil),
+// and transmits each packet from a UDP socket bound to that source IP so req.HostIP matches the
+// packet's actual UDP source IP.
+func SendSignedConnectRequest(
+	unicastIPs []string,
+	udpPort int,
+	req ConnectRequest,
+	signFn func(payload []byte) string,
+	sweepLocalSubnet ...bool,
+) error {
 	if udpPort <= 0 {
 		return fmt.Errorf("invalid UDP port %d", udpPort)
 	}
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
 
 	localIPs := localInterfaceIPv4Set()
+	localNets := localNonLoopbackIPv4Nets()
 	targets := make([]net.IP, 0, len(unicastIPs)+16)
 	seen := make(map[string]bool)
 	addIP := func(ip net.IP, skipLocal bool) {
@@ -217,10 +230,74 @@ func SendConnectRequest(unicastIPs []string, udpPort int, req ConnectRequest, sw
 		}
 	}
 
+	type senderEntry struct {
+		conn    *net.UDPConn
+		payload []byte
+	}
+	senders := make(map[string]*senderEntry)
+	defer func() {
+		for _, entry := range senders {
+			if entry != nil && entry.conn != nil {
+				_ = entry.conn.Close()
+			}
+		}
+	}()
+
+	getSender := func(srcIP net.IP) (*senderEntry, error) {
+		srcKey := ""
+		bindIP := net.IPv4zero
+		if srcIP != nil {
+			if ip4 := srcIP.To4(); ip4 != nil && !ip4.IsUnspecified() {
+				srcKey = ip4.String()
+				bindIP = ip4
+			}
+		}
+		if entry, ok := senders[srcKey]; ok {
+			return entry, nil
+		}
+
+		perTargetReq := req
+		if srcKey != "" && (signFn != nil || strings.TrimSpace(perTargetReq.HostIP) == "") {
+			perTargetReq.HostIP = srcKey
+		}
+		if signFn != nil {
+			perTargetReq.Signature = signFn(ConnectRequestSigningPayload(
+				perTargetReq.ProtocolVersion,
+				perTargetReq.HostID,
+				perTargetReq.TargetDeviceID,
+				perTargetReq.TCPPort,
+				perTargetReq.Timestamp,
+				perTargetReq.HostIP,
+			))
+		}
+		payload, err := json.Marshal(perTargetReq)
+		if err != nil {
+			return nil, err
+		}
+
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: bindIP, Port: 0})
+		if err != nil && !bindIP.Equal(net.IPv4zero) {
+			conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		entry := &senderEntry{conn: conn, payload: payload}
+		senders[srcKey] = entry
+		return entry, nil
+	}
+
 	var lastErr error
 	sent := 0
 	for _, target := range targets {
-		if _, writeErr := conn.WriteToUDP(payload, &net.UDPAddr{IP: target, Port: udpPort}); writeErr != nil {
+		srcIP := localSourceIPv4ForTarget(target, udpPort, localNets)
+		entry, err := getSender(srcIP)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if _, writeErr := entry.conn.WriteToUDP(entry.payload, &net.UDPAddr{IP: target, Port: udpPort}); writeErr != nil {
 			lastErr = writeErr
 			continue
 		}
@@ -228,6 +305,85 @@ func SendConnectRequest(unicastIPs []string, udpPort int, req ConnectRequest, sw
 	}
 	if sent == 0 && lastErr != nil {
 		return lastErr
+	}
+	return nil
+}
+
+type localIPv4Net struct {
+	ip    net.IP
+	ipNet *net.IPNet
+	bcast net.IP
+}
+
+func localNonLoopbackIPv4Nets() []localIPv4Net {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []localIPv4Net
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || len(ipNet.Mask) != net.IPv4len {
+				continue
+			}
+			bcast := make(net.IP, net.IPv4len)
+			for i := 0; i < net.IPv4len; i++ {
+				bcast[i] = ip4[i] | ^ipNet.Mask[i]
+			}
+			out = append(out, localIPv4Net{
+				ip:    append(net.IP(nil), ip4...),
+				ipNet: &net.IPNet{IP: ip4.Mask(ipNet.Mask), Mask: ipNet.Mask},
+				bcast: bcast,
+			})
+		}
+	}
+	return out
+}
+
+func localSourceIPv4ForTarget(target net.IP, udpPort int, localNets []localIPv4Net) net.IP {
+	if target == nil {
+		return nil
+	}
+	ip4 := target.To4()
+	if ip4 == nil {
+		return nil
+	}
+	if ip4.IsLoopback() {
+		return ip4
+	}
+	for _, n := range localNets {
+		if n.ipNet.Contains(ip4) || ip4.Equal(n.bcast) {
+			return n.ip
+		}
+	}
+	if probe, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip4, Port: udpPort}); err == nil {
+		localAddr, _ := probe.LocalAddr().(*net.UDPAddr)
+		_ = probe.Close()
+		if localAddr != nil {
+			if lip := localAddr.IP.To4(); lip != nil && !lip.IsUnspecified() && !lip.IsLoopback() {
+				return lip
+			}
+		}
+	}
+	for _, n := range localNets {
+		if !n.ip.IsLinkLocalUnicast() {
+			return n.ip
+		}
+	}
+	if len(localNets) > 0 {
+		return localNets[0].ip
 	}
 	return nil
 }
@@ -386,6 +542,9 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 		if json.Unmarshal(buf[:n], &resp) != nil || resp.Type != "discover_resp" {
 			continue
 		}
+		if !isValidDiscoveryTCPPort(resp.TCPPort) {
+			continue
+		}
 		endpoint := Endpoint{HostID: resp.HostID, Address: remote.IP.String(), Port: resp.TCPPort, Transport: "udp"}
 		seen[remote.IP.String()+fmt.Sprintf(":%d", resp.TCPPort)] = endpoint
 	}
@@ -394,4 +553,8 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 		out = append(out, endpoint)
 	}
 	return out, nil
+}
+
+func isValidDiscoveryTCPPort(port int) bool {
+	return port > 0 && port <= 65535
 }

@@ -13,13 +13,16 @@ import com.ucp.client.domain.usecase.SetDisplayBrightnessUseCase
 import com.ucp.client.domain.usecase.SetLinkDisplaysUseCase
 import com.ucp.client.domain.usecase.SetNightLightUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 data class BrightnessPreset(
@@ -61,15 +64,23 @@ class DisplayViewModel @Inject constructor(
   val uiState: StateFlow<DisplayUiState> = _uiState.asStateFlow()
 
   private val brightnessJobs = mutableMapOf<String, Job>()
+  private val brightnessWakeSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
   private val pendingBrightness = mutableMapOf<String, Int>()
   private val lastSentBrightness = mutableMapOf<String, Int>()
   private val activeBrightnessLocks = mutableSetOf<String>()
+  private val isDraggingBrightness = mutableSetOf<String>()
+  private val brightnessInteractionGen = mutableMapOf<String, Long>()
+  private val brightnessThrottleMs = mutableMapOf<String, Long>()
+  private val brightnessSettleMs = mutableMapOf<String, Long>()
   private val settleJobs = mutableMapOf<String, Job>()
 
   private var nightLightTempJob: Job? = null
+  private var nightLightTempWakeSignal: CompletableDeferred<Unit>? = null
   private var pendingNightLightTemp: Int? = null
   private var lastSentNightLightTemp: Int? = null
   private var isNightLightTempLocked: Boolean = false
+  private var isDraggingNightLightTemp: Boolean = false
+  private var nightLightTempGen: Long = 0L
   private var nightLightTempSettleJob: Job? = null
 
   init {
@@ -81,6 +92,7 @@ class DisplayViewModel @Inject constructor(
 
     viewModelScope.launch {
       displayRepository.displayState.collect { remote ->
+        clearUnlockedLastSentCaches()
         _uiState.update { current ->
           current.copy(displayState = mergeRemoteDisplayState(current.displayState, remote))
         }
@@ -122,30 +134,26 @@ class DisplayViewModel @Inject constructor(
   fun applyPreset(percent: Int) {
     val clamped = percent.coerceIn(0, 100)
     cancelBrightnessJobs()
+    brightnessInteractionGen[TARGET_ALL] = (brightnessInteractionGen[TARGET_ALL] ?: 0L) + 1L
     optimisticallySetAllBrightness(clamped)
     activeBrightnessLocks.add(TARGET_ALL)
-    lastSentBrightness[TARGET_ALL] = clamped
-
-    brightnessJobs[TARGET_ALL] = viewModelScope.launch {
-      val res = setAllDisplaysBrightnessUseCase(clamped)
-      if (!res.success) {
-        _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to apply preset" }) }
-      } else {
-        _uiState.update { it.copy(statusMessage = "") }
-      }
-      scheduleBrightnessSettle(TARGET_ALL)
-    }
+    pendingBrightness[TARGET_ALL] = clamped
+    val allFast = isAllFastDisplays()
+    brightnessThrottleMs[TARGET_ALL] = if (allFast) BUILTIN_THROTTLE_MS else EXTERNAL_THROTTLE_MS
+    brightnessSettleMs[TARGET_ALL] = if (allFast) BUILTIN_SETTLE_MS else EXTERNAL_SETTLE_MS
+    ensureBrightnessDispatchLoop(TARGET_ALL)
   }
 
   fun onMasterBrightnessChange(level: Int) {
     val clamped = level.coerceIn(0, 100)
-    activeBrightnessLocks.add(TARGET_ALL)
-    settleJobs.remove(TARGET_ALL)?.cancel()
-    optimisticallySetAllBrightness(clamped)
-    pendingBrightness[TARGET_ALL] = clamped
     val allFast = isAllFastDisplays()
-    val throttleMs = if (allFast) BUILTIN_THROTTLE_MS else EXTERNAL_THROTTLE_MS
-    scheduleBrightnessDispatch(key = TARGET_ALL, isBuiltin = allFast, throttleMs = throttleMs)
+    startOrUpdateBrightnessDrag(
+      key = TARGET_ALL,
+      level = clamped,
+      throttleMs = if (allFast) BUILTIN_THROTTLE_MS else EXTERNAL_THROTTLE_MS,
+      settleMs = if (allFast) BUILTIN_SETTLE_MS else EXTERNAL_SETTLE_MS,
+    )
+    optimisticallySetAllBrightness(clamped)
   }
 
   fun onMasterBrightnessFinished() {
@@ -154,17 +162,34 @@ class DisplayViewModel @Inject constructor(
 
   fun onDisplayBrightnessChange(displayId: String, isBuiltin: Boolean, level: Int) {
     val clamped = level.coerceIn(0, 100)
-    activeBrightnessLocks.add(displayId)
-    settleJobs.remove(displayId)?.cancel()
-    optimisticallySetSingleBrightness(displayId, clamped)
-    pendingBrightness[displayId] = clamped
     val fast = isFastDisplay(displayId, isBuiltin)
-    val throttleMs = if (fast) BUILTIN_THROTTLE_MS else EXTERNAL_THROTTLE_MS
-    scheduleBrightnessDispatch(key = displayId, isBuiltin = fast, throttleMs = throttleMs)
+    startOrUpdateBrightnessDrag(
+      key = displayId,
+      level = clamped,
+      throttleMs = if (fast) BUILTIN_THROTTLE_MS else EXTERNAL_THROTTLE_MS,
+      settleMs = if (fast) BUILTIN_SETTLE_MS else EXTERNAL_SETTLE_MS,
+    )
+    optimisticallySetSingleBrightness(displayId, clamped)
   }
 
   fun onDisplayBrightnessFinished(displayId: String, isBuiltin: Boolean) {
     flushBrightnessTarget(key = displayId, isBuiltin = isFastDisplay(displayId, isBuiltin))
+  }
+
+  private fun startOrUpdateBrightnessDrag(
+    key: String,
+    level: Int,
+    throttleMs: Long,
+    settleMs: Long,
+  ) {
+    brightnessInteractionGen[key] = (brightnessInteractionGen[key] ?: 0L) + 1L
+    isDraggingBrightness.add(key)
+    activeBrightnessLocks.add(key)
+    settleJobs.remove(key)?.cancel()
+    pendingBrightness[key] = level
+    brightnessThrottleMs[key] = throttleMs
+    brightnessSettleMs[key] = settleMs
+    ensureBrightnessDispatchLoop(key)
   }
 
   private fun isFastDisplay(displayId: String, isBuiltin: Boolean): Boolean {
@@ -207,8 +232,11 @@ class DisplayViewModel @Inject constructor(
   fun onNightLightTemperatureChange(temperature: Int) {
     val nl = _uiState.value.displayState.nightLight
     val clamped = temperature.coerceIn(nl.minTemperature, nl.maxTemperature)
+    nightLightTempGen += 1L
+    isDraggingNightLightTemp = true
     isNightLightTempLocked = true
     nightLightTempSettleJob?.cancel()
+    nightLightTempSettleJob = null
     pendingNightLightTemp = clamped
 
     _uiState.update { current ->
@@ -219,75 +247,158 @@ class DisplayViewModel @Inject constructor(
       )
     }
 
-    if (nightLightTempJob?.isActive != true) {
-      nightLightTempJob = viewModelScope.launch {
+    ensureNightLightTempDispatchLoop()
+  }
+
+  fun onNightLightTemperatureFinished() {
+    isDraggingNightLightTemp = false
+    val finalTemp = pendingNightLightTemp ?: _uiState.value.displayState.nightLight.temperature
+    if (finalTemp != lastSentNightLightTemp) {
+      pendingNightLightTemp = finalTemp
+    }
+    nightLightTempWakeSignal?.complete(Unit)
+    if (nightLightTempJob?.isActive == true) {
+      // Active loop will wake from throttle delay, drain pendingNightLightTemp, and schedule settle.
+    } else if (pendingNightLightTemp != null) {
+      ensureNightLightTempDispatchLoop()
+    } else if (isNightLightTempLocked) {
+      scheduleNightLightTempSettle(generation = nightLightTempGen)
+    }
+  }
+
+  private fun ensureNightLightTempDispatchLoop() {
+    if (nightLightTempJob?.isActive == true) return
+    nightLightTempJob = viewModelScope.launch {
+      try {
         while (true) {
-          delay(NIGHT_LIGHT_THROTTLE_MS)
+          if (isDraggingNightLightTemp) {
+            awaitNightLightThrottleOrRelease(NIGHT_LIGHT_THROTTLE_MS)
+          }
           val target = pendingNightLightTemp ?: break
           pendingNightLightTemp = null
           if (target != lastSentNightLightTemp) {
-            lastSentNightLightTemp = target
             val res = setNightLightUseCase(temperature = target)
-            if (!res.success) {
+            if (res.success) {
+              lastSentNightLightTemp = target
+              _uiState.update { it.copy(statusMessage = "") }
+            } else {
+              lastSentNightLightTemp = null
               _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to set Night Light temperature" }) }
             }
           }
           if (pendingNightLightTemp == null) break
         }
-      }
-    }
-  }
-
-  fun onNightLightTemperatureFinished() {
-    val finalTemp = pendingNightLightTemp ?: _uiState.value.displayState.nightLight.temperature
-    pendingNightLightTemp = null
-    nightLightTempJob?.cancel()
-    nightLightTempJob = viewModelScope.launch {
-      if (finalTemp != lastSentNightLightTemp) {
-        lastSentNightLightTemp = finalTemp
-        val res = setNightLightUseCase(temperature = finalTemp)
-        if (!res.success) {
-          _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to set Night Light temperature" }) }
+      } finally {
+        if (nightLightTempJob === coroutineContext[Job]) {
+          nightLightTempJob = null
         }
-      }
-      nightLightTempSettleJob?.cancel()
-      nightLightTempSettleJob = launch {
-        delay(SETTLE_WINDOW_MS)
-        isNightLightTempLocked = false
-        _uiState.update { current ->
-          current.copy(displayState = mergeRemoteDisplayState(current.displayState, displayRepository.displayState.value))
+        if (isActive) {
+          if (!isDraggingNightLightTemp && pendingNightLightTemp == null && isNightLightTempLocked) {
+            scheduleNightLightTempSettle(generation = nightLightTempGen)
+          } else if (pendingNightLightTemp != null) {
+            ensureNightLightTempDispatchLoop()
+          }
         }
       }
     }
   }
 
-  private fun scheduleBrightnessDispatch(key: String, isBuiltin: Boolean, throttleMs: Long) {
+  private suspend fun awaitNightLightThrottleOrRelease(throttleMs: Long) {
+    if (throttleMs <= 0L || !isDraggingNightLightTemp) return
+    val wake = CompletableDeferred<Unit>()
+    nightLightTempWakeSignal = wake
+    try {
+      withTimeoutOrNull(throttleMs) {
+        wake.await()
+      }
+    } finally {
+      if (nightLightTempWakeSignal === wake) {
+        nightLightTempWakeSignal = null
+      }
+    }
+  }
+
+  private fun scheduleNightLightTempSettle(generation: Long) {
+    nightLightTempSettleJob?.cancel()
+    nightLightTempSettleJob = viewModelScope.launch {
+      delay(SETTLE_WINDOW_MS)
+      if (isDraggingNightLightTemp || nightLightTempGen != generation) {
+        return@launch
+      }
+      isNightLightTempLocked = false
+      nightLightTempSettleJob = null
+      _uiState.update { current ->
+        current.copy(displayState = mergeRemoteDisplayState(current.displayState, displayRepository.displayState.value))
+      }
+    }
+  }
+
+  private fun ensureBrightnessDispatchLoop(key: String) {
     if (brightnessJobs[key]?.isActive == true) return
     brightnessJobs[key] = viewModelScope.launch {
-      while (true) {
-        val next = pendingBrightness.remove(key) ?: break
-        if (next != lastSentBrightness[key]) {
-          lastSentBrightness[key] = next
-          dispatchBrightness(key = key, level = next)
+      try {
+        while (true) {
+          val next = pendingBrightness.remove(key) ?: break
+          if (next != lastSentBrightness[key]) {
+            dispatchBrightness(key = key, level = next)
+          }
+          if (isDraggingBrightness.contains(key)) {
+            val throttleMs = brightnessThrottleMs[key] ?: EXTERNAL_THROTTLE_MS
+            awaitBrightnessThrottleOrRelease(key, throttleMs)
+          }
+          if (!pendingBrightness.containsKey(key)) break
         }
-        delay(throttleMs)
-        if (!pendingBrightness.containsKey(key)) break
+      } finally {
+        if (brightnessJobs[key] === coroutineContext[Job]) {
+          brightnessJobs.remove(key)
+        }
+        if (isActive) {
+          if (!isDraggingBrightness.contains(key) && !pendingBrightness.containsKey(key) && activeBrightnessLocks.contains(key)) {
+            val gen = brightnessInteractionGen[key] ?: 0L
+            val settleMs = brightnessSettleMs[key] ?: EXTERNAL_SETTLE_MS
+            scheduleBrightnessSettle(key = key, generation = gen, settleMs = settleMs)
+          } else if (pendingBrightness.containsKey(key)) {
+            ensureBrightnessDispatchLoop(key)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun awaitBrightnessThrottleOrRelease(key: String, throttleMs: Long) {
+    if (throttleMs <= 0L || !isDraggingBrightness.contains(key)) return
+    val wake = CompletableDeferred<Unit>()
+    brightnessWakeSignals[key] = wake
+    try {
+      withTimeoutOrNull(throttleMs) {
+        wake.await()
+      }
+    } finally {
+      if (brightnessWakeSignals[key] === wake) {
+        brightnessWakeSignals.remove(key)
       }
     }
   }
 
   private fun flushBrightnessTarget(key: String, isBuiltin: Boolean) {
-    val currentLevel = pendingBrightness.remove(key) ?: when (key) {
+    isDraggingBrightness.remove(key)
+    val settleMs = if (isBuiltin) BUILTIN_SETTLE_MS else EXTERNAL_SETTLE_MS
+    brightnessSettleMs[key] = settleMs
+    val currentLevel = pendingBrightness[key] ?: when (key) {
       TARGET_ALL -> _uiState.value.displayState.masterBrightness
       else -> _uiState.value.displayState.displays.firstOrNull { it.id == key }?.brightness
     }
-    brightnessJobs[key]?.cancel()
-    brightnessJobs[key] = viewModelScope.launch {
-      if (currentLevel != null && currentLevel != lastSentBrightness[key]) {
-        lastSentBrightness[key] = currentLevel
-        dispatchBrightness(key = key, level = currentLevel)
-      }
-      scheduleBrightnessSettle(key, settleMs = if (isBuiltin) BUILTIN_SETTLE_MS else EXTERNAL_SETTLE_MS)
+    if (currentLevel != null && currentLevel != lastSentBrightness[key]) {
+      pendingBrightness[key] = currentLevel
+    }
+    brightnessWakeSignals.remove(key)?.complete(Unit)
+    if (brightnessJobs[key]?.isActive == true) {
+      // Active loop will wake from throttle delay, drain pendingBrightness[key], and schedule settle.
+    } else if (pendingBrightness.containsKey(key)) {
+      ensureBrightnessDispatchLoop(key)
+    } else if (activeBrightnessLocks.contains(key)) {
+      val gen = brightnessInteractionGen[key] ?: 0L
+      scheduleBrightnessSettle(key = key, generation = gen, settleMs = settleMs)
     }
   }
 
@@ -297,21 +408,45 @@ class DisplayViewModel @Inject constructor(
     } else {
       setDisplayBrightnessUseCase(displayId = key, brightness = level)
     }
-    if (!res.success) {
-      _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Brightness update failed" }) }
-    } else {
+    if (res.success) {
+      lastSentBrightness[key] = level
+      if (key == TARGET_ALL) {
+        lastSentBrightness.keys.retainAll(setOf(TARGET_ALL))
+      } else {
+        lastSentBrightness.remove(TARGET_ALL)
+      }
       _uiState.update { it.copy(statusMessage = "") }
+    } else {
+      lastSentBrightness.remove(key)
+      _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Brightness update failed" }) }
     }
   }
 
-  private fun scheduleBrightnessSettle(key: String, settleMs: Long = EXTERNAL_SETTLE_MS) {
+  private fun scheduleBrightnessSettle(
+    key: String,
+    generation: Long,
+    settleMs: Long = EXTERNAL_SETTLE_MS,
+  ) {
     settleJobs[key]?.cancel()
     settleJobs[key] = viewModelScope.launch {
       delay(settleMs)
+      if (isDraggingBrightness.contains(key) || brightnessInteractionGen[key] != generation) {
+        return@launch
+      }
       activeBrightnessLocks.remove(key)
+      settleJobs.remove(key)
       _uiState.update { current ->
         current.copy(displayState = mergeRemoteDisplayState(current.displayState, displayRepository.displayState.value))
       }
+    }
+  }
+
+  private fun clearUnlockedLastSentCaches() {
+    if (!activeBrightnessLocks.contains(TARGET_ALL)) {
+      lastSentBrightness.keys.removeAll { key -> !activeBrightnessLocks.contains(key) }
+    }
+    if (!isNightLightTempLocked) {
+      lastSentNightLightTemp = null
     }
   }
 
@@ -358,20 +493,30 @@ class DisplayViewModel @Inject constructor(
   private fun cancelBrightnessJobs() {
     brightnessJobs.values.forEach { it.cancel() }
     brightnessJobs.clear()
+    brightnessWakeSignals.values.forEach { it.cancel() }
+    brightnessWakeSignals.clear()
     settleJobs.values.forEach { it.cancel() }
     settleJobs.clear()
     pendingBrightness.clear()
+    isDraggingBrightness.clear()
     activeBrightnessLocks.clear()
+    brightnessThrottleMs.clear()
+    brightnessSettleMs.clear()
   }
 
   private fun cancelAllPendingInteractions() {
     cancelBrightnessJobs()
+    lastSentBrightness.clear()
     nightLightTempJob?.cancel()
     nightLightTempJob = null
+    nightLightTempWakeSignal?.cancel()
+    nightLightTempWakeSignal = null
     nightLightTempSettleJob?.cancel()
     nightLightTempSettleJob = null
     pendingNightLightTemp = null
+    isDraggingNightLightTemp = false
     isNightLightTempLocked = false
+    lastSentNightLightTemp = null
   }
 
   override fun onCleared() {

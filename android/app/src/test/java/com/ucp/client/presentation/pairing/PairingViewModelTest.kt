@@ -1,0 +1,195 @@
+package com.ucp.client.presentation.pairing
+
+import com.ucp.client.BuildConfig
+import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DeviceIdentity
+import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.SavedHost
+import com.ucp.client.domain.repository.ConnectionRepository
+import com.ucp.client.domain.repository.DiscoveryRepository
+import com.ucp.client.domain.repository.PreferencesRepository
+import com.ucp.client.domain.repository.SavedHostRepository
+import com.ucp.client.domain.usecase.ConnectHostUseCase
+import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.DiscoverHostsUseCase
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PairingViewModelTest {
+
+  private val testDispatcher = StandardTestDispatcher()
+
+  private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var networkFlow: MutableStateFlow<Boolean>
+  private lateinit var savedHostsFlow: MutableStateFlow<List<SavedHost>>
+  private lateinit var prefsFlow: MutableSharedFlow<AppPreferences>
+
+  private lateinit var connectionRepo: ConnectionRepository
+  private lateinit var discoveryRepo: DiscoveryRepository
+  private lateinit var prefsRepo: PreferencesRepository
+  private lateinit var savedHostRepo: SavedHostRepository
+
+  @Before
+  fun setUp() {
+    Dispatchers.setMain(testDispatcher)
+    connectionFlow = MutableStateFlow(ConnectionState.Disconnected)
+    networkFlow = MutableStateFlow(true)
+    savedHostsFlow = MutableStateFlow(emptyList())
+    prefsFlow = MutableSharedFlow(replay = 1)
+
+    connectionRepo = mockk(relaxed = true)
+    discoveryRepo = mockk(relaxed = true)
+    prefsRepo = mockk(relaxed = true)
+    savedHostRepo = mockk(relaxed = true)
+
+    every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
+    every { connectionRepo.getDeviceIdentity() } returns DeviceIdentity("dev1", "pub1", "Pixel")
+    every { prefsRepo.preferences } returns prefsFlow
+    every { savedHostRepo.observeSavedHosts() } returns savedHostsFlow
+    coEvery { prefsRepo.setDevMode(any()) } coAnswers {
+      val enabled = firstArg<Boolean>()
+      prefsFlow.emit(AppPreferences(devMode = enabled))
+    }
+  }
+
+  @After
+  fun tearDown() {
+    Dispatchers.resetMain()
+  }
+
+  private fun createViewModel(): PairingViewModel = PairingViewModel(
+    connectionRepository = connectionRepo,
+    preferencesRepository = prefsRepo,
+    savedHostRepository = savedHostRepo,
+    discoverHostsUseCase = DiscoverHostsUseCase(discoveryRepo),
+    connectHostUseCase = ConnectHostUseCase(connectionRepo),
+    disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
+  )
+
+  @Test
+  fun defaultDevModeMatchesBuildConfigAndFirstDiscoveryAwaitsPreferences() = runTest {
+    assertEquals(BuildConfig.DEBUG, PairingUiState().devMode)
+
+    val prodHost = DiscoveredHost("h-prod", "192.168.1.20", 8443, "udp", "Prod Ubuntu")
+    coEvery { discoveryRepo.discoverHosts(8444, any()) } returns listOf(prodHost)
+
+    val vm = createViewModel()
+    vm.discoverHosts()
+    testScheduler.runCurrent()
+
+    // Preferences haven't emitted yet -> discovery must wait instead of scanning wrong port.
+    coVerify(exactly = 0) { discoveryRepo.discoverHosts(any(), any()) }
+
+    // Emit persisted prod preference (devMode = false).
+    prefsFlow.emit(AppPreferences(devMode = false))
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { discoveryRepo.discoverHosts(8444, any()) }
+    coVerify(exactly = 0) { discoveryRepo.discoverHosts(18444, any()) }
+    assertFalse(vm.uiState.value.devMode)
+    assertEquals(listOf(prodHost), vm.uiState.value.hosts)
+  }
+
+  @Test
+  fun toggleDevModeCancelsActiveDiscoveryAndRestartsOnNewPort() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = true))
+
+    val devHost = DiscoveredHost("h-dev", "192.168.1.21", 18443, "udp", "Dev Ubuntu")
+    val prodHost = DiscoveredHost("h-prod", "192.168.1.20", 8443, "udp", "Prod Ubuntu")
+
+    coEvery { discoveryRepo.discoverHosts(18444, any()) } coAnswers {
+      delay(2_500L)
+      listOf(devHost)
+    }
+    coEvery { discoveryRepo.discoverHosts(8444, any()) } coAnswers {
+      delay(100L)
+      listOf(prodHost)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Start discovery on Dev port (18444).
+    vm.discoverHosts()
+    advanceTimeBy(200L)
+    coVerify(exactly = 1) { discoveryRepo.discoverHosts(18444, any()) }
+
+    // Toggle to Prod while Dev scan is still in-flight -> must cancel Dev scan and start Prod scan.
+    vm.toggleDevMode(false)
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { discoveryRepo.discoverHosts(8444, any()) }
+    assertFalse(vm.uiState.value.devMode)
+    assertFalse(vm.uiState.value.isDiscovering)
+    assertEquals(listOf(prodHost), vm.uiState.value.hosts)
+  }
+
+  @Test
+  fun connectManualParsesIpv6AndValidatesPortBeforePersisting() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = true))
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Invalid ports and blank hosts must fail BEFORE persisting to DataStore or connecting.
+    for (invalid in listOf("", "   ", ":18443", "192.168.1.50:", "192.168.1.50:abc", "192.168.1.50:0", "192.168.1.50:65536", "[::1]:70000", "[::1")) {
+      vm.updateManualAddress(invalid)
+      assertFalse("Expected '$invalid' to be rejected", vm.connectManual())
+    }
+    advanceUntilIdle()
+    coVerify(exactly = 0) { prefsRepo.setManualAddress(any()) }
+    coVerify(exactly = 0) { connectionRepo.connect(any()) }
+
+    // Bracketed IPv6 with explicit port.
+    vm.updateManualAddress("[fe80::1]:8443")
+    assertTrue(vm.connectManual())
+    advanceUntilIdle()
+    coVerify(exactly = 1) { prefsRepo.setManualAddress("[fe80::1]:8443") }
+    coVerify(exactly = 1) {
+      connectionRepo.connect(
+        DiscoveredHost(hostId = "", address = "fe80::1", tcpPort = 8443, source = "manual", name = "fe80::1"),
+      )
+    }
+
+    // Bare IPv6 (>= 2 colons) falls back to defaultTcpPort (18443 in devMode).
+    vm.updateManualAddress("2001:db8::42")
+    assertTrue(vm.connectManual())
+    advanceUntilIdle()
+    coVerify(exactly = 1) {
+      connectionRepo.connect(
+        DiscoveredHost(hostId = "", address = "2001:db8::42", tcpPort = 18443, source = "manual", name = "2001:db8::42"),
+      )
+    }
+
+    // Bracketed IPv6 without port falls back to defaultTcpPort.
+    vm.updateManualAddress("[::1]")
+    assertTrue(vm.connectManual())
+    advanceUntilIdle()
+    coVerify(exactly = 1) {
+      connectionRepo.connect(
+        DiscoveredHost(hostId = "", address = "::1", tcpPort = 18443, source = "manual", name = "::1"),
+      )
+    }
+  }
+}

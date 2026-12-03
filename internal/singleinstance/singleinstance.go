@@ -6,13 +6,19 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 )
 
-const messageOpen = "OPEN"
+const (
+	messageOpen     = "OPEN"
+	openReadTimeout = 2 * time.Second
+)
 
 type Instance struct {
-	listener net.Listener
-	path     string
+	listener  net.Listener
+	path      string
+	closeOnce sync.Once
 }
 
 func socketPath(configDir, runtimeName string) string {
@@ -57,18 +63,25 @@ func (i *Instance) ReceiveOpen(onOpen func()) {
 			if err != nil {
 				return
 			}
-			var message string
-			if json.NewDecoder(conn).Decode(&message) == nil && message == messageOpen {
-				onOpen()
-			}
-			_ = conn.Close()
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(openReadTimeout))
+				var message string
+				if json.NewDecoder(c).Decode(&message) == nil && message == messageOpen {
+					onOpen()
+				}
+			}(conn)
 		}
 	}()
 }
 
 func (i *Instance) Close() error {
-	if i.listener != nil {
-		_ = i.listener.Close()
-	}
-	return os.Remove(i.path)
+	var err error
+	i.closeOnce.Do(func() {
+		if i.listener != nil {
+			// Go's UnixListener.Close() automatically unlinks its own socket file once.
+			err = i.listener.Close()
+		}
+	})
+	return err
 }

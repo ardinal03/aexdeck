@@ -28,6 +28,8 @@ interface ConnectionRepository {
   val connectionState: StateFlow<ConnectionState>
   val isLocalNetworkAvailable: StateFlow<Boolean>
   fun getDeviceIdentity(): DeviceIdentity
+  fun markManualDisconnect()
+  fun isAutoReconnectAllowed(): Boolean
   suspend fun connect(host: DiscoveredHost)
   suspend fun handleHostWake(host: DiscoveredHost): Boolean
   suspend fun disconnect()

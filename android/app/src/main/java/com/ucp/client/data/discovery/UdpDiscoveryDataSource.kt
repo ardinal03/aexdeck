@@ -38,7 +38,7 @@ class UdpDiscoveryDataSource @Inject constructor() {
             socket.receive(packet)
             val resp = UcpProtocol.parseDiscoverResponse(packet.data.copyOf(packet.length)) ?: continue
             val address = packet.address?.hostAddress.orEmpty()
-            if (address.isNotEmpty() && resp.tcpPort > 0) {
+            if (address.isNotEmpty() && resp.tcpPort in 1..65535) {
               found["$address:${resp.tcpPort}"] = DiscoveredHost(
                 hostId = resp.hostId,
                 address = address,

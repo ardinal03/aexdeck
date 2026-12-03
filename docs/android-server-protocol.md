@@ -8,11 +8,11 @@
 - **mDNS service:** `_ubuntu-control._tcp.local` (TXT includes `host_id=<sha256-ed25519-pub>`).
 - **UDP fallback & host-initiated wake:** Port `8444` (prod) / `18444` (dev).
   - Discovery request (Client → Host): `{"type":"discover_req"}`
-  - Discovery response (Host → Client): `{"type":"discover_resp","service":"ubuntu-control-panel","host_id":"<hex>","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"ucp-1"}`
+  - Discovery response (Host → Client): `{"type":"discover_resp","service":"ubuntu-control-panel","host_id":"<hex>","host_name":"Ubuntu Control Panel","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"ucp-1"}`
   - Signed connect wake (Host → Client, unicast to `last_ip` + LAN broadcast):
-    `{"type":"connect_req","protocol_version":"ucp-1","host_id":"<hex>","host_name":"Ubuntu Control Panel","target_device_id":"<hex>","tcp_port":8443,"timestamp":0,"signature":"<b64>"}`
-    - Canonical string signed by host Ed25519 private key (`\n`-separated): `ucp-1\nconnect_req\n<host_id>\n<target_device_id>\n<tcp_port>\n<timestamp>`.
-    - Clients verify `target_device_id`, `±5m` timestamp window, and `signature` against their pinned host public key before opening a standard outbound TLS `ucp-1` connection to the UDP packet's source IP and `tcp_port`.
+    `{"type":"connect_req","protocol_version":"ucp-1","host_id":"<hex>","host_name":"Ubuntu Control Panel","host_ip":"192.168.1.10","target_device_id":"<hex>","tcp_port":8443,"timestamp":0,"signature":"<b64>"}`
+    - Canonical string signed by host Ed25519 private key (`\n`-separated): `ucp-1\nconnect_req\n<host_id>\n<target_device_id>\n<tcp_port>\n<timestamp>\n<host_ip>` (bound to the actual outgoing interface IPv4 address).
+    - Clients verify `target_device_id`, `host_ip == UDP source IP`, `±30s` timestamp window, replay deduplication, and `signature` against their pinned host public key before opening a standard outbound TLS `ucp-1` connection to `host_ip:tcp_port` (strictly pinning `expectedHostId == host_id`).
 
 ## Envelope
 

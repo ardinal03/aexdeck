@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,7 +36,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,57 +94,67 @@ fun RadarPairingCanvas(
   onCenterClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val infiniteTransition = rememberInfiniteTransition(label = "radar")
+  val sweepAngleState: State<Float>
+  val pulse1State: State<Float>
+  val pulse2State: State<Float>
+  val pulse3State: State<Float>
+  val idleBreathState: State<Float>
 
-  val sweepAngle by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 360f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2800, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart,
-    ),
-    label = "sweep",
-  )
-
-  val pulse1 by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Restart,
-    ),
-    label = "pulse1",
-  )
-
-  val pulse2 by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2600, delayMillis = 860, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Restart,
-    ),
-    label = "pulse2",
-  )
-
-  val pulse3 by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2600, delayMillis = 1720, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Restart,
-    ),
-    label = "pulse3",
-  )
-
-  val idleBreath by infiniteTransition.animateFloat(
-    initialValue = 0.96f,
-    targetValue = 1.04f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Reverse,
-    ),
-    label = "idleBreath",
-  )
+  if (isDiscovering) {
+    val scanTransition = rememberInfiniteTransition(label = "radarScan")
+    sweepAngleState = scanTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 2800, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart,
+      ),
+      label = "sweep",
+    )
+    pulse1State = scanTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Restart,
+      ),
+      label = "pulse1",
+    )
+    pulse2State = scanTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 2600, delayMillis = 860, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Restart,
+      ),
+      label = "pulse2",
+    )
+    pulse3State = scanTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 2600, delayMillis = 1720, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Restart,
+      ),
+      label = "pulse3",
+    )
+    idleBreathState = remember { mutableFloatStateOf(1f) }
+  } else {
+    val idleTransition = rememberInfiniteTransition(label = "radarIdle")
+    sweepAngleState = remember { mutableFloatStateOf(0f) }
+    pulse1State = remember { mutableFloatStateOf(0f) }
+    pulse2State = remember { mutableFloatStateOf(0f) }
+    pulse3State = remember { mutableFloatStateOf(0f) }
+    idleBreathState = idleTransition.animateFloat(
+      initialValue = 0.96f,
+      targetValue = 1.04f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "idleBreath",
+    )
+  }
 
   val connectedHostKey = (connectionState as? ConnectionState.Connected)?.let {
     "${it.host.address}:${it.host.tcpPort}"
@@ -154,9 +166,7 @@ fun RadarPairingCanvas(
   }
 
   BoxWithConstraints(
-    modifier = modifier
-      .fillMaxWidth()
-      .aspectRatio(1f),
+    modifier = modifier.aspectRatio(1f),
     contentAlignment = Alignment.Center,
   ) {
     val density = LocalDensity.current
@@ -210,7 +220,7 @@ fun RadarPairingCanvas(
       }
 
       if (isDiscovering) {
-        rotate(degrees = sweepAngle, pivot = center) {
+        rotate(degrees = sweepAngleState.value, pivot = center) {
           drawCircle(
             brush = Brush.sweepGradient(
               0.0f to Color.Transparent,
@@ -224,7 +234,8 @@ fun RadarPairingCanvas(
           )
         }
 
-        listOf(pulse1, pulse2, pulse3).forEach { progress ->
+        val pulses = floatArrayOf(pulse1State.value, pulse2State.value, pulse3State.value)
+        for (progress in pulses) {
           val ringRadius = radius * (0.18f + 0.82f * progress)
           val alpha = (1f - progress).coerceIn(0f, 1f) * 0.48f
           drawCircle(
@@ -237,7 +248,7 @@ fun RadarPairingCanvas(
       } else {
         drawCircle(
           color = UcpColors.UbuntuOrange.copy(alpha = 0.24f),
-          radius = radius * 0.36f * idleBreath,
+          radius = radius * 0.36f * idleBreathState.value,
           center = center,
           style = Stroke(width = 1.8f),
         )
@@ -248,7 +259,11 @@ fun RadarPairingCanvas(
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
       modifier = Modifier
-        .scale(if (isDiscovering) 1f else idleBreath)
+        .graphicsLayer {
+          val s = if (isDiscovering) 1f else idleBreathState.value
+          scaleX = s
+          scaleY = s
+        }
         .clickable(
           interactionSource = remember { MutableInteractionSource() },
           indication = null,

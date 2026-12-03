@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +22,7 @@ type PactlAudioBackend struct {
 func NewPactlAudioBackend() *PactlAudioBackend {
 	return &PactlAudioBackend{
 		runCmdFn: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, args...).Output()
+			return newCommandWithCLocale(ctx, name, args...).Output()
 		},
 	}
 }
@@ -193,8 +192,10 @@ func parsePactlAudioSnapshot(
 	var micMuted bool
 	micAvailable := false
 
+	monitorSourceIndices := make(map[int]bool)
 	for _, src := range rawSources {
 		if isMonitorAudioSource(src.Name, src.MonitorSource, src.Properties) {
+			monitorSourceIndices[src.Index] = true
 			continue
 		}
 		if src.Name != defaultSource && isActivePortUnavailable(src.ActivePort, src.Ports) {
@@ -280,7 +281,7 @@ func parsePactlAudioSnapshot(
 	var micActiveApps []string
 	seenMicApps := make(map[string]bool)
 	for _, so := range rawSourceOutputs {
-		if isIgnoredSourceOutput(so.Properties) {
+		if monitorSourceIndices[so.Source] || isIgnoredSourceOutput(so.Properties) {
 			continue
 		}
 		recordingIDs = append(recordingIDs, so.Index)
@@ -479,7 +480,7 @@ func (b *PactlAudioBackend) SetSinkInputMute(ctx context.Context, streamID int, 
 }
 
 func (b *PactlAudioBackend) Subscribe(ctx context.Context, onEvent func()) error {
-	cmd := exec.CommandContext(ctx, "pactl", "subscribe")
+	cmd := newPactlCommand(ctx, "subscribe")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

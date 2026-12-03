@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -477,6 +478,16 @@ func parseSinkDescription(defaultSinkName, listSinksOutput string) string {
 	return target
 }
 
+func newCommandWithCLocale(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	return cmd
+}
+
+func newPactlCommand(ctx context.Context, args ...string) *exec.Cmd {
+	return newCommandWithCLocale(ctx, "pactl", args...)
+}
+
 func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) {
 	var (
 		vol      int
@@ -490,7 +501,7 @@ func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) 
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		volOut, err := exec.CommandContext(ctx, "pactl", "get-sink-volume", "@DEFAULT_SINK@").CombinedOutput()
+		volOut, err := newPactlCommand(ctx, "get-sink-volume", "@DEFAULT_SINK@").CombinedOutput()
 		if err != nil {
 			volErr = fmt.Errorf("pactl get-sink-volume failed: %w: %s", err, strings.TrimSpace(string(volOut)))
 			return
@@ -500,7 +511,7 @@ func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) 
 
 	go func() {
 		defer wg.Done()
-		muteOut, err := exec.CommandContext(ctx, "pactl", "get-sink-mute", "@DEFAULT_SINK@").CombinedOutput()
+		muteOut, err := newPactlCommand(ctx, "get-sink-mute", "@DEFAULT_SINK@").CombinedOutput()
 		if err != nil {
 			muteErr = fmt.Errorf("pactl get-sink-mute failed: %w: %s", err, strings.TrimSpace(string(muteOut)))
 			return
@@ -510,7 +521,7 @@ func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) 
 
 	go func() {
 		defer wg.Done()
-		defOut, err := exec.CommandContext(ctx, "pactl", "get-default-sink").CombinedOutput()
+		defOut, err := newPactlCommand(ctx, "get-default-sink").CombinedOutput()
 		if err != nil {
 			return
 		}
@@ -526,7 +537,7 @@ func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) 
 		}
 		p.sinkDescMu.RUnlock()
 
-		if listOut, err := exec.CommandContext(ctx, "pactl", "list", "sinks").CombinedOutput(); err == nil {
+		if listOut, err := newPactlCommand(ctx, "list", "sinks").CombinedOutput(); err == nil {
 			sinkName = parseSinkDescription(defSink, string(listOut))
 		} else {
 			sinkName = defSink
@@ -549,7 +560,7 @@ func (p *PactlBackend) GetState(ctx context.Context) (int, bool, string, error) 
 }
 
 func (p *PactlBackend) SetVolume(ctx context.Context, percent int) error {
-	out, err := exec.CommandContext(ctx, "pactl", "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", clampVolume(percent))).CombinedOutput()
+	out, err := newPactlCommand(ctx, "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", clampVolume(percent))).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pactl set-sink-volume failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -561,7 +572,7 @@ func (p *PactlBackend) SetMute(ctx context.Context, muted bool) error {
 	if muted {
 		val = "1"
 	}
-	out, err := exec.CommandContext(ctx, "pactl", "set-sink-mute", "@DEFAULT_SINK@", val).CombinedOutput()
+	out, err := newPactlCommand(ctx, "set-sink-mute", "@DEFAULT_SINK@", val).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pactl set-sink-mute failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -569,7 +580,7 @@ func (p *PactlBackend) SetMute(ctx context.Context, muted bool) error {
 }
 
 func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
-	cmd := exec.CommandContext(ctx, "pactl", "subscribe")
+	cmd := newPactlCommand(ctx, "subscribe")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

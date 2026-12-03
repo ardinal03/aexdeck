@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	gsettingsCmdTimeout = 2 * time.Second
-	selfDesktopID       = "ubuntu-control-panel.desktop"
+	gsettingsCmdTimeout  = 2 * time.Second
+	gioLaunchWaitTimeout = 2 * time.Second
+	selfDesktopID        = "ubuntu-control-panel.desktop"
 )
 
 type xdgAppDir struct {
@@ -61,8 +63,13 @@ func defaultRunCmdOutput(ctx context.Context, name string, args ...string) ([]by
 }
 
 func startDetachedCommand(binary string, args ...string) error {
+	return startDetachedCommandWithWait(binary, gioLaunchWaitTimeout, args...)
+}
+
+func startDetachedCommandWithWait(binary string, waitTimeout time.Duration, args ...string) error {
 	cmd := exec.Command(binary, args...)
 	cmd.Env = os.Environ()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err == nil {
 		cmd.Stdin = devNull
@@ -75,13 +82,29 @@ func startDetachedCommand(binary string, args ...string) error {
 		}
 		return err
 	}
+
+	waitCh := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
 		if devNull != nil {
 			_ = devNull.Close()
 		}
+		waitCh <- waitErr
 	}()
-	return nil
+
+	if waitTimeout <= 0 {
+		return nil
+	}
+
+	timer := time.NewTimer(waitTimeout)
+	defer timer.Stop()
+	select {
+	case waitErr := <-waitCh:
+		return waitErr
+	case <-timer.C:
+		// Launcher shim stayed alive beyond the wait window; background goroutine reaps it.
+		return nil
+	}
 }
 
 func (b *XDGAppsBackend) effectiveAppDirs() []xdgAppDir {

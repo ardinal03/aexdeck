@@ -504,6 +504,10 @@ private fun PlayerSourceBadge(
   val hasMultiple = mediaState.players.size > 1
   var menuExpanded by remember { mutableStateOf(false) }
 
+  LaunchedEffect(hasMultiple) {
+    if (!hasMultiple) menuExpanded = false
+  }
+
   val statusDotColor = when (mediaState.playbackStatus) {
     MediaPlaybackStatus.PLAYING -> UcpColors.EmeraldConnected
     MediaPlaybackStatus.PAUSED -> UcpColors.AmberPending

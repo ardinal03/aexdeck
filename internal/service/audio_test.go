@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 type fakeAudioBackend struct {
 	mu          sync.Mutex
 	snap        AudioSnapshot
+	snapErr     error
 	movedInputs []struct {
 		id   int
 		sink string
@@ -35,6 +37,9 @@ type fakeAudioBackend struct {
 func (f *fakeAudioBackend) GetSnapshot(_ context.Context) (AudioSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.snapErr != nil {
+		return AudioSnapshot{}, f.snapErr
+	}
 	return f.snap, nil
 }
 
@@ -167,7 +172,8 @@ func TestParsePactlAudioSnapshotFiltering(t *testing.T) {
 	]`
 	sourceOutputsJSON := `[
 		{"index":200,"source":11,"properties":{"application.name":"Google Chrome","media.name":"Meet Call"}},
-		{"index":201,"source":11,"properties":{"application.id":"org.PulseAudio.pavucontrol","media.name":"Peak detect"}}
+		{"index":201,"source":11,"properties":{"application.id":"org.PulseAudio.pavucontrol","media.name":"Peak detect"}},
+		{"index":202,"source":10,"properties":{"application.name":"OBS Studio","media.name":"Desktop Audio"}}
 	]`
 
 	snap, err := parsePactlAudioSnapshot(
@@ -199,7 +205,10 @@ func TestParsePactlAudioSnapshotFiltering(t *testing.T) {
 		t.Fatalf("expected 1 non-event stream (Chrome YouTube), got %+v", snap.AppStreams)
 	}
 	if len(snap.MicActiveApps) != 1 || snap.MicActiveApps[0] != "Google Chrome" {
-		t.Fatalf("expected only Google Chrome as mic consumer (pavucontrol filtered), got %+v", snap.MicActiveApps)
+		t.Fatalf("expected only Google Chrome as mic consumer (pavucontrol & monitor-source OBS filtered), got %+v", snap.MicActiveApps)
+	}
+	if len(snap.RecordingOutputIDs) != 1 || snap.RecordingOutputIDs[0] != 200 {
+		t.Fatalf("expected only physical-mic recording output 200 (monitor output 202 excluded), got %+v", snap.RecordingOutputIDs)
 	}
 }
 
@@ -301,5 +310,40 @@ func TestAudioControllerOperationsAndMacroDispatch(t *testing.T) {
 	}
 	if len(broadcasts) == 0 {
 		t.Errorf("expected audio_state broadcasts on state changes")
+	}
+}
+
+func TestAudioControllerRefreshErrorClearsStaleCache(t *testing.T) {
+	fake := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			DefaultSinkName: "usb_sink",
+			Sinks: []transport.AudioSinkPayload{
+				{Index: 1, Name: "usb_sink", Description: "USB Audio", IsDefault: true},
+			},
+		},
+	}
+	ctrl := NewAudioController(fake, nil)
+	ctx := context.Background()
+
+	// Warm cache with available state.
+	st := ctrl.GetState(ctx)
+	if !st.Available {
+		t.Fatalf("expected initial state available")
+	}
+
+	// Simulate PipeWire/PulseAudio going down during Refresh.
+	fake.mu.Lock()
+	fake.snapErr = errors.New("connection refused")
+	fake.mu.Unlock()
+
+	refreshed := ctrl.Refresh(ctx)
+	if refreshed.Available {
+		t.Fatalf("expected Refresh to return Available=false on error")
+	}
+
+	// Subsequent GetState must NOT return stale cached Available=true!
+	after := ctrl.GetState(ctx)
+	if after.Available {
+		t.Fatalf("expected GetState after Refresh error to return Available=false, got %+v", after)
 	}
 }

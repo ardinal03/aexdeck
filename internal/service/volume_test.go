@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -196,5 +197,27 @@ func TestVolumeControllerRapidSetVolumeUsesWarmCacheFastPath(t *testing.T) {
 	}
 	if fake.getStateCalls != 1 {
 		t.Fatalf("expected rapid SetVolume calls to reuse warm cache (1 GetState), got %d", fake.getStateCalls)
+	}
+}
+
+func TestPactlCommandForcesCLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANG", "fr_FR.UTF-8")
+
+	cmd := newPactlCommand(context.Background(), "get-sink-mute", "@DEFAULT_SINK@")
+	var lastLCAll, lastLang string
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "LC_ALL=") {
+			lastLCAll = kv
+		}
+		if strings.HasPrefix(kv, "LANG=") {
+			lastLang = kv
+		}
+	}
+	if lastLCAll != "LC_ALL=C" {
+		t.Fatalf("expected effective LC_ALL=C in pactl cmd.Env, got %q", lastLCAll)
+	}
+	if lastLang != "LANG=C" {
+		t.Fatalf("expected effective LANG=C in pactl cmd.Env, got %q", lastLang)
 	}
 }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,6 +46,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,7 +107,6 @@ fun AudioScreen(
     val contentModifier = Modifier
       .fillMaxSize()
       .padding(innerPadding)
-      .navigationBarsPadding()
       .padding(horizontal = 18.dp)
 
     if (isWideLayout) {
@@ -309,67 +308,69 @@ private fun OutputDevicesSection(
       )
     } else {
       sinks.forEach { sink ->
-        val isSwitching = switchingSinkName == sink.name
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-              if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.14f) else UcpColors.SlateBg,
-            )
-            .border(
-              width = 1.dp,
-              color = if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.65f) else UcpColors.SlateBorder,
-              shape = RoundedCornerShape(14.dp),
-            )
-            .clickable(enabled = !sink.isDefault && switchingSinkName == null) {
-              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-              onSelectSink(sink)
-            }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Icon(
-            imageVector = audioOutputIconFor(sink.deviceType),
-            contentDescription = null,
-            tint = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
-            modifier = Modifier.size(20.dp),
-          )
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = sink.description,
-              style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (sink.isDefault) FontWeight.SemiBold else FontWeight.Normal,
-              ),
-              color = UcpColors.TextPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            val meta = buildString {
-              append(if (sink.muted) "Muted" else "${sink.volume}%")
-              if (sink.isDefault) append(" · Active")
-            }
-            Text(
-              text = meta,
-              style = MaterialTheme.typography.labelSmall,
-              fontFamily = UbuntuMonoFontFamily,
-              color = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-            )
-          }
-          if (isSwitching) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
-              color = UcpColors.UbuntuCoral,
-              strokeWidth = 2.dp,
-            )
-          } else if (sink.isDefault) {
+        key(sink.name) {
+          val isSwitching = switchingSinkName == sink.name
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .background(
+                if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.14f) else UcpColors.SlateBg,
+              )
+              .border(
+                width = 1.dp,
+                color = if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.65f) else UcpColors.SlateBorder,
+                shape = RoundedCornerShape(14.dp),
+              )
+              .clickable(enabled = !sink.isDefault && switchingSinkName == null) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onSelectSink(sink)
+              }
+              .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
             Icon(
-              imageVector = Icons.Rounded.CheckCircle,
-              contentDescription = "Active output",
-              tint = UcpColors.UbuntuCoral,
-              modifier = Modifier.size(18.dp),
+              imageVector = audioOutputIconFor(sink.deviceType),
+              contentDescription = null,
+              tint = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
+              modifier = Modifier.size(20.dp),
             )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = sink.description,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                  fontWeight = if (sink.isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = UcpColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              val meta = buildString {
+                append(if (sink.muted) "Muted" else "${sink.volume}%")
+                if (sink.isDefault) append(" · Active")
+              }
+              Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = UbuntuMonoFontFamily,
+                color = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+              )
+            }
+            if (isSwitching) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = UcpColors.UbuntuCoral,
+                strokeWidth = 2.dp,
+              )
+            } else if (sink.isDefault) {
+              Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Active output",
+                tint = UcpColors.UbuntuCoral,
+                modifier = Modifier.size(18.dp),
+              )
+            }
           }
         }
       }
@@ -519,8 +520,10 @@ private fun MicrophoneSection(
             onMicVolumeChange(next.roundToInt().coerceIn(0, 100))
           },
           onValueChangeFinished = {
+            val finalLevel = sliderPos.roundToInt().coerceIn(0, 100)
+            sliderPos = finalLevel.toFloat()
+            onMicVolumeFinished(finalLevel)
             isDragging = false
-            onMicVolumeFinished(sliderPos.roundToInt().coerceIn(0, 100))
           },
           valueRange = 0f..100f,
           colors = SliderDefaults.colors(
@@ -535,54 +538,56 @@ private fun MicrophoneSection(
       if (audioState.sources.size > 1) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           audioState.sources.forEach { src ->
-            val isSwitching = switchingSourceName == src.name
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (src.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.12f) else UcpColors.SlateBg)
-                .border(
-                  1.dp,
-                  if (src.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.55f) else UcpColors.SlateBorder,
-                  RoundedCornerShape(12.dp),
-                )
-                .clickable(enabled = !src.isDefault && switchingSourceName == null) {
-                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onSelectSource(src)
-                }
-                .padding(horizontal = 11.dp, vertical = 9.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-              Icon(
-                imageVector = audioInputIconFor(src.deviceType),
-                contentDescription = null,
-                tint = if (src.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-                modifier = Modifier.size(17.dp),
-              )
-              Text(
-                text = src.description,
-                style = MaterialTheme.typography.bodySmall.copy(
-                  fontWeight = if (src.isDefault) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = UcpColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
-              if (isSwitching) {
-                CircularProgressIndicator(
-                  modifier = Modifier.size(14.dp),
-                  color = UcpColors.UbuntuCoral,
-                  strokeWidth = 2.dp,
-                )
-              } else if (src.isDefault) {
+            key(src.name) {
+              val isSwitching = switchingSourceName == src.name
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(if (src.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.12f) else UcpColors.SlateBg)
+                  .border(
+                    1.dp,
+                    if (src.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.55f) else UcpColors.SlateBorder,
+                    RoundedCornerShape(12.dp),
+                  )
+                  .clickable(enabled = !src.isDefault && switchingSourceName == null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectSource(src)
+                  }
+                  .padding(horizontal = 11.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+              ) {
                 Icon(
-                  imageVector = Icons.Rounded.CheckCircle,
-                  contentDescription = "Active microphone",
-                  tint = UcpColors.UbuntuCoral,
-                  modifier = Modifier.size(16.dp),
+                  imageVector = audioInputIconFor(src.deviceType),
+                  contentDescription = null,
+                  tint = if (src.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+                  modifier = Modifier.size(17.dp),
                 )
+                Text(
+                  text = src.description,
+                  style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (src.isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                  ),
+                  color = UcpColors.TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                if (isSwitching) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = UcpColors.UbuntuCoral,
+                    strokeWidth = 2.dp,
+                  )
+                } else if (src.isDefault) {
+                  Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Active microphone",
+                    tint = UcpColors.UbuntuCoral,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
               }
             }
           }
@@ -652,14 +657,16 @@ private fun AppMixerSection(
       }
     } else {
       streams.forEach { stream ->
-        AppStreamCard(
-          stream = stream,
-          sinks = sinks,
-          onVolumeChange = { pct -> onAppVolumeChange(stream, pct) },
-          onVolumeFinished = { pct -> onAppVolumeFinished(stream, pct) },
-          onToggleMute = { onToggleAppMute(stream) },
-          onMoveToSink = { sink -> onMoveAppToSink(stream, sink) },
-        )
+        key(stream.id) {
+          AppStreamCard(
+            stream = stream,
+            sinks = sinks,
+            onVolumeChange = { pct -> onAppVolumeChange(stream, pct) },
+            onVolumeFinished = { pct -> onAppVolumeFinished(stream, pct) },
+            onToggleMute = { onToggleAppMute(stream) },
+            onMoveToSink = { sink -> onMoveAppToSink(stream, sink) },
+          )
+        }
       }
     }
   }
@@ -684,6 +691,10 @@ private fun AppStreamCard(
     if (!isDragging) {
       sliderPos = if (stream.muted) 0f else stream.volume.coerceIn(0, 100).toFloat()
     }
+  }
+
+  LaunchedEffect(sinks.size) {
+    if (sinks.size <= 1) sinkMenuExpanded = false
   }
 
   val effective = sliderPos.roundToInt().coerceIn(0, 100)
@@ -771,8 +782,10 @@ private fun AppStreamCard(
           onVolumeChange(next.roundToInt().coerceIn(0, 100))
         },
         onValueChangeFinished = {
+          val finalLevel = sliderPos.roundToInt().coerceIn(0, 100)
+          sliderPos = finalLevel.toFloat()
+          onVolumeFinished(finalLevel)
           isDragging = false
-          onVolumeFinished(sliderPos.roundToInt().coerceIn(0, 100))
         },
         valueRange = 0f..100f,
         colors = SliderDefaults.colors(
@@ -808,6 +821,7 @@ private fun AppStreamCard(
             color = UcpColors.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
           Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,

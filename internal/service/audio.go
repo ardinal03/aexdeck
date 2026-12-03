@@ -84,6 +84,10 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 	snap, err := c.backend.GetSnapshot(ctx)
 	if err != nil {
 		unavail := unavailableAudioState()
+		c.mu.Lock()
+		c.hasCached = false
+		c.cachedPayload = unavail
+		c.mu.Unlock()
 		c.publishIfChanged(unavail)
 		return unavail
 	}

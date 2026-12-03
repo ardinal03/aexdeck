@@ -241,7 +241,9 @@ class AppsViewModel @Inject constructor(
         activeIconJobs.remove(cleanId)
       }
     }
-    activeIconJobs[cleanId] = job
+    if (job.isActive) {
+      activeIconJobs[cleanId] = job
+    }
   }
 
   fun launchApp(app: DesktopApp) {

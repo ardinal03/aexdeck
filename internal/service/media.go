@@ -32,8 +32,9 @@ const (
 	mediaArtworkMaxDim      = 160
 	mediaArtworkMaxRead     = 5 * 1024 * 1024 // 5 MiB source cap
 	mediaArtworkMaxWebPRaw  = 96 * 1024       // 96 KiB raw WebP pass-through cap
-	mediaArtworkCacheLimit  = 32
-	mediaArtworkHTTPTimeout = 4 * time.Second
+	mediaArtworkCacheLimit   = 32
+	mediaArtworkSourcesLimit = 64
+	mediaArtworkHTTPTimeout  = 4 * time.Second
 )
 
 const (
@@ -106,13 +107,15 @@ type MediaController struct {
 	available       bool
 	players         map[string]*trackedMediaPlayer
 	selectedBusName string
+	manualSelection bool
 	activeSeq       uint64
 	lastPublished   *transport.MediaStatePayload
 
 	// Hybrid artwork cache: artwork_id -> original source URL & encoded thumbnail
-	artworkSources map[string]string
-	artworkCache   map[string]artworkCacheEntry
-	artworkOrder   []string
+	artworkSources      map[string]string
+	artworkSourcesOrder []string
+	artworkCache        map[string]artworkCacheEntry
+	artworkOrder        []string
 }
 
 func NewMediaController(backend MediaBackend, onChange func(transport.MediaStatePayload)) *MediaController {
@@ -284,6 +287,7 @@ func (c *MediaController) SelectPlayer(ctx context.Context, busName string) (tra
 	c.activeSeq++
 	tp.lastActiveSeq = c.activeSeq
 	c.selectedBusName = target
+	c.manualSelection = true
 
 	state := c.buildPayloadLocked()
 	changed := c.markPublishedLocked(state)
@@ -305,6 +309,9 @@ func (c *MediaController) GetArtwork(ctx context.Context, artworkID string) (tra
 
 	c.mu.Lock()
 	if cached, ok := c.artworkCache[id]; ok {
+		if _, hasSource := c.artworkSources[id]; hasSource {
+			c.touchArtworkSourceLocked(id)
+		}
 		c.mu.Unlock()
 		return transport.MediaArtworkPayload{
 			ArtworkID:  id,
@@ -313,6 +320,9 @@ func (c *MediaController) GetArtwork(ctx context.Context, artworkID string) (tra
 		}, nil
 	}
 	sourceURL := c.artworkSources[id]
+	if sourceURL != "" {
+		c.touchArtworkSourceLocked(id)
+	}
 	c.mu.Unlock()
 
 	if sourceURL == "" {
@@ -422,6 +432,7 @@ func (c *MediaController) markUnavailable() {
 	c.available = false
 	c.players = make(map[string]*trackedMediaPlayer)
 	c.selectedBusName = ""
+	c.manualSelection = false
 	state := c.buildPayloadLocked()
 	changed := c.markPublishedLocked(state)
 	cb := c.onChange
@@ -453,6 +464,7 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 		c.available = false
 		c.players = make(map[string]*trackedMediaPlayer)
 		c.selectedBusName = ""
+		c.manualSelection = false
 		return c.buildPayloadLocked()
 	}
 
@@ -525,6 +537,7 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 func (c *MediaController) selectSessionLocked(newlyPlaying string) {
 	if len(c.players) == 0 {
 		c.selectedBusName = ""
+		c.manualSelection = false
 		return
 	}
 
@@ -532,6 +545,7 @@ func (c *MediaController) selectSessionLocked(newlyPlaying string) {
 	if newlyPlaying != "" {
 		if _, ok := c.players[newlyPlaying]; ok {
 			c.selectedBusName = newlyPlaying
+			c.manualSelection = false
 			return
 		}
 	}
@@ -539,6 +553,10 @@ func (c *MediaController) selectSessionLocked(newlyPlaying string) {
 	// Keep the selected session consistent if it still exists and no other player is playing while selected isn't.
 	if current, ok := c.players[c.selectedBusName]; ok {
 		if current.snapshot.PlaybackStatus == PlaybackStatusPlaying {
+			c.manualSelection = false
+			return
+		}
+		if c.manualSelection {
 			return
 		}
 		// Check if any other player is currently Playing; prioritize Playing session.
@@ -551,6 +569,7 @@ func (c *MediaController) selectSessionLocked(newlyPlaying string) {
 	}
 
 	// Current selection disappeared or unset: pick Playing first, else most recently active.
+	c.manualSelection = false
 	if playing := c.bestPlayerLocked(true); playing != "" {
 		c.selectedBusName = playing
 		return
@@ -689,7 +708,7 @@ func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, ar
 	switch {
 	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
 		id := shortHash(trimmed)
-		c.artworkSources[id] = trimmed
+		c.putArtworkSourceLocked(id, trimmed)
 		return id, trimmed, false
 
 	case strings.HasPrefix(lower, "file://"):
@@ -704,17 +723,55 @@ func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, ar
 			return "", "", false
 		}
 		id := shortHash(key)
-		c.artworkSources[id] = trimmed
+		c.putArtworkSourceLocked(id, trimmed)
 		return id, "", true
 
 	case strings.HasPrefix(lower, "data:image/"):
 		id := shortHash(trimmed)
-		c.artworkSources[id] = trimmed
+		c.putArtworkSourceLocked(id, trimmed)
 		return id, "", true
 
 	default:
 		return "", "", false
 	}
+}
+
+func (c *MediaController) touchArtworkSourceLocked(id string) {
+	for i, existing := range c.artworkSourcesOrder {
+		if existing == id {
+			c.artworkSourcesOrder = append(c.artworkSourcesOrder[:i], c.artworkSourcesOrder[i+1:]...)
+			break
+		}
+	}
+	c.artworkSourcesOrder = append(c.artworkSourcesOrder, id)
+}
+
+func (c *MediaController) putArtworkSourceLocked(id, sourceURL string) {
+	c.artworkSources[id] = sourceURL
+	c.touchArtworkSourceLocked(id)
+	if len(c.artworkSources) <= mediaArtworkSourcesLimit {
+		return
+	}
+
+	activeArtURLs := make(map[string]bool, len(c.players))
+	for _, tp := range c.players {
+		if u := strings.TrimSpace(tp.snapshot.ArtURL); u != "" {
+			activeArtURLs[u] = true
+		}
+	}
+
+	kept := c.artworkSourcesOrder[:0]
+	for _, candidate := range c.artworkSourcesOrder {
+		if len(c.artworkSources) > mediaArtworkSourcesLimit && candidate != id {
+			_, inCache := c.artworkCache[candidate]
+			if !inCache && !activeArtURLs[c.artworkSources[candidate]] {
+				delete(c.artworkSources, candidate)
+				continue
+			}
+		}
+		kept = append(kept, candidate)
+	}
+	c.artworkSourcesOrder = kept
 }
 
 func (c *MediaController) putArtworkCacheLocked(id string, entry artworkCacheEntry) {

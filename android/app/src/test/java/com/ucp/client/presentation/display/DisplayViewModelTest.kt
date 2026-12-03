@@ -21,6 +21,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -237,5 +238,165 @@ class DisplayViewModelTest {
     assertEquals("Hardware", backendLabelFor("mutter"))
     assertEquals("DDC/CI", backendLabelFor("ddcutil"))
     assertEquals("Software dimming", backendLabelFor("mutter_gamma"))
+  }
+
+  @Test
+  fun nightLightTempDragDuringSettleWindowIsNotBlockedAndDoesNotUnlockEarly() = runTest {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Drag #1 and release -> enters 320ms settle window.
+    vm.onNightLightTemperatureChange(3200)
+    vm.onNightLightTemperatureFinished()
+    advanceTimeBy(100)
+    coVerify(exactly = 1) { displayRepo.setNightLight(enabled = null, temperature = 3200) }
+
+    // Start Drag #2 while Drag #1's settle timer is active.
+    vm.onNightLightTemperatureChange(4400)
+    // Advance past Drag #1's 320ms settle window while still holding Drag #2.
+    advanceTimeBy(300)
+
+    // Remote echo must NOT snap slider back while still dragging, and 4400 must be dispatched.
+    displayFlow.value = displayFlow.value.copy(
+      nightLight = displayFlow.value.nightLight.copy(temperature = 2700),
+    )
+    advanceTimeBy(50)
+    assertEquals(4400, vm.uiState.value.displayState.nightLight.temperature)
+    coVerify(atLeast = 1) { displayRepo.setNightLight(enabled = null, temperature = 4400) }
+
+    vm.onNightLightTemperatureFinished()
+    advanceUntilIdle()
+
+    // After settle unlocks, external remote temperature updates apply normally.
+    displayFlow.value = displayFlow.value.copy(
+      nightLight = displayFlow.value.nightLight.copy(temperature = 2900),
+    )
+    advanceUntilIdle()
+    assertEquals(2900, vm.uiState.value.displayState.nightLight.temperature)
+  }
+
+  @Test
+  fun applyPresetFollowedByDragDrainsPendingDragWithoutEarlyUnlock() = runTest {
+    val dispatched = mutableListOf<Int>()
+    coEvery { displayRepo.setAllBrightness(any()) } coAnswers {
+      val level = firstArg<Int>()
+      dispatched += level
+      delay(200)
+      displayFlow.value = displayFlow.value.copy(
+        displays = displayFlow.value.displays.map { d -> if (d.available) d.copy(brightness = level) else d },
+      )
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Tap preset -> starts 200ms in-flight RPC.
+    vm.applyPreset(15)
+    advanceTimeBy(50)
+    assertEquals(listOf(15), dispatched)
+
+    // User immediately starts dragging master slider while preset RPC (15) is in-flight.
+    vm.onMasterBrightnessChange(80)
+    // Advance past preset completion (200ms) while still holding drag; stale remote echo 15
+    // must NOT unlock or snap the slider back while dragging.
+    advanceTimeBy(200)
+    displayFlow.value = displayFlow.value.copy(
+      displays = displayFlow.value.displays.map { d -> if (d.available) d.copy(brightness = 15) else d },
+    )
+    advanceTimeBy(50)
+    assertEquals(80, vm.uiState.value.displayState.masterBrightness)
+
+    // Advance so the coalescing loop drains 80 and completes its 200ms RPC.
+    advanceTimeBy(500)
+    assertEquals(listOf(15, 80), dispatched)
+    assertEquals(80, vm.uiState.value.displayState.masterBrightness)
+
+    vm.onMasterBrightnessFinished()
+    advanceUntilIdle()
+    assertEquals(80, vm.uiState.value.displayState.masterBrightness)
+  }
+
+  @Test
+  fun failedRpcUnlockedRemoteUpdateAndCrossInvalidationClearLastSentCache() = runTest {
+    var failNextBrightness = true
+    coEvery { displayRepo.setDisplayBrightness("ext:DP-1", 40) } coAnswers {
+      if (failNextBrightness) {
+        failNextBrightness = false
+        MacroResult(success = false, error = "ddcutil busy")
+      } else {
+        displayFlow.value = displayFlow.value.copy(
+          displays = displayFlow.value.displays.map { d -> if (d.id == "ext:DP-1") d.copy(brightness = 40) else d },
+        )
+        MacroResult(success = true)
+      }
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // 1. Failed RPC must NOT cache lastSentBrightness -> retrying same value must dispatch again.
+    vm.onDisplayBrightnessChange("ext:DP-1", isBuiltin = false, level = 40)
+    vm.onDisplayBrightnessFinished("ext:DP-1", isBuiltin = false)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { displayRepo.setDisplayBrightness("ext:DP-1", 40) }
+
+    vm.onDisplayBrightnessChange("ext:DP-1", isBuiltin = false, level = 40)
+    vm.onDisplayBrightnessFinished("ext:DP-1", isBuiltin = false)
+    advanceUntilIdle()
+    coVerify(exactly = 2) { displayRepo.setDisplayBrightness("ext:DP-1", 40) }
+
+    // 2. Unlocked remote displayState update clears lastSentBrightness -> setting 40 again dispatches.
+    displayFlow.value = displayFlow.value.copy(
+      displays = displayFlow.value.displays.map { d -> if (d.id == "ext:DP-1") d.copy(brightness = 90) else d },
+    )
+    advanceUntilIdle()
+
+    vm.onDisplayBrightnessChange("ext:DP-1", isBuiltin = false, level = 40)
+    vm.onDisplayBrightnessFinished("ext:DP-1", isBuiltin = false)
+    advanceUntilIdle()
+    coVerify(exactly = 3) { displayRepo.setDisplayBrightness("ext:DP-1", 40) }
+
+    // 3. Cross-invalidation: preset (TARGET_ALL) invalidates single-display cache, and vice versa.
+    vm.applyPreset(60)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { displayRepo.setAllBrightness(60) }
+
+    vm.onDisplayBrightnessChange("builtin:eDP-1", isBuiltin = true, level = 85)
+    vm.onDisplayBrightnessFinished("builtin:eDP-1", isBuiltin = true)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { displayRepo.setDisplayBrightness("builtin:eDP-1", 85) }
+
+    // Because single-display update cleared TARGET_ALL, applying preset 60 again must dispatch.
+    vm.applyPreset(60)
+    advanceUntilIdle()
+    coVerify(exactly = 2) { displayRepo.setAllBrightness(60) }
+  }
+
+  @Test
+  fun failedNightLightTempRpcClearsLastSentCacheForRetry() = runTest {
+    var failNext = true
+    coEvery { displayRepo.setNightLight(enabled = null, temperature = 3600) } coAnswers {
+      if (failNext) {
+        failNext = false
+        MacroResult(success = false, error = "temporary error")
+      } else {
+        MacroResult(success = true)
+      }
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.onNightLightTemperatureChange(3600)
+    vm.onNightLightTemperatureFinished()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { displayRepo.setNightLight(enabled = null, temperature = 3600) }
+
+    // Retry same temperature after failure must dispatch again.
+    vm.onNightLightTemperatureChange(3600)
+    vm.onNightLightTemperatureFinished()
+    advanceUntilIdle()
+    coVerify(exactly = 2) { displayRepo.setNightLight(enabled = null, temperature = 3600) }
   }
 }

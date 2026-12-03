@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -661,6 +662,9 @@ func TestPendingPairingTimeout(t *testing.T) {
 	if got := mgr.ListPendingPairings(); len(got) != 0 {
 		t.Fatalf("expected 0 pending pairings after timeout, got %d", len(got))
 	}
+	if _, exists := store.Get(clientID); exists {
+		t.Fatalf("expected expired untrusted pairing record to be removed from store")
+	}
 	if err := mgr.ApprovePairing(clientID); err == nil {
 		t.Fatalf("expected ApprovePairing on expired device to return error")
 	}
@@ -831,7 +835,7 @@ func TestConnectDeviceViaUDPWake(t *testing.T) {
 	go func() {
 		_ = wakeConn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		buf := make([]byte, 2048)
-		n, _, readErr := wakeConn.ReadFromUDP(buf)
+		n, remoteAddr, readErr := wakeConn.ReadFromUDP(buf)
 		if readErr != nil {
 			clientErrCh <- readErr
 			return
@@ -845,14 +849,23 @@ func TestConnectDeviceViaUDPWake(t *testing.T) {
 			clientErrCh <- errors.New("unexpected connect_req fields")
 			return
 		}
+		if wakeReq.HostIP == "" || wakeReq.HostIP != remoteAddr.IP.String() {
+			clientErrCh <- fmt.Errorf("connect_req host_ip %q does not match UDP source IP %q", wakeReq.HostIP, remoteAddr.IP.String())
+			return
+		}
 		sigBytes, decErr := base64.StdEncoding.DecodeString(wakeReq.Signature)
 		if decErr != nil {
 			clientErrCh <- decErr
 			return
 		}
-		signPayload := discovery.ConnectRequestSigningPayload(wakeReq.ProtocolVersion, wakeReq.HostID, wakeReq.TargetDeviceID, wakeReq.TCPPort, wakeReq.Timestamp)
+		signPayload := discovery.ConnectRequestSigningPayload(wakeReq.ProtocolVersion, wakeReq.HostID, wakeReq.TargetDeviceID, wakeReq.TCPPort, wakeReq.Timestamp, wakeReq.HostIP)
 		if !identity.Verify(hostIdent.PublicKey, signPayload, sigBytes) {
 			clientErrCh <- errors.New("invalid host signature on connect_req")
+			return
+		}
+		legacyPayload := discovery.ConnectRequestSigningPayload(wakeReq.ProtocolVersion, wakeReq.HostID, wakeReq.TargetDeviceID, wakeReq.TCPPort, wakeReq.Timestamp)
+		if identity.Verify(hostIdent.PublicKey, legacyPayload, sigBytes) {
+			clientErrCh <- errors.New("connect_req signature must bind host_ip")
 			return
 		}
 
@@ -924,5 +937,430 @@ func TestConnectDeviceViaUDPWake(t *testing.T) {
 	dev, ok := hostStore.Get(clientID)
 	if !ok || dev.LastIP != "127.0.0.1" {
 		t.Fatalf("expected LastIP persisted as 127.0.0.1, got %+v", dev)
+	}
+}
+
+func dialAndCompleteTrustedHandshake(t *testing.T, addr string, pub ed25519.PublicKey, priv ed25519.PrivateKey, name string) (transport.Conn, transport.HandshakeResponse) {
+	t.Helper()
+	netConn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
+
+	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        identity.DeviceID(pub),
+		DeviceName:      name,
+		PublicKeyBase64: identity.EncodePublicKey(pub),
+		Timestamp:       time.Now().Unix(),
+	}
+	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(priv, handshakeRequestSigningPayload(req)))
+	payload, _ := json.Marshal(req)
+	if err := clientConn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload)); err != nil {
+		t.Fatalf("write handshake_req failed: %v", err)
+	}
+
+	chData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read challenge_req failed: %v", err)
+	}
+	var chMsg transport.Message
+	if err := json.Unmarshal(chData, &chMsg); err != nil || chMsg.Type != transport.TypeChallengeReq {
+		t.Fatalf("expected challenge_req, got %s", string(chData))
+	}
+	var chReq transport.AuthChallengeRequest
+	_ = json.Unmarshal(chMsg.Payload, &chReq)
+
+	sig := identity.Sign(priv, []byte(chReq.ChallengeHex))
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(sig),
+	})
+	if err := clientConn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, respPayload)); err != nil {
+		t.Fatalf("write challenge_resp failed: %v", err)
+	}
+
+	hsData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read handshake_resp failed: %v", err)
+	}
+	var hsMsg transport.Message
+	if err := json.Unmarshal(hsData, &hsMsg); err != nil || hsMsg.Type != transport.TypeHandshakeResp {
+		t.Fatalf("expected handshake_resp, got %s", string(hsData))
+	}
+	var hsResp transport.HandshakeResponse
+	_ = json.Unmarshal(hsMsg.Payload, &hsResp)
+	return clientConn, hsResp
+}
+
+func TestTOCTOUTrustRevocationDuringChallenge(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(tmpDir)
+	if err != nil {
+		t.Fatalf("EnsureHostIdentity failed: %v", err)
+	}
+	store, err := identity.NewStore(tmpDir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Revoked Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+	}); err != nil {
+		t.Fatalf("AddOrUpdate failed: %v", err)
+	}
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	defer mgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	netConn, err := net.Dial("tcp", listener.Addr())
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
+	defer clientConn.Close()
+
+	req := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        clientID,
+		DeviceName:      "Revoked Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Timestamp:       time.Now().Unix(),
+	}
+	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(clientPriv, handshakeRequestSigningPayload(req)))
+	payload, _ := json.Marshal(req)
+	if err := clientConn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload)); err != nil {
+		t.Fatalf("write handshake_req failed: %v", err)
+	}
+
+	// Receive challenge_req (authenticateChallenge is now in flight on host).
+	chData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read challenge_req failed: %v", err)
+	}
+	var chMsg transport.Message
+	_ = json.Unmarshal(chData, &chMsg)
+	var chReq transport.AuthChallengeRequest
+	_ = json.Unmarshal(chMsg.Payload, &chReq)
+
+	// Revoke trust while challenge is in flight!
+	if err := mgr.RemoveDevice(clientID); err != nil {
+		t.Fatalf("RemoveDevice failed: %v", err)
+	}
+
+	// Client replies with a valid challenge signature.
+	sig := identity.Sign(clientPriv, []byte(chReq.ChallengeHex))
+	respPayload, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(sig),
+	})
+	if err := clientConn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, respPayload)); err != nil {
+		t.Fatalf("write challenge_resp failed: %v", err)
+	}
+
+	hsData, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read handshake_resp failed: %v", err)
+	}
+	var hsMsg transport.Message
+	_ = json.Unmarshal(hsData, &hsMsg)
+	var hsResp transport.HandshakeResponse
+	_ = json.Unmarshal(hsMsg.Payload, &hsResp)
+
+	if hsResp.Status != transport.StatusRejected {
+		t.Fatalf("expected status %s after trust revocation, got %s (err=%q)", transport.StatusRejected, hsResp.Status, hsResp.Error)
+	}
+	if got := mgr.ListActiveSessions(); len(got) != 0 {
+		t.Fatalf("expected 0 active sessions after trust revocation, got %d", len(got))
+	}
+	if _, exists := store.Get(clientID); exists {
+		t.Fatalf("revoked device must NOT be re-inserted into store")
+	}
+}
+
+func TestSupersededSessionDoesNotClobberNewSession(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	_ = store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+	})
+
+	startCh := make(chan *Session, 4)
+	endCh := make(chan string, 4)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnSessionStart: func(s *Session) { startCh <- s },
+		OnSessionEnd:   func(id string) { endCh <- id },
+	})
+	defer mgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conn1, resp1 := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Phone")
+	defer conn1.Close()
+	if resp1.Status != transport.StatusApproved {
+		t.Fatalf("expected first session approved, got %s", resp1.Status)
+	}
+	<-startCh
+
+	// Supersede first session with a second connection from the same trusted device.
+	conn2, resp2 := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Phone")
+	defer conn2.Close()
+	if resp2.Status != transport.StatusApproved {
+		t.Fatalf("expected second session approved, got %s", resp2.Status)
+	}
+	<-startCh
+
+	// Wait briefly for the superseded sessionLoop goroutine to exit.
+	select {
+	case endedID := <-endCh:
+		t.Fatalf("superseded session must NOT fire OnSessionEnd (got %s)", endedID)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	dev, ok := store.Get(clientID)
+	if !ok || dev.ActiveTransport != string(transport.TransportWiFi) {
+		t.Fatalf("expected ActiveTransport to remain %q, got %q", transport.TransportWiFi, dev.ActiveTransport)
+	}
+	if sessions := mgr.ListActiveSessions(); len(sessions) != 1 || sessions[0].DeviceID != clientID {
+		t.Fatalf("expected 1 active session after superseding, got %d", len(sessions))
+	}
+
+	// Closing the second (current) session MUST now fire OnSessionEnd and set transport to "none".
+	_ = conn2.Close()
+	select {
+	case endedID := <-endCh:
+		if endedID != clientID {
+			t.Fatalf("expected OnSessionEnd for %s, got %s", clientID, endedID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for OnSessionEnd when current session closed")
+	}
+	dev, _ = store.Get(clientID)
+	if dev.ActiveTransport != "none" {
+		t.Fatalf("expected ActiveTransport 'none' after current session closed, got %q", dev.ActiveTransport)
+	}
+}
+
+func TestPendingPairingCapAndCleanupDoNotPolluteStore(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	mgr.SetPendingPairingTTL(5 * time.Second)
+	defer mgr.Close()
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conns := make([]transport.Conn, 0, maxPendingPairings)
+	pendingIDs := make([]string, 0, maxPendingPairings)
+	defer func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
+
+	// Fill up to maxPendingPairings.
+	for i := 0; i < maxPendingPairings; i++ {
+		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+		c, resp := dialAndCompleteTrustedHandshake(t, listener.Addr(), pub, priv, fmt.Sprintf("Device-%d", i))
+		if resp.Status != transport.StatusPendingApproval {
+			t.Fatalf("device %d expected pending_approval, got %s (err=%q)", i, resp.Status, resp.Error)
+		}
+		conns = append(conns, c)
+		pendingIDs = append(pendingIDs, identity.DeviceID(pub))
+	}
+
+	if got := len(store.List()); got != maxPendingPairings {
+		t.Fatalf("expected %d devices in store, got %d", maxPendingPairings, got)
+	}
+
+	// Next unauthenticated pairing attempt exceeds maxPendingPairings and must NOT grow store.List().
+	extraPub, extraPriv, _ := ed25519.GenerateKey(rand.Reader)
+	extraID := identity.DeviceID(extraPub)
+	extraConn, extraResp := dialAndCompleteTrustedHandshake(t, listener.Addr(), extraPub, extraPriv, "Flood-Device")
+	_ = extraConn.Close()
+	if extraResp.Status != transport.StatusError || !strings.Contains(extraResp.Error, "too many pending") {
+		t.Fatalf("expected too many pending error, got status=%s err=%q", extraResp.Status, extraResp.Error)
+	}
+	if _, exists := store.Get(extraID); exists {
+		t.Fatalf("rejected flood device %s must NOT be persisted in store", extraID)
+	}
+	if got := len(store.List()); got != maxPendingPairings {
+		t.Fatalf("store.List() grew past maxPendingPairings: got %d want %d", got, maxPendingPairings)
+	}
+
+	// Rejecting a pending pairing must remove its untrusted record from store.
+	if err := mgr.RejectPairing(pendingIDs[0]); err != nil {
+		t.Fatalf("RejectPairing failed: %v", err)
+	}
+	if _, exists := store.Get(pendingIDs[0]); exists {
+		t.Fatalf("rejected untrusted device %s must be removed from store", pendingIDs[0])
+	}
+}
+
+func TestAuthenticateOutboundRespectsContextCancel(t *testing.T) {
+	hostDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(hostDir)
+	hostStore, _ := identity.NewStore(hostDir)
+
+	remotePub, _, _ := ed25519.GenerateKey(rand.Reader)
+	remoteID := identity.DeviceID(remotePub)
+
+	// Stalled TCP listener that accepts and never replies to handshake_req.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+	acceptedDone := make(chan struct{})
+	go func() {
+		defer close(acceptedDone)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 1024)
+		_, _ = c.Read(buf)
+		time.Sleep(2 * time.Second)
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              remoteID,
+		Name:            "Stalled Peer",
+		PublicKeyBase64: identity.EncodePublicKey(remotePub),
+		Trusted:         true,
+		EndpointAddress: host,
+		EndpointPort:    port,
+	})
+
+	mgr := NewManager(hostIdent, hostStore, Callbacks{})
+	defer mgr.Close()
+	mgr.AddDialer(ip.NewDialer(nil, transport.TransportWiFi))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := mgr.ConnectDevice(ctx, remoteID, time.Second); err == nil {
+		t.Fatalf("expected ConnectDevice to fail when context times out")
+	}
+	if elapsed := time.Since(start); elapsed > 1*time.Second {
+		t.Fatalf("ConnectDevice took too long to cancel stalled outbound auth: %v", elapsed)
+	}
+}
+
+func TestManagerCloseWithInFlightHandshake(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	// Open a TCP connection and stall without sending handshake_req.
+	rawConn, err := net.Dial("tcp", listener.Addr())
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer rawConn.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	closed := make(chan struct{})
+	go func() {
+		mgr.Close()
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("Manager.Close() hung waiting on in-flight handshake")
+	}
+}
+
+func TestMalformedMacroCommandReturnsErrorResponse(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	_ = store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Client",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+	})
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	defer mgr.Close()
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conn, resp := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
+	defer conn.Close()
+	if resp.Status != transport.StatusApproved {
+		t.Fatalf("expected approved, got %s", resp.Status)
+	}
+
+	// Send macro_cmd with malformed JSON payload (a string instead of MacroCommandRequest object).
+	badMsg, _ := json.Marshal(transport.Message{
+		Type:    transport.TypeMacroCmd,
+		Payload: json.RawMessage(`"not-an-object"`),
+	})
+	if err := conn.WriteMessage(badMsg); err != nil {
+		t.Fatalf("write malformed macro_cmd failed: %v", err)
+	}
+
+	respData, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected error macro_resp for malformed payload, got err: %v", err)
+	}
+	var outMsg transport.Message
+	if err := json.Unmarshal(respData, &outMsg); err != nil || outMsg.Type != transport.TypeMacroResp {
+		t.Fatalf("expected macro_resp, got %s", string(respData))
+	}
+	var macroResp transport.MacroCommandResponse
+	_ = json.Unmarshal(outMsg.Payload, &macroResp)
+	if macroResp.Success || macroResp.Error != "invalid macro command payload" {
+		t.Fatalf("unexpected macro_resp: %+v", macroResp)
 	}
 }

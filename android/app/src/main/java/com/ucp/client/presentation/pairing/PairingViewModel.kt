@@ -2,6 +2,7 @@ package com.ucp.client.presentation.pairing
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ucp.client.BuildConfig
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
@@ -17,15 +18,18 @@ import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class PairingUiState(
   val identity: DeviceIdentity? = null,
-  val devMode: Boolean = true,
+  val devMode: Boolean = BuildConfig.DEBUG,
   val isLocalNetworkAvailable: Boolean = true,
   val isDiscovering: Boolean = false,
   val hosts: ImmutableList<DiscoveredHost> = persistentListOf(),
@@ -59,9 +63,13 @@ class PairingViewModel @Inject constructor(
   )
   val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
 
+  private var discoveryJob: Job? = null
+  private var hasLoadedPreferences: Boolean = false
+
   init {
     viewModelScope.launch {
       preferencesRepository.preferences.collect { prefs ->
+        hasLoadedPreferences = true
         _uiState.update { current ->
           current.copy(
             devMode = prefs.devMode,
@@ -127,11 +135,15 @@ class PairingViewModel @Inject constructor(
   }
 
   fun toggleDevMode(enabled: Boolean) {
+    hasLoadedPreferences = true
+    discoveryJob?.cancel()
+    discoveryJob = null
     viewModelScope.launch {
       preferencesRepository.setDevMode(enabled)
       _uiState.update {
         it.copy(
           devMode = enabled,
+          isDiscovering = false,
           lastMessage = if (enabled) {
             "Switched to Dev ports (18443/18444)"
           } else {
@@ -139,7 +151,7 @@ class PairingViewModel @Inject constructor(
           },
         )
       }
-      discoverHosts()
+      discoverHosts(forceRestart = true)
     }
   }
 
@@ -148,30 +160,59 @@ class PairingViewModel @Inject constructor(
   }
 
   fun discoverHosts() {
-    if (_uiState.value.isDiscovering) return
-    if (!_uiState.value.isLocalNetworkAvailable) {
-      _uiState.update { it.copy(lastMessage = "Connect to Wi-Fi or local LAN to scan") }
+    discoverHosts(forceRestart = false)
+  }
+
+  fun discoverHosts(forceRestart: Boolean) {
+    if (forceRestart) {
+      discoveryJob?.cancel()
+      discoveryJob = null
+    } else if (discoveryJob?.isActive == true || _uiState.value.isDiscovering) {
       return
     }
-    val udpPort = _uiState.value.udpDiscoveryPort
-    viewModelScope.launch {
+    if (!_uiState.value.isLocalNetworkAvailable) {
+      _uiState.update { it.copy(isDiscovering = false, lastMessage = "Connect to Wi-Fi or local LAN to scan") }
+      return
+    }
+    discoveryJob = viewModelScope.launch {
       _uiState.update {
         it.copy(
           isDiscovering = true,
           lastMessage = "Scanning nearby Ubuntu hosts...",
         )
       }
-      val hosts = runCatching { discoverHostsUseCase(udpPort) }.getOrDefault(emptyList())
-      _uiState.update {
-        it.copy(
-          isDiscovering = false,
-          hosts = hosts.toImmutableList(),
-          lastMessage = if (hosts.isEmpty()) {
-            "No Ubuntu hosts found on local network"
-          } else {
-            "${hosts.size} Ubuntu host${if (hosts.size == 1) "" else "s"} nearby"
-          },
-        )
+      try {
+        if (!hasLoadedPreferences) {
+          val prefs = preferencesRepository.preferences.first()
+          hasLoadedPreferences = true
+          _uiState.update { current ->
+            current.copy(
+              devMode = prefs.devMode,
+              manualAddress = if (current.manualAddress.isEmpty()) prefs.manualAddress else current.manualAddress,
+            )
+          }
+        }
+        val udpPort = _uiState.value.udpDiscoveryPort
+        val hosts = runCatching { discoverHostsUseCase(udpPort) }
+          .onFailure { err -> if (err is CancellationException) throw err }
+          .getOrDefault(emptyList())
+        _uiState.update {
+          it.copy(
+            isDiscovering = false,
+            hosts = hosts.toImmutableList(),
+            lastMessage = if (hosts.isEmpty()) {
+              "No Ubuntu hosts found on local network"
+            } else {
+              "${hosts.size} Ubuntu host${if (hosts.size == 1) "" else "s"} nearby"
+            },
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } finally {
+        if (discoveryJob === coroutineContext[Job]) {
+          discoveryJob = null
+        }
       }
     }
   }
@@ -191,26 +232,27 @@ class PairingViewModel @Inject constructor(
 
   fun connectManual(): Boolean {
     val raw = _uiState.value.manualAddress.trim()
-    if (raw.isBlank()) {
-      _uiState.update { it.copy(lastMessage = "Enter host IP (or IP:port)") }
-      return false
+    when (val parsed = parseManualHostAddress(raw, _uiState.value.defaultTcpPort)) {
+      is ManualAddressParseResult.Invalid -> {
+        _uiState.update { it.copy(lastMessage = parsed.errorMessage) }
+        return false
+      }
+      is ManualAddressParseResult.Valid -> {
+        viewModelScope.launch {
+          preferencesRepository.setManualAddress(raw)
+        }
+        connect(
+          DiscoveredHost(
+            hostId = "",
+            address = parsed.address,
+            tcpPort = parsed.port,
+            source = "manual",
+            name = parsed.address,
+          ),
+        )
+        return true
+      }
     }
-    viewModelScope.launch {
-      preferencesRepository.setManualAddress(raw)
-    }
-    val parts = raw.split(":")
-    val address = parts[0].trim()
-    val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: _uiState.value.defaultTcpPort
-    connect(
-      DiscoveredHost(
-        hostId = "",
-        address = address,
-        tcpPort = port,
-        source = "manual",
-        name = address,
-      ),
-    )
-    return true
   }
 
   fun retryLastConnection() {
@@ -238,4 +280,66 @@ class PairingViewModel @Inject constructor(
       }
     }
   }
+}
+
+internal sealed interface ManualAddressParseResult {
+  data class Valid(val address: String, val port: Int) : ManualAddressParseResult
+  data class Invalid(val errorMessage: String) : ManualAddressParseResult
+}
+
+internal fun parseManualHostAddress(raw: String, defaultPort: Int): ManualAddressParseResult {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) {
+    return ManualAddressParseResult.Invalid("Enter host IP (or IP:port)")
+  }
+
+  val address: String
+  val explicitPortText: String?
+
+  if (trimmed.startsWith("[")) {
+    val closeIdx = trimmed.indexOf(']')
+    if (closeIdx <= 1) {
+      return ManualAddressParseResult.Invalid("Invalid IPv6 address format")
+    }
+    address = trimmed.substring(1, closeIdx).trim()
+    val remainder = trimmed.substring(closeIdx + 1).trim()
+    explicitPortText = when {
+      remainder.isEmpty() -> null
+      remainder.startsWith(":") -> remainder.substring(1).trim()
+      else -> return ManualAddressParseResult.Invalid("Invalid host or port format")
+    }
+  } else {
+    val colonCount = trimmed.count { it == ':' }
+    when {
+      colonCount == 0 -> {
+        address = trimmed
+        explicitPortText = null
+      }
+      colonCount == 1 -> {
+        val idx = trimmed.indexOf(':')
+        address = trimmed.substring(0, idx).trim()
+        explicitPortText = trimmed.substring(idx + 1).trim()
+      }
+      else -> {
+        address = trimmed
+        explicitPortText = null
+      }
+    }
+  }
+
+  if (address.isBlank()) {
+    return ManualAddressParseResult.Invalid("Enter host IP (or IP:port)")
+  }
+
+  val port = if (explicitPortText == null) {
+    defaultPort
+  } else {
+    val parsedPort = explicitPortText.toIntOrNull()
+    if (parsedPort == null || parsedPort !in 1..65535) {
+      return ManualAddressParseResult.Invalid("Port must be a number between 1 and 65535")
+    }
+    parsedPort
+  }
+
+  return ManualAddressParseResult.Valid(address = address, port = port)
 }

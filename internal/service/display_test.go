@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,6 +23,7 @@ type fakeDisplaySystemBackend struct {
 	setBuiltinCalls          []struct{ conn string; pct int }
 	setBuiltinDelay          time.Duration
 	setScheduleCalls         []NightLightSchedule
+	setScheduleErr           error
 	clearedDisabledUntilTmrw bool
 	eventCh                  chan DisplayEventKind
 }
@@ -133,6 +135,9 @@ func (f *fakeDisplaySystemBackend) SetNightLightTemperature(ctx context.Context,
 func (f *fakeDisplaySystemBackend) SetNightLightSchedule(ctx context.Context, schedule NightLightSchedule) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setScheduleErr != nil {
+		return f.setScheduleErr
+	}
 	f.nightLight.Schedule = schedule
 	f.setScheduleCalls = append(f.setScheduleCalls, schedule)
 	return nil
@@ -157,10 +162,12 @@ func (f *fakeDisplaySystemBackend) Subscribe(ctx context.Context, onEvent func(D
 }
 
 type fakeExternalDisplayBackend struct {
-	mu          sync.Mutex
-	detectCalls int32
-	brightness  map[string]int
-	setCalls    []struct{ id string; pct int }
+	mu           sync.Mutex
+	detectCalls  int32
+	detectHook   func()
+	customName   string
+	brightness   map[string]int
+	setCalls     []struct{ id string; pct int }
 }
 
 func newFakeExternalDisplayBackend() *fakeExternalDisplayBackend {
@@ -172,13 +179,24 @@ func newFakeExternalDisplayBackend() *fakeExternalDisplayBackend {
 func (f *fakeExternalDisplayBackend) DetectExternal(ctx context.Context, monitors []MonitorDescriptor) ([]transport.DisplayInfoPayload, error) {
 	atomic.AddInt32(&f.detectCalls, 1)
 	f.mu.Lock()
+	hook := f.detectHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]transport.DisplayInfoPayload, 0, len(monitors))
 	for _, mon := range monitors {
 		id := externalDisplayID(mon.Connector)
+		name := externalDisplayName(mon)
+		if f.customName != "" {
+			name = f.customName
+		}
 		out = append(out, transport.DisplayInfoPayload{
 			ID:         id,
-			Name:       externalDisplayName(mon),
+			Name:       name,
 			Connector:  mon.Connector,
 			IsBuiltin:  false,
 			Brightness: f.brightness[id],
@@ -347,6 +365,54 @@ func TestDisplayControllerLatestWinsCoalescing(t *testing.T) {
 	}
 	if last != 75 {
 		t.Fatalf("expected final coalesced value 75, got %d", last)
+	}
+}
+
+func TestDisplayControllerCoalescedSetBrightnessEndsAtFinalValue(t *testing.T) {
+	for iter := 0; iter < 10; iter++ {
+		sys := newFakeDisplaySystemBackend()
+		sys.setBuiltinDelay = 25 * time.Millisecond
+
+		var bcMu sync.Mutex
+		var broadcasts []transport.DisplayStatePayload
+		ctrl := NewDisplayController(sys, nil, t.TempDir(), func(s transport.DisplayStatePayload) {
+			bcMu.Lock()
+			broadcasts = append(broadcasts, s)
+			bcMu.Unlock()
+		})
+
+		ctx := context.Background()
+		_ = ctrl.GetState(ctx)
+
+		var wg sync.WaitGroup
+		for _, level := range []int{20, 50, 80} {
+			wg.Add(1)
+			go func(v int) {
+				defer wg.Done()
+				if _, err := ctrl.SetBrightness(ctx, "builtin:eDP-1", "", v); err != nil {
+					t.Errorf("SetBrightness(%d) failed: %v", v, err)
+				}
+			}(level)
+			time.Sleep(4 * time.Millisecond)
+		}
+		wg.Wait()
+
+		finalState := ctrl.GetState(ctx)
+		if finalState.Displays[0].Brightness != 80 {
+			t.Fatalf("iter %d: expected final currentState brightness 80, got %d", iter, finalState.Displays[0].Brightness)
+		}
+
+		bcMu.Lock()
+		if len(broadcasts) == 0 {
+			bcMu.Unlock()
+			t.Fatalf("iter %d: expected at least one broadcast", iter)
+		}
+		lastBroadcast := broadcasts[len(broadcasts)-1]
+		bcMu.Unlock()
+
+		if lastBroadcast.Displays[0].Brightness != 80 {
+			t.Fatalf("iter %d: expected final broadcast brightness 80, got %d", iter, lastBroadcast.Displays[0].Brightness)
+		}
 	}
 }
 
@@ -521,5 +587,95 @@ func TestLiveDBusDisplayBackendReadOnly(t *testing.T) {
 	}
 	if len(state.Displays) == 0 {
 		t.Fatalf("expected at least 1 live display")
+	}
+}
+
+func TestDisplayControllerSyncPreservesMutationsAndDDCModelName(t *testing.T) {
+	sys := newFakeDisplaySystemBackend()
+	ext := newFakeExternalDisplayBackend()
+	ext.customName = "MSI MD241P DDC"
+	ctrl := NewDisplayController(sys, ext, t.TempDir(), nil)
+	ctx := context.Background()
+
+	// Initial Refresh gets DDC model name.
+	st := ctrl.Refresh(ctx)
+	if st.Displays[1].Name != "MSI MD241P DDC" {
+		t.Fatalf("expected DDC model name, got %q", st.Displays[1].Name)
+	}
+
+	// SyncFast must preserve DDC-detected name instead of reverting to Mutter monitor name.
+	fast := ctrl.SyncFast(ctx)
+	if fast.Displays[1].Name != "MSI MD241P DDC" {
+		t.Fatalf("SyncFast reverted DDC model name to %q", fast.Displays[1].Name)
+	}
+
+	// Simulate a SetBrightness(85) executing while a full Refresh's DetectExternal is in flight.
+	inDetect := make(chan struct{})
+	releaseDetect := make(chan struct{})
+	ext.mu.Lock()
+	ext.detectHook = func() {
+		close(inDetect)
+		<-releaseDetect
+	}
+	ext.mu.Unlock()
+
+	refreshDone := make(chan transport.DisplayStatePayload, 1)
+	go func() {
+		refreshDone <- ctrl.Refresh(ctx)
+	}()
+
+	<-inDetect
+	if _, err := ctrl.SetBrightness(ctx, "builtin:eDP-1", "", 85); err != nil {
+		close(releaseDetect)
+		t.Fatalf("SetBrightness during Refresh failed: %v", err)
+	}
+	close(releaseDetect)
+
+	final := <-refreshDone
+	if final.Displays[0].Brightness != 85 {
+		t.Fatalf("Refresh clobbered concurrent SetBrightness(85) with stale %d", final.Displays[0].Brightness)
+	}
+}
+
+func TestDisplayControllerNightLightOverridePreservedOnFailureAndAutoRestored(t *testing.T) {
+	stateDir := t.TempDir()
+	sys := newFakeDisplaySystemBackend()
+	ctrl := NewDisplayController(sys, nil, stateDir, nil)
+	ctx := context.Background()
+
+	on := true
+	if _, err := ctrl.SetNightLight(ctx, &on, nil); err != nil {
+		t.Fatalf("SetNightLight(true) failed: %v", err)
+	}
+	overrideFile := filepath.Join(stateDir, nightLightOverrideFilename)
+	if _, err := os.Stat(overrideFile); err != nil {
+		t.Fatalf("expected override file created: %v", err)
+	}
+
+	// Fail schedule restoration on SetNightLight(false) -> backup MUST be preserved.
+	sys.mu.Lock()
+	sys.setScheduleErr = errors.New("dconf temporarily busy")
+	sys.mu.Unlock()
+
+	off := false
+	if _, err := ctrl.SetNightLight(ctx, &off, nil); err != nil {
+		t.Fatalf("SetNightLight(false) failed: %v", err)
+	}
+	if _, err := os.Stat(overrideFile); err != nil {
+		t.Fatalf("expected override file preserved when restore fails, got: %v", err)
+	}
+
+	// Clear transient error and run SyncFast (also covers external disable) -> auto-restores schedule and clears backup.
+	sys.mu.Lock()
+	sys.setScheduleErr = nil
+	sys.nightLight.Enabled = false
+	sys.mu.Unlock()
+
+	_ = ctrl.SyncFast(ctx)
+	if sys.nightLight.Schedule.From != 20.0 || sys.nightLight.Schedule.To != 6.0 {
+		t.Fatalf("expected original 20:00-06:00 schedule auto-restored, got %+v", sys.nightLight.Schedule)
+	}
+	if _, err := os.Stat(overrideFile); !os.IsNotExist(err) {
+		t.Fatalf("expected override file removed after successful auto-restore")
 	}
 }

@@ -169,7 +169,19 @@ func (m *Manager) listenLoop(l transport.Listener) {
 			}
 		}
 
-		go m.handleIncomingConn(conn)
+		m.mu.RLock()
+		closed := m.closed
+		m.mu.RUnlock()
+		if closed {
+			_ = conn.Close()
+			return
+		}
+
+		m.wg.Add(1)
+		go func(c transport.Conn) {
+			defer m.wg.Done()
+			m.handleIncomingConn(c)
+		}(conn)
 	}
 }
 
@@ -190,6 +202,26 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		}
 	}
 	defer releaseSlot()
+
+	// Unblock in-flight handshake reads/writes immediately if Manager.Close() is called.
+	hsDone := make(chan struct{})
+	stopWatchDone := make(chan struct{})
+	go func() {
+		defer close(stopWatchDone)
+		select {
+		case <-m.stopCh:
+			_ = conn.Close()
+		case <-hsDone:
+		}
+	}()
+	var stopHsWatchOnce sync.Once
+	stopHsWatch := func() {
+		stopHsWatchOnce.Do(func() {
+			close(hsDone)
+			<-stopWatchDone
+		})
+	}
+	defer stopHsWatch()
 
 	// Enforce a strict deadline across the entire unauthenticated handshake + challenge phase.
 	setConnDeadline(conn, time.Now().Add(m.effectiveHandshakeTimeout()))
@@ -265,7 +297,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			return
 		}
 
-		_ = m.store.AddOrUpdate(identity.Device{
+		stillTrusted, err := m.store.UpdateIfTrusted(identity.Device{
 			ID:              req.DeviceID,
 			Name:            req.DeviceName,
 			PublicKeyBase64: req.PublicKeyBase64,
@@ -274,6 +306,11 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			LastIP:          extractRemoteIP(conn.RemoteAddr()),
 			LastSeen:        time.Now(),
 		})
+		if err != nil || !stillTrusted {
+			m.sendHandshakeResponse(conn, transport.StatusRejected, "device trust revoked")
+			_ = conn.Close()
+			return
+		}
 
 		sess := &Session{
 			DeviceID:        req.DeviceID,
@@ -286,9 +323,12 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		}
 
 		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		stopHsWatch()
 		setConnDeadline(conn, time.Time{})
 		releaseSlot()
-		m.registerSession(sess)
+		if !m.registerSession(sess) {
+			return
+		}
 		m.runSessionLoop(sess, false)
 		return
 	}
@@ -300,7 +340,31 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		return
 	}
 
-	// The pending approval response is sent after the key-proof challenge succeeds.
+	// Pre-check manager shutdown and pending queue cap before sending pending_approval or touching store.
+	m.mu.RLock()
+	closed := m.closed
+	_, hasExistingPre := m.pendingPairings[req.DeviceID]
+	queueFull := !hasExistingPre && len(m.pendingPairings) >= maxPendingPairings
+	m.mu.RUnlock()
+	if closed {
+		_ = conn.Close()
+		return
+	}
+	if queueFull {
+		m.sendHandshakeResponse(conn, transport.StatusError, "too many pending pairing requests")
+		_ = conn.Close()
+		return
+	}
+
+	// Send pending_approval and clear the handshake deadline BEFORE inserting into m.pendingPairings
+	// and starting pending.timer so Approve/Reject/Expire can never write ahead of pending_approval.
+	if err := m.sendHandshakeResponse(conn, transport.StatusPendingApproval, "waiting for user approval on host"); err != nil {
+		_ = conn.Close()
+		return
+	}
+	stopHsWatch()
+	setConnDeadline(conn, time.Time{})
+
 	pending := &PendingPairing{
 		DeviceID:        req.DeviceID,
 		DeviceName:      req.DeviceName,
@@ -311,7 +375,29 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		RequestedAt:     time.Now(),
 	}
 
-	// Store pending record in known_devices store (untrusted state)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	// Disconnect existing pending pairing if any, otherwise enforce pending queue cap
+	// BEFORE persisting to m.store so rejected floods cannot pollute known_devices.json.
+	existing, hasExisting := m.pendingPairings[req.DeviceID]
+	if !hasExisting && len(m.pendingPairings) >= maxPendingPairings {
+		m.mu.Unlock()
+		m.sendHandshakeResponse(conn, transport.StatusError, "too many pending pairing requests")
+		_ = conn.Close()
+		return
+	}
+	if hasExisting {
+		if existing.timer != nil {
+			existing.timer.Stop()
+		}
+		_ = existing.Conn.Close()
+	}
+
+	// Store pending record in known_devices store (untrusted state) only after admission checks pass.
 	_ = m.store.AddOrUpdate(identity.Device{
 		ID:              req.DeviceID,
 		Name:            req.DeviceName,
@@ -322,19 +408,6 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		LastSeen:        time.Now(),
 	})
 
-	m.mu.Lock()
-	// Disconnect existing pending pairing if any, otherwise enforce pending queue cap.
-	if existing, ok := m.pendingPairings[req.DeviceID]; ok {
-		if existing.timer != nil {
-			existing.timer.Stop()
-		}
-		_ = existing.Conn.Close()
-	} else if len(m.pendingPairings) >= maxPendingPairings {
-		m.mu.Unlock()
-		m.sendHandshakeResponse(conn, transport.StatusError, "too many pending pairing requests")
-		_ = conn.Close()
-		return
-	}
 	ttl := m.pendingPairingTTL
 	if ttl <= 0 {
 		ttl = defaultPendingPairingTTL
@@ -344,9 +417,6 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	})
 	m.pendingPairings[req.DeviceID] = pending
 	m.mu.Unlock()
-
-	setConnDeadline(conn, time.Time{})
-	m.sendHandshakeResponse(conn, transport.StatusPendingApproval, "waiting for user approval on host")
 
 	if m.callbacks.OnPendingPairing != nil {
 		m.callbacks.OnPendingPairing(*pending)
@@ -395,6 +465,7 @@ func (m *Manager) expirePendingPairing(deviceID string, target *PendingPairing) 
 		return
 	}
 	delete(m.pendingPairings, deviceID)
+	_ = m.store.RemoveIfUntrusted(deviceID)
 	m.mu.Unlock()
 
 	m.sendHandshakeResponse(target.Conn, transport.StatusError, "pairing request expired")
@@ -462,7 +533,7 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 	return nil
 }
 
-func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errMsg string) {
+func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errMsg string) error {
 	resp := transport.HandshakeResponse{
 		ProtocolVersion: transport.ProtocolVersion,
 		Status:          status,
@@ -479,11 +550,16 @@ func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errM
 		Type:    transport.TypeHandshakeResp,
 		Payload: payload,
 	})
-	_ = conn.WriteMessage(msgData)
+	return conn.WriteMessage(msgData)
 }
 
-func (m *Manager) registerSession(sess *Session) {
+func (m *Manager) registerSession(sess *Session) bool {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return false
+	}
 	if existing, ok := m.activeSessions[sess.DeviceID]; ok {
 		_ = existing.Conn.Close()
 	}
@@ -502,6 +578,7 @@ func (m *Manager) registerSession(sess *Session) {
 	if m.callbacks.OnSessionStart != nil {
 		m.callbacks.OnSessionStart(sess)
 	}
+	return true
 }
 
 func (m *Manager) addSessionWaiter(deviceID string) chan *Session {
@@ -567,16 +644,22 @@ func (m *Manager) runSessionLoop(sess *Session, async bool) {
 func (m *Manager) sessionLoop(sess *Session) {
 	defer func() {
 		m.mu.Lock()
-		if current, ok := m.activeSessions[sess.DeviceID]; ok && current == sess {
+		current, ok := m.activeSessions[sess.DeviceID]
+		wasCurrent := ok && current == sess
+		if wasCurrent {
 			delete(m.activeSessions, sess.DeviceID)
 		}
-		reconnectable := sess.Reconnectable && !m.closed
+		reconnectable := wasCurrent && sess.Reconnectable && !m.closed
 		if reconnectable {
 			m.wg.Add(1)
 		}
 		m.mu.Unlock()
 
 		_ = sess.Conn.Close()
+		if !wasCurrent {
+			return
+		}
+
 		_ = m.store.UpdateTransport(sess.DeviceID, "none")
 
 		if m.callbacks.OnSessionEnd != nil {
@@ -608,12 +691,10 @@ func (m *Manager) sessionLoop(sess *Session) {
 
 		case transport.TypeMacroCmd:
 			var req transport.MacroCommandRequest
-			if err := json.Unmarshal(msg.Payload, &req); err != nil {
-				continue
-			}
-
 			var resp *transport.MacroCommandResponse
-			if m.callbacks.OnMacroCommand != nil {
+			if err := json.Unmarshal(msg.Payload, &req); err != nil {
+				resp = &transport.MacroCommandResponse{Success: false, Error: "invalid macro command payload"}
+			} else if m.callbacks.OnMacroCommand != nil {
 				out, err := m.callbacks.OnMacroCommand(sess.DeviceID, req)
 				if err != nil {
 					resp = &transport.MacroCommandResponse{Success: false, Error: err.Error()}
@@ -670,7 +751,9 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 		ConnectedAt:     time.Now(),
 	}
 
-	m.registerSession(sess)
+	if !m.registerSession(sess) {
+		return fmt.Errorf("connection manager closed")
+	}
 	m.runSessionLoop(sess, true)
 	return nil
 }
@@ -684,6 +767,7 @@ func (m *Manager) RejectPairing(deviceID string) error {
 			pending.timer.Stop()
 		}
 		delete(m.pendingPairings, deviceID)
+		_ = m.store.RemoveIfUntrusted(deviceID)
 	}
 	m.mu.Unlock()
 
@@ -722,14 +806,15 @@ func (m *Manager) DisconnectSession(deviceID string) error {
 	sess, ok := m.activeSessions[deviceID]
 	if ok {
 		delete(m.activeSessions, deviceID)
+		if sess != nil {
+			sess.Reconnectable = false
+		}
 	}
 	m.mu.Unlock()
 
 	if ok && sess != nil {
-		m.mu.Lock()
-		sess.Reconnectable = false
-		m.mu.Unlock()
 		_ = sess.Conn.Close()
+		_ = m.store.UpdateTransport(deviceID, "none")
 	}
 	return nil
 }
@@ -922,10 +1007,6 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 func (m *Manager) sendWakeLoop(ctx context.Context, dev identity.Device, udpPort, tcpPort int) {
 	sendOnce := func(sweepSubnet bool) {
 		ts := time.Now().Unix()
-		sig := identity.Sign(
-			m.hostIdentity.PrivateKey,
-			discovery.ConnectRequestSigningPayload(transport.ProtocolVersion, m.hostIdentity.ID, dev.ID, tcpPort, ts),
-		)
 		req := discovery.ConnectRequest{
 			Type:            "connect_req",
 			ProtocolVersion: transport.ProtocolVersion,
@@ -934,13 +1015,16 @@ func (m *Manager) sendWakeLoop(ctx context.Context, dev identity.Device, udpPort
 			TargetDeviceID:  dev.ID,
 			TCPPort:         tcpPort,
 			Timestamp:       ts,
-			Signature:       base64.StdEncoding.EncodeToString(sig),
+		}
+		signFn := func(payload []byte) string {
+			sig := identity.Sign(m.hostIdentity.PrivateKey, payload)
+			return base64.StdEncoding.EncodeToString(sig)
 		}
 		unicast := []string{}
 		if dev.LastIP != "" {
 			unicast = append(unicast, dev.LastIP)
 		}
-		if err := discovery.SendConnectRequest(unicast, udpPort, req, sweepSubnet); err != nil {
+		if err := discovery.SendSignedConnectRequest(unicast, udpPort, req, signFn, sweepSubnet); err != nil {
 			log.Printf("UDP wake send failed for %s: %v", dev.Name, err)
 		}
 	}
@@ -1017,15 +1101,21 @@ func (m *Manager) tryOutboundConnect(
 				continue
 			}
 
-			sess, authErr := m.authenticateOutbound(conn, dev, remotePub, endpoint)
+			sess, authErr := m.authenticateOutbound(ctx, conn, dev, remotePub, endpoint)
 			if authErr != nil {
 				_ = conn.Close()
 				lastErr = authErr
 				continue
 			}
+			if ctx.Err() != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, ctx.Err())
+			}
 
 			_ = m.store.UpdateEndpoint(dev.ID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
-			m.registerSession(sess)
+			if !m.registerSession(sess) {
+				return nil, fmt.Errorf("connection manager closed")
+			}
 			m.runSessionLoop(sess, true)
 			return sess, nil
 		}
@@ -1037,7 +1127,32 @@ func (m *Manager) tryOutboundConnect(
 	return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, lastErr)
 }
 
-func (m *Manager) authenticateOutbound(conn transport.Conn, dev identity.Device, remotePub ed25519.PublicKey, endpoint discovery.Endpoint) (*Session, error) {
+func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn, dev identity.Device, remotePub ed25519.PublicKey, endpoint discovery.Endpoint) (*Session, error) {
+	deadline := time.Now().Add(m.effectiveHandshakeTimeout())
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	setConnDeadline(conn, deadline)
+
+	authDone := make(chan struct{})
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-authDone:
+		}
+	}()
+	var stopWatchOnce sync.Once
+	stopWatch := func() {
+		stopWatchOnce.Do(func() {
+			close(authDone)
+			<-cancelDone
+		})
+	}
+	defer stopWatch()
+
 	timestamp := time.Now().Unix()
 	req := transport.HandshakeRequest{
 		ProtocolVersion: transport.ProtocolVersion,
@@ -1130,6 +1245,11 @@ func (m *Manager) authenticateOutbound(conn transport.Conn, dev identity.Device,
 
 	switch response.Status {
 	case transport.StatusApproved:
+		stopWatch()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		setConnDeadline(conn, time.Time{})
 		return &Session{
 			DeviceID:        dev.ID,
 			DeviceName:      dev.Name,

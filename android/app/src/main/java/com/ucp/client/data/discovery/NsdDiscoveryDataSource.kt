@@ -28,6 +28,61 @@ class NsdDiscoveryDataSource @Inject constructor(
     }
 
     val found = ConcurrentHashMap<String, DiscoveredHost>()
+    val resolveLock = Any()
+    val pendingResolves = ArrayDeque<NsdServiceInfo>()
+    val queuedServiceKeys = HashSet<String>()
+    var resolveInFlight = false
+    var stopped = false
+
+    fun drainResolveQueue() {
+      while (true) {
+        val next = synchronized(resolveLock) {
+          if (stopped || resolveInFlight) return
+          val item = pendingResolves.removeFirstOrNull() ?: return
+          resolveInFlight = true
+          item
+        }
+        val started = runCatching {
+          nsdManager.resolveService(
+            next,
+            object : NsdManager.ResolveListener {
+              override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                synchronized(resolveLock) {
+                  resolveInFlight = false
+                }
+                drainResolveQueue()
+              }
+
+              override fun onServiceResolved(info: NsdServiceInfo) {
+                val address = info.host?.hostAddress
+                val port = info.port
+                if (!address.isNullOrBlank() && port in 1..65535) {
+                  val hostId = info.attributes["host_id"]?.toString(Charsets.UTF_8).orEmpty()
+                  found["$address:$port"] = DiscoveredHost(
+                    hostId = hostId,
+                    address = address,
+                    tcpPort = port,
+                    source = "mdns",
+                    name = info.serviceName.ifBlank { "Ubuntu Control Panel" },
+                  )
+                }
+                synchronized(resolveLock) {
+                  resolveInFlight = false
+                }
+                drainResolveQueue()
+              }
+            },
+          )
+        }.isSuccess
+        if (started) {
+          return
+        }
+        synchronized(resolveLock) {
+          resolveInFlight = false
+        }
+      }
+    }
+
     val discoveryListener = object : NsdManager.DiscoveryListener {
       override fun onDiscoveryStarted(regType: String) = Unit
       override fun onDiscoveryStopped(serviceType: String) = Unit
@@ -37,25 +92,14 @@ class NsdDiscoveryDataSource @Inject constructor(
 
       override fun onServiceFound(serviceInfo: NsdServiceInfo) {
         if (!serviceInfo.serviceType.contains("_ubuntu-control")) return
-        nsdManager.resolveService(
-          serviceInfo,
-          object : NsdManager.ResolveListener {
-            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-            override fun onServiceResolved(info: NsdServiceInfo) {
-              val address = info.host?.hostAddress ?: return
-              val port = info.port
-              if (port <= 0) return
-              val hostId = info.attributes["host_id"]?.toString(Charsets.UTF_8).orEmpty()
-              found["$address:$port"] = DiscoveredHost(
-                hostId = hostId,
-                address = address,
-                tcpPort = port,
-                source = "mdns",
-                name = info.serviceName.ifBlank { "Ubuntu Control Panel" },
-              )
-            }
-          },
-        )
+        synchronized(resolveLock) {
+          if (stopped) return
+          val key = "${serviceInfo.serviceType}|${serviceInfo.serviceName}"
+          if (queuedServiceKeys.add(key)) {
+            pendingResolves.addLast(serviceInfo)
+          }
+        }
+        drainResolveQueue()
       }
     }
 
@@ -65,6 +109,10 @@ class NsdDiscoveryDataSource @Inject constructor(
     } catch (_: Exception) {
       // Fall back silently to UDP results
     } finally {
+      synchronized(resolveLock) {
+        stopped = true
+        pendingResolves.clear()
+      }
       runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
       runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
     }

@@ -71,6 +71,7 @@ type DBusDisplayBackend struct {
 	conn         *dbus.Conn
 	backlightDir string // defaults to "/sys/class/backlight"; overridable in tests
 
+	gammaOpMu    sync.Mutex
 	gammaMu      sync.Mutex
 	gammaBaseLUT map[string]gammaLUT
 	gammaPercent map[string]int
