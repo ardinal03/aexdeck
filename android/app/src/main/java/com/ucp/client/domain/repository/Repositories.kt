@@ -1,8 +1,10 @@
 package com.ucp.client.domain.repository
 
 import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
@@ -36,10 +38,22 @@ interface MacroRepository {
   fun observeMacroTiles(): Flow<List<MacroTile>>
   suspend fun ensureDefaultTiles()
   suspend fun reorderMacroTiles(orderedIds: List<String>)
+  suspend fun pinAppTile(app: DesktopApp)
+  suspend fun unpinAppTile(desktopId: String)
+  suspend fun syncPinnedAppMetadata(apps: List<DesktopApp>)
   suspend fun sendMacro(macroId: String, action: String, params: JsonElement? = null): MacroResult
   suspend fun refreshVolume(): MacroResult
   suspend fun setVolume(volume: Int): MacroResult
   suspend fun toggleMute(): MacroResult
+}
+
+interface AppsRepository {
+  val appsCatalog: StateFlow<AppsCatalogState>
+  suspend fun fetchApps(forceRefresh: Boolean = false): Result<AppsCatalogState>
+  suspend fun launchApp(desktopId: String): MacroResult
+  suspend fun getAppIcon(iconId: String): ByteArray?
+  fun getCachedAppIconSync(iconId: String): ByteArray?
+  fun clearSessionCache()
 }
 
 interface MediaRepository {

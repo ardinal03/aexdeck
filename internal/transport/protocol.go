@@ -141,22 +141,34 @@ type DisplayStatePayload struct {
 	NightLight NightLightStatePayload `json:"night_light"`
 }
 
+type BatteryComponentPayload struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Percentage int    `json:"percentage"`
+	Available  bool   `json:"available"`
+	Charging   bool   `json:"charging,omitempty"`
+	Stale      bool   `json:"stale,omitempty"`
+	Placement  string `json:"placement,omitempty"`
+	UpdatedAt  int64  `json:"updated_at,omitempty"`
+}
+
 type BatteryDevicePayload struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Category        string `json:"category"`
-	ConnectionType  string `json:"connection_type"`
-	IsHostBattery   bool   `json:"is_host_battery"`
-	Percentage      int    `json:"percentage"`
-	IsCoarse        bool   `json:"is_coarse"`
-	CoarseLevel     string `json:"coarse_level,omitempty"`
-	State           string `json:"state"`
-	WarningLevel    string `json:"warning_level"`
-	TimeToEmptySec  int64  `json:"time_to_empty_sec"`
-	TimeToFullSec   int64  `json:"time_to_full_sec"`
-	CapacityPercent int    `json:"capacity_percent"`
-	UpdatedAt       int64  `json:"updated_at"`
-	Source          string `json:"source"`
+	ID              string                    `json:"id"`
+	Name            string                    `json:"name"`
+	Category        string                    `json:"category"`
+	ConnectionType  string                    `json:"connection_type"`
+	IsHostBattery   bool                      `json:"is_host_battery"`
+	Percentage      int                       `json:"percentage"`
+	IsCoarse        bool                      `json:"is_coarse"`
+	CoarseLevel     string                    `json:"coarse_level,omitempty"`
+	State           string                    `json:"state"`
+	WarningLevel    string                    `json:"warning_level"`
+	TimeToEmptySec  int64                     `json:"time_to_empty_sec"`
+	TimeToFullSec   int64                     `json:"time_to_full_sec"`
+	CapacityPercent int                       `json:"capacity_percent"`
+	UpdatedAt       int64                     `json:"updated_at"`
+	Source          string                    `json:"source"`
+	Components      []BatteryComponentPayload `json:"components,omitempty"`
 }
 
 type BlueZBatteryHintPayload struct {
@@ -169,4 +181,33 @@ type BatteryStatePayload struct {
 	Available bool                    `json:"available"`
 	Devices   []BatteryDevicePayload  `json:"devices"`
 	BlueZHint BlueZBatteryHintPayload `json:"bluez_hint"`
+}
+
+type AppEntryPayload struct {
+	DesktopID     string `json:"desktop_id"`
+	Name          string `json:"name"`
+	Comment       string `json:"comment,omitempty"`
+	Category      string `json:"category"`
+	IsFavorite    bool   `json:"is_favorite"`
+	FavoriteOrder int    `json:"favorite_order"`
+	IconID        string `json:"icon_id,omitempty"`
+	Source        string `json:"source"`
+}
+
+type AppsCatalogPayload struct {
+	Available bool              `json:"available"`
+	UpdatedAt int64             `json:"updated_at"`
+	Apps      []AppEntryPayload `json:"apps"`
+}
+
+type AppIconPayload struct {
+	IconID     string `json:"icon_id"`
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_base64"`
+}
+
+type AppLaunchResultPayload struct {
+	DesktopID string `json:"desktop_id"`
+	Name      string `json:"name"`
+	Launched  bool   `json:"launched"`
 }

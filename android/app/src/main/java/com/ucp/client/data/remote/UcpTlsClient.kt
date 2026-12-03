@@ -394,6 +394,18 @@ class UcpTlsClient @Inject constructor(
           capacityPercent = d.capacityPercent.coerceIn(0, 100),
           updatedAtSec = d.updatedAt.coerceAtLeast(0L),
           source = d.source,
+          components = d.components.map { c ->
+            com.ucp.client.domain.model.BatteryComponent(
+              id = c.id,
+              label = c.label,
+              percentage = c.percentage.coerceIn(0, 100),
+              available = c.available,
+              charging = c.charging,
+              stale = c.stale,
+              placement = c.placement,
+              updatedAtSec = c.updatedAt.coerceAtLeast(0L),
+            )
+          },
         )
       },
       bluezHint = BlueZBatteryHint(

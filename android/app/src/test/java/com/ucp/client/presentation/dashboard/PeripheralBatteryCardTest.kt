@@ -1,5 +1,6 @@
 package com.ucp.client.presentation.dashboard
 
+import com.ucp.client.domain.model.BatteryComponent
 import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatterySeverity
@@ -91,5 +92,58 @@ class PeripheralBatteryCardTest {
       warningLevel = BatteryWarningLevel.CRITICAL,
     )
     assertEquals(BatterySeverity.CHARGING, chargingOverridesLow.severity)
+  }
+
+  @Test
+  fun formatBatteryComponentStatusAndSeverityHandlesBudsBreakdown() {
+    val leftInCase = BatteryComponent(
+      id = "left",
+      label = "Left",
+      percentage = 100,
+      available = true,
+      placement = "in_open_case",
+    )
+    assertEquals("100%", leftInCase.formattedPercentage)
+    assertEquals("In case", formatBatteryComponentStatus(leftInCase))
+    assertEquals(BatterySeverity.NORMAL, leftInCase.severity)
+
+    val rightWearing = BatteryComponent(
+      id = "right",
+      label = "Right",
+      percentage = 15,
+      available = true,
+      placement = "wearing",
+    )
+    assertEquals("In ear", formatBatteryComponentStatus(rightWearing))
+    assertEquals(BatterySeverity.LOW, rightWearing.severity)
+
+    val caseLastKnown = BatteryComponent(
+      id = "case",
+      label = "Case",
+      percentage = 38,
+      available = true,
+      stale = true,
+    )
+    assertEquals("38%", caseLastKnown.formattedPercentage)
+    assertEquals("Last seen", formatBatteryComponentStatus(caseLastKnown))
+
+    val caseCharging = BatteryComponent(
+      id = "case",
+      label = "Case",
+      percentage = 8,
+      available = true,
+      charging = true,
+    )
+    assertEquals("Charging", formatBatteryComponentStatus(caseCharging))
+    assertEquals(BatterySeverity.CHARGING, caseCharging.severity)
+
+    val caseUnavailable = BatteryComponent(
+      id = "case",
+      label = "Case",
+      percentage = 0,
+      available = false,
+    )
+    assertEquals("--", caseUnavailable.formattedPercentage)
+    assertEquals("Closed", formatBatteryComponentStatus(caseUnavailable))
   }
 }

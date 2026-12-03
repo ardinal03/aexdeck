@@ -203,6 +203,18 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class BatteryComponentDto(
+    val id: String = "",
+    val label: String = "",
+    val percentage: Int = 0,
+    val available: Boolean = false,
+    val charging: Boolean = false,
+    val stale: Boolean = false,
+    val placement: String = "",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+  )
+
+  @Serializable
   data class BatteryDeviceDto(
     val id: String = "",
     val name: String = "",
@@ -219,6 +231,7 @@ object UcpProtocol {
     @SerialName("capacity_percent") val capacityPercent: Int = 0,
     @SerialName("updated_at") val updatedAt: Long = 0L,
     val source: String = "",
+    val components: List<BatteryComponentDto> = emptyList(),
   )
 
   @Serializable
@@ -233,6 +246,49 @@ object UcpProtocol {
     val available: Boolean = false,
     val devices: List<BatteryDeviceDto> = emptyList(),
     @SerialName("bluez_hint") val bluezHint: BlueZBatteryHintDto = BlueZBatteryHintDto(),
+  )
+
+  @Serializable
+  data class AppEntryDto(
+    @SerialName("desktop_id") val desktopId: String = "",
+    val name: String = "",
+    val comment: String = "",
+    val category: String = "utilities",
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    @SerialName("favorite_order") val favoriteOrder: Int = -1,
+    @SerialName("icon_id") val iconId: String = "",
+    val source: String = "system",
+  )
+
+  @Serializable
+  data class AppsCatalogDto(
+    val available: Boolean = false,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val apps: List<AppEntryDto> = emptyList(),
+  )
+
+  @Serializable
+  data class AppIconDto(
+    @SerialName("icon_id") val iconId: String = "",
+    @SerialName("mime_type") val mimeType: String = "image/png",
+    @SerialName("data_base64") val dataBase64: String = "",
+  )
+
+  @Serializable
+  data class AppLaunchResultDto(
+    @SerialName("desktop_id") val desktopId: String = "",
+    val name: String = "",
+    val launched: Boolean = false,
+  )
+
+  @Serializable
+  data class AppGetIconParamsDto(
+    @SerialName("icon_id") val iconId: String,
+  )
+
+  @Serializable
+  data class AppLaunchParamsDto(
+    @SerialName("desktop_id") val desktopId: String,
   )
 
   @Serializable
@@ -425,6 +481,12 @@ object UcpProtocol {
             timeToFullSec = d.timeToFullSec.coerceAtLeast(0L),
             capacityPercent = d.capacityPercent.coerceIn(0, 100),
             updatedAt = d.updatedAt.coerceAtLeast(0L),
+            components = d.components.map { c ->
+              c.copy(
+                percentage = c.percentage.coerceIn(0, 100),
+                updatedAt = c.updatedAt.coerceAtLeast(0L),
+              )
+            },
           )
         },
       )
@@ -434,6 +496,24 @@ object UcpProtocol {
   fun parseBatteryStateJson(raw: String): BatteryStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseBatteryState(el)
+  }.getOrNull()
+
+  fun parseAppsCatalogJson(raw: String): AppsCatalogDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("apps")) return@runCatching null
+    json.decodeFromJsonElement(AppsCatalogDto.serializer(), el)
+  }.getOrNull()
+
+  fun parseAppIconJson(raw: String): AppIconDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("data_base64")) return@runCatching null
+    json.decodeFromJsonElement(AppIconDto.serializer(), el)
+  }.getOrNull()
+
+  fun parseAppLaunchResultJson(raw: String): AppLaunchResultDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("desktop_id")) return@runCatching null
+    json.decodeFromJsonElement(AppLaunchResultDto.serializer(), el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ucp.client.domain.model.BatteryComponent
 import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatterySeverity
@@ -141,6 +143,21 @@ fun formatBlueZHintMessage(missingDevices: List<String>): String {
     0 -> "Bluetooth peripheral connected without battery info. Run scripts/setup-bluez-battery.sh on Ubuntu to enable BlueZ battery reporting."
     1 -> "${clean.first()} connected without battery info. Run scripts/setup-bluez-battery.sh on Ubuntu to enable BlueZ battery reporting."
     else -> "${clean.size} Bluetooth devices connected without battery info. Run scripts/setup-bluez-battery.sh on Ubuntu to enable BlueZ battery reporting."
+  }
+}
+
+fun formatBatteryComponentStatus(component: BatteryComponent): String? {
+  if (!component.available) {
+    return if (component.id.equals("case", ignoreCase = true)) "Closed" else "Offline"
+  }
+  if (component.charging) return "Charging"
+  if (component.stale) return "Last seen"
+  return when (component.placement.trim().lowercase()) {
+    "wearing" -> "In ear"
+    "in_open_case", "in_closed_case" -> "In case"
+    "idle" -> "Outside"
+    "charging" -> "Charging"
+    else -> null
   }
 }
 
@@ -429,21 +446,25 @@ private fun BatteryDeviceDetailPanel(
       )
     }
 
-    // Compact rounded battery progress track
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(5.dp)
-        .clip(CircleShape)
-        .background(UcpColors.SlateSurfaceHigh),
-    ) {
+    if (device.components.isNotEmpty()) {
+      BatteryComponentsGrid(components = device.components)
+    } else {
+      // Compact rounded battery progress track
       Box(
         modifier = Modifier
-          .fillMaxWidth(fraction = progressFraction.coerceAtLeast(0.02f))
-          .fillMaxHeight()
+          .fillMaxWidth()
+          .height(5.dp)
           .clip(CircleShape)
-          .background(accentColor),
-      )
+          .background(UcpColors.SlateSurfaceHigh),
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(fraction = progressFraction.coerceAtLeast(0.02f))
+            .fillMaxHeight()
+            .clip(CircleShape)
+            .background(accentColor),
+        )
+      }
     }
 
     if (metaParts.isNotEmpty()) {
@@ -452,6 +473,116 @@ private fun BatteryDeviceDetailPanel(
         style = MaterialTheme.typography.bodySmall,
         color = UcpColors.TextSecondary,
         maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun BatteryComponentsGrid(
+  components: List<BatteryComponent>,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    components.forEach { component ->
+      BatteryComponentTile(
+        component = component,
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun BatteryComponentTile(
+  component: BatteryComponent,
+  modifier: Modifier = Modifier,
+) {
+  val accentColor = if (!component.available) {
+    UcpColors.TextMuted
+  } else {
+    val base = batteryAccentColor(component.severity)
+    if (component.stale && component.severity == BatterySeverity.NORMAL) base.copy(alpha = 0.6f) else base
+  }
+  val percentColor = when {
+    !component.available -> UcpColors.TextMuted
+    component.stale && component.severity == BatterySeverity.NORMAL -> UcpColors.TextSecondary
+    else -> batteryPercentTextColor(component.severity)
+  }
+  val borderColor = when {
+    !component.available -> UcpColors.SlateBorder.copy(alpha = 0.7f)
+    component.severity == BatterySeverity.CRITICAL -> UcpColors.RoseError.copy(alpha = 0.5f)
+    component.severity == BatterySeverity.LOW -> UcpColors.AmberPending.copy(alpha = 0.5f)
+    else -> UcpColors.SlateBorder
+  }
+  val statusLabel = formatBatteryComponentStatus(component)
+  val progressFraction = if (component.available) (component.percentage.coerceIn(0, 100) / 100f) else 0f
+
+  Column(
+    modifier = modifier
+      .clip(RoundedCornerShape(10.dp))
+      .background(UcpColors.SlateSurface)
+      .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+      .padding(horizontal = 9.dp, vertical = 7.dp),
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = component.label.ifBlank { component.id.replaceFirstChar { it.uppercase() } },
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (component.charging && component.available) {
+        Icon(
+          imageVector = Icons.Rounded.Bolt,
+          contentDescription = "Charging",
+          tint = UcpColors.EmeraldConnected,
+          modifier = Modifier.size(13.dp),
+        )
+      }
+    }
+
+    Text(
+      text = component.formattedPercentage,
+      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+      fontFamily = UbuntuMonoFontFamily,
+      color = percentColor,
+      maxLines = 1,
+    )
+
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(4.dp)
+        .clip(CircleShape)
+        .background(UcpColors.SlateSurfaceHigh),
+    ) {
+      if (component.available) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(fraction = progressFraction.coerceAtLeast(0.04f))
+            .fillMaxHeight()
+            .clip(CircleShape)
+            .background(accentColor),
+        )
+      }
+    }
+
+    if (statusLabel != null) {
+      Text(
+        text = statusLabel,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (component.charging) UcpColors.EmeraldConnected else UcpColors.TextMuted,
+        maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
     }

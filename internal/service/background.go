@@ -36,6 +36,7 @@ type Background struct {
 	mediaCtrl    *MediaController
 	displayCtrl  *DisplayController
 	batteryCtrl  *BatteryController
+	appsCtrl     *AppsController
 	cancelBg     context.CancelFunc
 }
 
@@ -152,6 +153,8 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeBatteryState, state)
 		}
 	})
+	b.batteryCtrl.SetGalaxyBudsProvider(NewGalaxyBudsBatteryMonitor())
+	b.appsCtrl = NewAppsController(NewXDGAppsBackend())
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -205,6 +208,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				media:   b.mediaCtrl,
 				display: b.displayCtrl,
 				battery: b.batteryCtrl,
+				apps:    b.appsCtrl,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil

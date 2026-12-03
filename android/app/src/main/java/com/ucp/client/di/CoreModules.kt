@@ -54,6 +54,7 @@ object StorageModule {
   @Singleton
   fun provideUcpDatabase(@ApplicationContext context: Context): UcpDatabase =
     Room.databaseBuilder(context, UcpDatabase::class.java, UcpDatabase.DB_NAME)
+      .addMigrations(UcpDatabase.MIGRATION_1_2)
       .fallbackToDestructiveMigration()
       .build()
 

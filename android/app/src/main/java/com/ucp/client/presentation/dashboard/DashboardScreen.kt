@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,13 +31,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DisplaySettings
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
@@ -66,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.presentation.apps.NativeAppIconBox
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import sh.calvin.reorderable.ReorderableItem
@@ -76,6 +84,7 @@ fun DashboardScreen(
   windowWidthSizeClass: WindowWidthSizeClass,
   onOpenPairingManage: () -> Unit,
   onOpenDisplay: () -> Unit,
+  onOpenApps: () -> Unit,
   onManualDisconnect: () -> Unit,
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -83,8 +92,16 @@ fun DashboardScreen(
   val connected = state.connectionState as? ConnectionState.Connected
   val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
   val handleTileClick: (MacroTile) -> Unit = { tile ->
-    if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_DISPLAY || tile.id == UcpDatabase.DISPLAY_TILE_ID)) {
+    if (state.isEditDeckMode) {
+      if (tile.isPinnedApp) {
+        viewModel.unpinTile(tile)
+      }
+    } else if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_DISPLAY || tile.id == UcpDatabase.DISPLAY_TILE_ID)) {
+      viewModel.exitEditDeckMode()
       onOpenDisplay()
+    } else if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_APPS || tile.id == UcpDatabase.APPS_TILE_ID)) {
+      viewModel.exitEditDeckMode()
+      onOpenApps()
     } else {
       viewModel.executeTile(tile)
     }
@@ -210,11 +227,17 @@ fun DashboardScreen(
           modifier = Modifier.weight(1.35f),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          DeckHeader()
+          DeckHeader(
+            hasPinnedApps = state.hasPinnedApps,
+            isEditMode = state.isEditDeckMode,
+            onToggleEditMode = viewModel::toggleEditDeckMode,
+          )
           ReorderableMacroGrid(
             tiles = state.macroTiles,
+            appIconBytesById = state.appIconBytesById,
             columns = 3,
             executingTileId = state.executingTileId,
+            isEditMode = state.isEditDeckMode,
             onExecute = handleTileClick,
             onReorder = viewModel::reorderTiles,
             modifier = Modifier.weight(1f),
@@ -251,6 +274,7 @@ fun DashboardScreen(
           onRetryMediaUnavailable = viewModel::refreshMedia,
           onExecuteTile = handleTileClick,
           onReorderTiles = viewModel::reorderTiles,
+          onToggleEditDeckMode = viewModel::toggleEditDeckMode,
           modifier = Modifier.weight(1f),
         )
 
@@ -264,7 +288,11 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun DeckHeader() {
+private fun DeckHeader(
+  hasPinnedApps: Boolean,
+  isEditMode: Boolean,
+  onToggleEditMode: () -> Unit,
+) {
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -275,11 +303,38 @@ private fun DeckHeader() {
       style = MaterialTheme.typography.labelSmall,
       color = UcpColors.TextMuted,
     )
-    Text(
-      text = "Hold to reorder",
-      style = MaterialTheme.typography.labelSmall,
-      color = UcpColors.TextMuted,
-    )
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = if (isEditMode) "Tap pinned app to remove" else "Hold to reorder",
+        style = MaterialTheme.typography.labelSmall,
+        color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+      )
+      if (hasPinnedApps) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+              if (isEditMode) UcpColors.UbuntuOrange.copy(alpha = 0.2f) else UcpColors.SlateSurface,
+            )
+            .border(
+              width = 1.dp,
+              color = if (isEditMode) UcpColors.UbuntuOrange else UcpColors.SlateBorder,
+              shape = RoundedCornerShape(8.dp),
+            )
+            .clickable(onClick = onToggleEditMode)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        ) {
+          Text(
+            text = if (isEditMode) "Done" else "Edit",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
+          )
+        }
+      }
+    }
   }
 }
 
@@ -379,6 +434,7 @@ private fun PortraitDashboardGrid(
   onRetryMediaUnavailable: () -> Unit,
   onExecuteTile: (MacroTile) -> Unit,
   onReorderTiles: (Int, Int) -> Unit,
+  onToggleEditDeckMode: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val headerItemCount = 5
@@ -450,20 +506,27 @@ private fun PortraitDashboardGrid(
     }
 
     item(key = "dashboard-deck-header", span = { GridItemSpan(maxLineSpan) }) {
-      DeckHeader()
+      DeckHeader(
+        hasPinnedApps = state.hasPinnedApps,
+        isEditMode = state.isEditDeckMode,
+        onToggleEditMode = onToggleEditDeckMode,
+      )
     }
 
     items(state.macroTiles, key = { it.id }) { tile ->
       ReorderableItem(reorderableState, key = tile.id) { isDragging ->
         MacroKeyTile(
           tile = tile,
+          appIconBytes = if (tile.isPinnedApp) state.appIconBytesById[tile.iconId] else null,
           isExecuting = state.executingTileId == tile.id,
           isDragging = isDragging,
+          isEditMode = state.isEditDeckMode,
           onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             onExecuteTile(tile)
           },
           modifier = Modifier.longPressDraggableHandle(
+            enabled = !state.isEditDeckMode,
             onDragStarted = {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             },
@@ -477,8 +540,10 @@ private fun PortraitDashboardGrid(
 @Composable
 private fun ReorderableMacroGrid(
   tiles: List<MacroTile>,
+  appIconBytesById: Map<String, ByteArray>,
   columns: Int,
   executingTileId: String?,
+  isEditMode: Boolean,
   onExecute: (MacroTile) -> Unit,
   onReorder: (Int, Int) -> Unit,
   modifier: Modifier = Modifier,
@@ -502,13 +567,16 @@ private fun ReorderableMacroGrid(
       ReorderableItem(reorderableState, key = tile.id) { isDragging ->
         MacroKeyTile(
           tile = tile,
+          appIconBytes = if (tile.isPinnedApp) appIconBytesById[tile.iconId] else null,
           isExecuting = executingTileId == tile.id,
           isDragging = isDragging,
+          isEditMode = isEditMode,
           onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             onExecute(tile)
           },
           modifier = Modifier.longPressDraggableHandle(
+            enabled = !isEditMode,
             onDragStarted = {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             },
@@ -522,17 +590,21 @@ private fun ReorderableMacroGrid(
 @Composable
 private fun MacroKeyTile(
   tile: MacroTile,
+  appIconBytes: ByteArray?,
   isExecuting: Boolean,
   isDragging: Boolean,
+  isEditMode: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
+  val isRemovableInEdit = isEditMode && tile.isPinnedApp
+  val isProtectedInEdit = isEditMode && !tile.isPinnedApp
   val scale by animateFloatAsState(
     targetValue = when {
       isDragging -> 1.04f
-      isPressed && tile.enabled -> 0.95f
+      isPressed && (tile.enabled || isRemovableInEdit) && !isProtectedInEdit -> 0.95f
       else -> 1f
     },
     animationSpec = spring(),
@@ -541,6 +613,7 @@ private fun MacroKeyTile(
 
   val shape = RoundedCornerShape(22.dp)
   val borderColor = when {
+    isRemovableInEdit -> UcpColors.RoseError.copy(alpha = 0.7f)
     isDragging -> UcpColors.UbuntuCoral
     tile.enabled -> UcpColors.UbuntuOrange.copy(alpha = 0.55f)
     else -> UcpColors.SlateBorder
@@ -550,6 +623,7 @@ private fun MacroKeyTile(
     .fillMaxWidth()
     .aspectRatio(1.08f)
     .scale(scale)
+    .alpha(if (isProtectedInEdit) 0.58f else 1f)
     .clip(shape)
 
   val styledModifier = if (tile.enabled) {
@@ -559,7 +633,7 @@ private fun MacroKeyTile(
           colors = listOf(UcpColors.SlateSurfaceHigh, UcpColors.SlateSurface),
         ),
       )
-      .border(width = if (isDragging) 2.dp else 1.2.dp, color = borderColor, shape = shape)
+      .border(width = if (isDragging || isRemovableInEdit) 1.6.dp else 1.2.dp, color = borderColor, shape = shape)
   } else {
     baseModifier
       .background(UcpColors.SlateSurface.copy(alpha = 0.55f))
@@ -578,48 +652,79 @@ private fun MacroKeyTile(
   Box(
     modifier = styledModifier
       .clickable(
+        enabled = !isProtectedInEdit,
         interactionSource = interactionSource,
         indication = null,
         onClick = onClick,
       )
       .padding(16.dp),
   ) {
-    // Subtle drag grip cue in top-right
-    Icon(
-      imageVector = Icons.Rounded.DragIndicator,
-      contentDescription = null,
-      tint = if (isDragging) UcpColors.UbuntuCoral else UcpColors.TextMuted.copy(alpha = 0.5f),
-      modifier = Modifier
-        .align(Alignment.TopEnd)
-        .size(16.dp),
-    )
+    if (isRemovableInEdit) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .size(22.dp)
+          .clip(CircleShape)
+          .background(UcpColors.RoseError.copy(alpha = 0.2f))
+          .border(1.dp, UcpColors.RoseError.copy(alpha = 0.65f), CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Unpin ${tile.title}",
+          tint = UcpColors.RoseError,
+          modifier = Modifier.size(13.dp),
+        )
+      }
+    } else if (!isEditMode) {
+      // Subtle drag grip cue in top-right
+      Icon(
+        imageVector = Icons.Rounded.DragIndicator,
+        contentDescription = null,
+        tint = if (isDragging) UcpColors.UbuntuCoral else UcpColors.TextMuted.copy(alpha = 0.5f),
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .size(16.dp),
+      )
+    }
 
     Column(
       modifier = Modifier.fillMaxSize(),
       verticalArrangement = Arrangement.SpaceBetween,
     ) {
-      Box(
-        modifier = Modifier
-          .size(44.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .background(
-            if (tile.enabled) UcpColors.UbuntuOrange.copy(alpha = 0.18f) else UcpColors.SlateBg,
-          ),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (isExecuting) {
-          CircularProgressIndicator(
-            modifier = Modifier.size(20.dp),
-            color = UcpColors.UbuntuCoral,
-            strokeWidth = 2.2.dp,
-          )
-        } else {
-          Icon(
-            imageVector = macroIconFor(tile.iconKey),
-            contentDescription = tile.title,
-            tint = if (tile.enabled) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-            modifier = Modifier.size(22.dp),
-          )
+      if (tile.isPinnedApp) {
+        NativeAppIconBox(
+          iconId = tile.iconId,
+          iconBytes = appIconBytes,
+          fallbackIcon = macroIconFor(tile.iconKey),
+          contentDescription = tile.title,
+          isLoading = isExecuting,
+          containerSize = 44.dp,
+        )
+      } else {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+              if (tile.enabled) UcpColors.UbuntuOrange.copy(alpha = 0.18f) else UcpColors.SlateBg,
+            ),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (isExecuting) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(20.dp),
+              color = UcpColors.UbuntuCoral,
+              strokeWidth = 2.2.dp,
+            )
+          } else {
+            Icon(
+              imageVector = macroIconFor(tile.iconKey),
+              contentDescription = tile.title,
+              tint = if (tile.enabled) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+              modifier = Modifier.size(22.dp),
+            )
+          }
         }
       }
 
@@ -632,9 +737,13 @@ private fun MacroKeyTile(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = tile.subtitle,
+          text = if (isRemovableInEdit) "Tap to unpin" else tile.subtitle,
           style = MaterialTheme.typography.bodySmall,
-          color = if (tile.enabled) UcpColors.TextSecondary else UcpColors.TextMuted,
+          color = when {
+            isRemovableInEdit -> UcpColors.RoseError
+            tile.enabled -> UcpColors.TextSecondary
+            else -> UcpColors.TextMuted
+          },
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -678,5 +787,9 @@ private fun macroIconFor(iconKey: String): ImageVector = when (iconKey) {
   "lock" -> Icons.Rounded.Lock
   "media" -> Icons.Rounded.MusicNote
   "display" -> Icons.Rounded.DisplaySettings
+  "apps", "app_utilities" -> Icons.Rounded.Apps
+  "app_dev" -> Icons.Rounded.Code
+  "app_internet" -> Icons.Rounded.Language
+  "app_system" -> Icons.Rounded.Settings
   else -> Icons.Rounded.Add
 }

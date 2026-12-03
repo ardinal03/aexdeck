@@ -48,11 +48,20 @@ type displaySetNightLightParams struct {
 	Temperature *int  `json:"temperature,omitempty"`
 }
 
+type appGetIconParams struct {
+	IconID string `json:"icon_id"`
+}
+
+type appLaunchParams struct {
+	DesktopID string `json:"desktop_id"`
+}
+
 type macroControllers struct {
 	volume  *VolumeController
 	media   *MediaController
 	display *DisplayController
 	battery *BatteryController
+	apps    *AppsController
 }
 
 func executeMacroWithControllers(
@@ -90,6 +99,7 @@ func executeMacroWithServices(
 	mediaCtrl := ctrls.media
 	displayCtrl := ctrls.display
 	batteryCtrl := ctrls.battery
+	appsCtrl := ctrls.apps
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -352,6 +362,70 @@ func executeMacroWithServices(
 		}
 		state := batteryCtrl.Refresh(ctx)
 		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "apps_list":
+		if appsCtrl == nil {
+			return "", fmt.Errorf("apps controller unavailable")
+		}
+		catalog, err := appsCtrl.GetCatalog(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(catalog)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "apps_refresh":
+		if appsCtrl == nil {
+			return "", fmt.Errorf("apps controller unavailable")
+		}
+		catalog, err := appsCtrl.Refresh(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(catalog)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "app_get_icon":
+		if appsCtrl == nil {
+			return "", fmt.Errorf("apps controller unavailable")
+		}
+		var req appGetIconParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid app_get_icon params: %w", err)
+		}
+		icon, err := appsCtrl.GetIcon(ctx, req.IconID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(icon)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "app_launch":
+		if appsCtrl == nil {
+			return "", fmt.Errorf("apps controller unavailable")
+		}
+		var req appLaunchParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid app_launch params: %w", err)
+		}
+		res, err := appsCtrl.Launch(ctx, req.DesktopID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(res)
 		if err != nil {
 			return "", err
 		}

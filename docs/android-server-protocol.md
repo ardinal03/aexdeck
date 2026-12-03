@@ -84,6 +84,11 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
   - Battery actions:
     - `battery_get` — returns current cached `battery_state` JSON in `output`.
     - `battery_refresh` — re-checks BlueZ `Experimental` config, performs best-effort UPower refresh, re-reads UPower + BlueZ battery state, broadcasts and returns fresh `battery_state`.
+  - Application Launcher actions:
+    - `apps_list` — returns cached (60s TTL) usable GUI `.desktop` catalog JSON (`{"available":true,"updated_at":0,"apps":[{"desktop_id":"google-chrome.desktop","name":"Google Chrome","comment":"...","category":"dev|internet|system|utilities","is_favorite":true,"favorite_order":0,"icon_id":"<16-hex>","source":"local|snap|flatpak|system"}]}`) in `output`.
+    - `apps_refresh` — forces full XDG `.desktop` rescan (excluding `NoDisplay`, `Hidden`, `Terminal=true`, `ConsoleOnly`, non-GNOME `OnlyShowIn`/`NotShowIn`, missing `TryExec`/`Exec` binaries, and self-entry), re-reads GNOME favorites, rebuilds icon index, and returns fresh catalog JSON.
+    - `app_get_icon` (`{"icon_id":"<16-hex>"}`) — resolves and rasterizes the native PNG/SVG icon to `96×96` PNG (`{"icon_id":"<16-hex>","mime_type":"image/png","data_base64":"..."}`, cached in host LRU).
+    - `app_launch` (`{"desktop_id":"google-chrome.desktop"}`) — strictly validates `desktop_id` against the host's discovered `.desktop` allowlist, launches via `gio launch` (fallback `gtk-launch`), and returns `{"desktop_id":"...","name":"...","launched":true}`.
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**

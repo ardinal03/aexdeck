@@ -1,11 +1,14 @@
 package com.ucp.client.presentation.dashboard
 
+import com.ucp.client.domain.model.AppCategory
+import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.BatteryWarningLevel
 import com.ucp.client.domain.model.BlueZBatteryHint
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroResult
@@ -15,15 +18,19 @@ import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetAppIconUseCase
+import com.ucp.client.domain.usecase.GetAppsUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
 import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
@@ -36,6 +43,7 @@ import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
+import com.ucp.client.domain.usecase.UnpinAppTileUseCase
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -68,6 +76,7 @@ class DashboardViewModelTest {
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
   private lateinit var displayFlow: MutableStateFlow<DisplayState>
   private lateinit var batteryFlow: MutableStateFlow<BatteryState>
+  private lateinit var appsFlow: MutableStateFlow<AppsCatalogState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
@@ -75,6 +84,7 @@ class DashboardViewModelTest {
   private lateinit var mediaRepo: MediaRepository
   private lateinit var displayRepo: DisplayRepository
   private lateinit var batteryRepo: BatteryRepository
+  private lateinit var appsRepo: AppsRepository
 
   @Before
   fun setUp() {
@@ -86,6 +96,7 @@ class DashboardViewModelTest {
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
     displayFlow = MutableStateFlow(DisplayState(available = true, synced = true))
     batteryFlow = MutableStateFlow(BatteryState(available = true, synced = true))
+    appsFlow = MutableStateFlow(AppsCatalogState(available = true, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
@@ -98,6 +109,7 @@ class DashboardViewModelTest {
     mediaRepo = mockk(relaxed = true)
     displayRepo = mockk(relaxed = true)
     batteryRepo = mockk(relaxed = true)
+    appsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
@@ -106,6 +118,11 @@ class DashboardViewModelTest {
     every { mediaRepo.mediaState } returns mediaFlow
     every { displayRepo.displayState } returns displayFlow
     every { batteryRepo.batteryState } returns batteryFlow
+    every { appsRepo.appsCatalog } returns appsFlow
+    every { appsRepo.getCachedAppIconSync(any()) } returns null
+    coEvery { appsRepo.fetchApps(any()) } returns Result.success(AppsCatalogState(available = true, synced = true))
+    coEvery { appsRepo.launchApp(any()) } returns MacroResult(success = true)
+    coEvery { appsRepo.getAppIcon(any()) } returns null
     coEvery { displayRepo.getDisplay() } returns MacroResult(success = true)
     coEvery { batteryRepo.getBattery() } returns MacroResult(success = true)
     coEvery { batteryRepo.refreshBattery() } returns MacroResult(success = true)
@@ -132,6 +149,7 @@ class DashboardViewModelTest {
     mediaRepository = mediaRepo,
     displayRepository = displayRepo,
     batteryRepository = batteryRepo,
+    appsRepository = appsRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
@@ -148,6 +166,10 @@ class DashboardViewModelTest {
     getDisplayStateUseCase = GetDisplayStateUseCase(displayRepo),
     getBatteryStateUseCase = GetBatteryStateUseCase(batteryRepo),
     refreshBatteryStateUseCase = RefreshBatteryStateUseCase(batteryRepo),
+    getAppsUseCase = GetAppsUseCase(appsRepo, macroRepo),
+    launchAppUseCase = LaunchAppUseCase(appsRepo),
+    getAppIconUseCase = GetAppIconUseCase(appsRepo),
+    unpinAppTileUseCase = UnpinAppTileUseCase(macroRepo),
   )
 
   @Test
@@ -694,5 +716,56 @@ class DashboardViewModelTest {
     coVerify(exactly = 1) { batteryRepo.refreshBattery() }
     assertFalse(vm.uiState.value.isRefreshingBattery)
     assertFalse(vm.uiState.value.batteryState.available)
+  }
+
+  @Test
+  fun pinnedAppTileLaunchesViaAppsRepoAndEditModeUnpinsSafely() = runTest(testDispatcher) {
+    val pinnedChrome = MacroTile(
+      id = "app:google-chrome.desktop",
+      title = "Google Chrome",
+      subtitle = "Internet",
+      action = "app_launch",
+      iconKey = "app_internet",
+      position = 2,
+      enabled = true,
+      desktopId = "google-chrome.desktop",
+      iconId = "chrome-icon",
+    )
+    tilesFlow.value = listOf(
+      MacroTile("macro-lock-screen", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
+      MacroTile("slot-apps", "Apps", "Launch Ubuntu apps", "open_apps", "apps", 1, true),
+      pinnedChrome,
+    )
+    appsFlow.value = AppsCatalogState(
+      available = true,
+      synced = true,
+      apps = listOf(
+        DesktopApp("google-chrome.desktop", "Google Chrome", category = AppCategory.INTERNET, isFavorite = true, favoriteOrder = 0),
+        DesktopApp("org.gnome.Settings.desktop", "Settings", category = AppCategory.SYSTEM),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    val appsTile = vm.uiState.value.macroTiles.first { it.id == "slot-apps" }
+    assertEquals("1 favorites · 2 apps", appsTile.subtitle)
+    assertTrue(vm.uiState.value.hasPinnedApps)
+
+    vm.executeTile(pinnedChrome)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { appsRepo.launchApp("google-chrome.desktop") }
+    assertEquals("Launched Google Chrome", vm.uiState.value.lastMessage)
+
+    vm.toggleEditDeckMode()
+    assertTrue(vm.uiState.value.isEditDeckMode)
+    vm.unpinTile(pinnedChrome)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { macroRepo.unpinAppTile("google-chrome.desktop") }
+
+    // Removing the last pinned tile automatically exits edit mode.
+    tilesFlow.value = tilesFlow.value.filterNot { it.isPinnedApp }
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.isEditDeckMode)
   }
 }

@@ -122,6 +122,7 @@ type BlueZDeviceSnapshot struct {
 	Alias             string
 	Icon              string
 	Connected         bool
+	UUIDs             []string
 	HasBattery        bool
 	BatteryPercentage int
 	BatterySource     string
@@ -140,6 +141,7 @@ type BatteryBackend interface {
 type BatteryController struct {
 	mu                      sync.Mutex
 	backend                 BatteryBackend
+	galaxyBuds              GalaxyBudsBatteryProvider
 	onChange                func(transport.BatteryStatePayload)
 	synced                  bool
 	currentState            transport.BatteryStatePayload
@@ -160,6 +162,13 @@ func NewBatteryController(backend BatteryBackend, onChange func(transport.Batter
 			},
 		},
 	}
+}
+
+// SetGalaxyBudsProvider attaches an optional Samsung Galaxy Buds RFCOMM battery provider.
+func (c *BatteryController) SetGalaxyBudsProvider(provider GalaxyBudsBatteryProvider) {
+	c.mu.Lock()
+	c.galaxyBuds = provider
+	c.mu.Unlock()
 }
 
 // GetState returns the cached battery state if already synced, or fetches a fresh snapshot.
@@ -184,20 +193,28 @@ func (c *BatteryController) Refresh(ctx context.Context) transport.BatteryStateP
 // StartWatcher performs an initial sync and listens for UPower & BlueZ System D-Bus signals.
 func (c *BatteryController) StartWatcher(ctx context.Context) {
 	go func() {
-		initCtx, cancel := context.WithTimeout(ctx, batteryCmdTimeout)
-		c.sync(initCtx, false, false)
-		cancel()
-
-		if c.backend == nil {
-			return
-		}
-
 		triggerCh := make(chan struct{}, 1)
 		trigger := func() {
 			select {
 			case triggerCh <- struct{}{}:
 			default:
 			}
+		}
+
+		c.mu.Lock()
+		budsProvider := c.galaxyBuds
+		c.mu.Unlock()
+		if budsProvider != nil {
+			budsProvider.SetOnUpdate(trigger)
+			budsProvider.Start(ctx)
+		}
+
+		initCtx, cancel := context.WithTimeout(ctx, batteryCmdTimeout)
+		c.sync(initCtx, false, false)
+		cancel()
+
+		if c.backend == nil {
+			return
 		}
 
 		// Debounced event worker.
@@ -290,7 +307,23 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 	upowerDevices, upowerErr := c.backend.GetUPowerDevices(ctx, forceRefresh)
 	bluezDevices, bluezErr := c.backend.GetBlueZDevices(ctx)
 
-	state := buildBatteryState(upowerDevices, upowerErr, bluezDevices, bluezErr, bluezExp)
+	c.mu.Lock()
+	budsProvider := c.galaxyBuds
+	c.mu.Unlock()
+
+	var budsSnapshots map[string]GalaxyBudsBatterySnapshot
+	if budsProvider != nil {
+		if bluezErr == nil {
+			if forceRefresh {
+				budsProvider.Refresh(ctx, bluezDevices)
+			} else {
+				budsProvider.Reconcile(bluezDevices)
+			}
+		}
+		budsSnapshots = budsProvider.GetSnapshots()
+	}
+
+	state := buildBatteryStateWithBuds(upowerDevices, upowerErr, bluezDevices, bluezErr, bluezExp, budsSnapshots)
 
 	var publish bool
 	var onChange func(transport.BatteryStatePayload)
@@ -321,6 +354,17 @@ func buildBatteryState(
 	bluezDevices []BlueZDeviceSnapshot,
 	bluezErr error,
 	bluezExperimentalEnabled bool,
+) transport.BatteryStatePayload {
+	return buildBatteryStateWithBuds(upowerDevices, upowerErr, bluezDevices, bluezErr, bluezExperimentalEnabled, nil)
+}
+
+func buildBatteryStateWithBuds(
+	upowerDevices []UPowerDeviceSnapshot,
+	upowerErr error,
+	bluezDevices []BlueZDeviceSnapshot,
+	bluezErr error,
+	bluezExperimentalEnabled bool,
+	budsSnapshots map[string]GalaxyBudsBatterySnapshot,
 ) transport.BatteryStatePayload {
 	if upowerErr != nil && bluezErr != nil {
 		return transport.BatteryStatePayload{
@@ -389,7 +433,7 @@ func buildBatteryState(
 					source = "upower+bluez"
 				}
 
-				devices = append(devices, transport.BatteryDevicePayload{
+				devPayload := transport.BatteryDevicePayload{
 					ID:              id,
 					Name:            name,
 					Category:        category,
@@ -405,7 +449,11 @@ func buildBatteryState(
 					CapacityPercent: clampCapacityPercent(dev.Capacity),
 					UpdatedAt:       int64(dev.UpdateTime),
 					Source:          source,
-				})
+				}
+				if budsSnap, hasBuds := budsSnapshots[mac]; hasBuds {
+					applyGalaxyBudsOverlay(&devPayload, budsSnap)
+				}
+				devices = append(devices, devPayload)
 				continue
 			}
 
@@ -459,14 +507,15 @@ func buildBatteryState(
 			}
 
 			displayName := firstNonEmpty(bt.Alias, bt.Name, strings.ToUpper(mac))
-			if bt.HasBattery {
+			budsSnap, hasBuds := budsSnapshots[mac]
+			if bt.HasBattery || hasBuds {
 				id := "bt:" + mac
 				if seenIDs[id] {
 					continue
 				}
 				seenIDs[id] = true
 				seenMACs[mac] = true
-				devices = append(devices, transport.BatteryDevicePayload{
+				devPayload := transport.BatteryDevicePayload{
 					ID:              id,
 					Name:            displayName,
 					Category:        mapBlueZIconCategory(bt.Icon),
@@ -481,8 +530,15 @@ func buildBatteryState(
 					TimeToFullSec:   0,
 					CapacityPercent: 0,
 					UpdatedAt:       0,
-					Source:          "bluez",
-				})
+					Source:          "",
+				}
+				if bt.HasBattery {
+					devPayload.Source = "bluez"
+				}
+				if hasBuds {
+					applyGalaxyBudsOverlay(&devPayload, budsSnap)
+				}
+				devices = append(devices, devPayload)
 			} else {
 				missingDevices = append(missingDevices, displayName)
 			}
@@ -558,16 +614,133 @@ func batteryStatesEquivalent(a, b transport.BatteryStatePayload) bool {
 			(da.TimeToEmptySec/60) != (db.TimeToEmptySec/60) ||
 			(da.TimeToFullSec/60) != (db.TimeToFullSec/60) ||
 			da.CapacityPercent != db.CapacityPercent ||
-			da.Source != db.Source {
+			da.Source != db.Source ||
+			!batteryComponentsEquivalent(da.Components, db.Components) {
 			return false
 		}
 	}
 	return true
 }
 
+func batteryComponentsEquivalent(a, b []transport.BatteryComponentPayload) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Label != b[i].Label ||
+			a[i].Percentage != b[i].Percentage ||
+			a[i].Available != b[i].Available ||
+			a[i].Charging != b[i].Charging ||
+			a[i].Stale != b[i].Stale ||
+			a[i].Placement != b[i].Placement {
+			return false
+		}
+	}
+	return true
+}
+
+func applyGalaxyBudsOverlay(dev *transport.BatteryDevicePayload, snap GalaxyBudsBatterySnapshot) {
+	components := []transport.BatteryComponentPayload{
+		{
+			ID:         "left",
+			Label:      "Left",
+			Percentage: normalizeComponentPct(snap.LeftPercent),
+			Available:  snap.LeftPercent >= 0,
+			Charging:   snap.LeftCharging,
+			Placement:  snap.LeftPlacement,
+			UpdatedAt:  snap.UpdatedAt,
+		},
+		{
+			ID:         "right",
+			Label:      "Right",
+			Percentage: normalizeComponentPct(snap.RightPercent),
+			Available:  snap.RightPercent >= 0,
+			Charging:   snap.RightCharging,
+			Placement:  snap.RightPlacement,
+			UpdatedAt:  snap.UpdatedAt,
+		},
+		{
+			ID:         "case",
+			Label:      "Case",
+			Percentage: normalizeComponentPct(snap.CasePercent),
+			Available:  snap.CasePercent >= 0,
+			Charging:   snap.CaseCharging,
+			Stale:      snap.CaseStale,
+			UpdatedAt:  snap.CaseUpdatedAt,
+		},
+	}
+	dev.Components = components
+
+	// Prefer exact 1%-granularity earbud minimum for the headline pill percentage.
+	var budPcts []int
+	var availableCharging, availableNotCharging int
+	if snap.LeftPercent >= 0 {
+		budPcts = append(budPcts, clampBatteryPercent(snap.LeftPercent))
+		if snap.LeftCharging {
+			availableCharging++
+		} else {
+			availableNotCharging++
+		}
+	}
+	if snap.RightPercent >= 0 {
+		budPcts = append(budPcts, clampBatteryPercent(snap.RightPercent))
+		if snap.RightCharging {
+			availableCharging++
+		} else {
+			availableNotCharging++
+		}
+	}
+	if len(budPcts) > 0 {
+		minPct := budPcts[0]
+		for _, p := range budPcts[1:] {
+			if p < minPct {
+				minPct = p
+			}
+		}
+		dev.Percentage = minPct
+		dev.IsCoarse = false
+		dev.CoarseLevel = ""
+	} else if dev.Percentage == 0 && snap.CasePercent >= 0 {
+		dev.Percentage = clampBatteryPercent(snap.CasePercent)
+		dev.IsCoarse = false
+		dev.CoarseLevel = ""
+	}
+
+	if availableCharging > 0 && availableNotCharging == 0 {
+		dev.State = "charging"
+	} else if dev.State == "" || dev.State == "unknown" {
+		dev.State = "discharging"
+	}
+
+	if snap.UpdatedAt > dev.UpdatedAt {
+		dev.UpdatedAt = snap.UpdatedAt
+	}
+
+	if dev.Source == "" {
+		dev.Source = "galaxybuds"
+	} else if !strings.Contains(dev.Source, "galaxybuds") {
+		dev.Source += "+galaxybuds"
+	}
+}
+
+func normalizeComponentPct(pct int) int {
+	if pct < 0 {
+		return 0
+	}
+	return clampBatteryPercent(pct)
+}
+
 func cloneBatteryState(state transport.BatteryStatePayload) transport.BatteryStatePayload {
 	devices := make([]transport.BatteryDevicePayload, len(state.Devices))
 	copy(devices, state.Devices)
+	for i := range devices {
+		if len(state.Devices[i].Components) > 0 {
+			comps := make([]transport.BatteryComponentPayload, len(state.Devices[i].Components))
+			copy(comps, state.Devices[i].Components)
+			devices[i].Components = comps
+		}
+	}
 	missing := make([]string, len(state.BlueZHint.MissingDevices))
 	copy(missing, state.BlueZHint.MissingDevices)
 	return transport.BatteryStatePayload{

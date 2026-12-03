@@ -1,5 +1,6 @@
 package com.ucp.client.di
 
+import com.ucp.client.data.repository.AppsRepositoryImpl
 import com.ucp.client.data.repository.BatteryRepositoryImpl
 import com.ucp.client.data.repository.ConnectionRepositoryImpl
 import com.ucp.client.data.repository.DiscoveryRepositoryImpl
@@ -8,6 +9,7 @@ import com.ucp.client.data.repository.MacroRepositoryImpl
 import com.ucp.client.data.repository.MediaRepositoryImpl
 import com.ucp.client.data.repository.PreferencesRepositoryImpl
 import com.ucp.client.data.repository.SavedHostRepositoryImpl
+import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
@@ -48,6 +50,10 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindBatteryRepository(impl: BatteryRepositoryImpl): BatteryRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindAppsRepository(impl: AppsRepositoryImpl): AppsRepository
 
   @Binds
   @Singleton

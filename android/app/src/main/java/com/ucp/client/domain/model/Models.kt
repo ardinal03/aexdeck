@@ -232,6 +232,29 @@ enum class BatterySeverity {
   CRITICAL,
 }
 
+data class BatteryComponent(
+  val id: String,
+  val label: String,
+  val percentage: Int = 0,
+  val available: Boolean = false,
+  val charging: Boolean = false,
+  val stale: Boolean = false,
+  val placement: String = "",
+  val updatedAtSec: Long = 0L,
+) {
+  val formattedPercentage: String
+    get() = if (!available) "--" else "${percentage.coerceIn(0, 100)}%"
+
+  val severity: BatterySeverity
+    get() = when {
+      !available -> BatterySeverity.NORMAL
+      charging -> BatterySeverity.CHARGING
+      percentage <= 10 -> BatterySeverity.CRITICAL
+      percentage <= 20 -> BatterySeverity.LOW
+      else -> BatterySeverity.NORMAL
+    }
+}
+
 data class BatteryDevice(
   val id: String,
   val name: String,
@@ -248,6 +271,7 @@ data class BatteryDevice(
   val capacityPercent: Int = 0,
   val updatedAtSec: Long = 0L,
   val source: String = "",
+  val components: List<BatteryComponent> = emptyList(),
 ) {
   val isCharging: Boolean
     get() = powerState == BatteryPowerState.CHARGING
@@ -323,6 +347,65 @@ data class SavedHost(
   )
 }
 
+enum class AppCategory(val wireKey: String, val displayLabel: String) {
+  ALL("all", "All"),
+  FAVORITES("favorites", "Favorites"),
+  DEV("dev", "Dev"),
+  INTERNET("internet", "Internet"),
+  SYSTEM("system", "System"),
+  UTILITIES("utilities", "Utilities"),
+  ;
+
+  val fallbackIconKey: String
+    get() = when (this) {
+      DEV -> "app_dev"
+      INTERNET -> "app_internet"
+      SYSTEM -> "app_system"
+      else -> "app_utilities"
+    }
+
+  companion object {
+    fun fromWire(raw: String): AppCategory = when (raw.trim().lowercase()) {
+      "dev" -> DEV
+      "internet" -> INTERNET
+      "system" -> SYSTEM
+      else -> UTILITIES
+    }
+  }
+}
+
+data class DesktopApp(
+  val desktopId: String,
+  val name: String,
+  val comment: String = "",
+  val category: AppCategory = AppCategory.UTILITIES,
+  val isFavorite: Boolean = false,
+  val favoriteOrder: Int = -1,
+  val iconId: String = "",
+  val source: String = "system",
+)
+
+data class AppsCatalogState(
+  val available: Boolean = false,
+  val updatedAtSec: Long = 0L,
+  val apps: List<DesktopApp> = emptyList(),
+  val synced: Boolean = false,
+) {
+  val favoriteCount: Int
+    get() = apps.count { it.isFavorite }
+
+  fun dashboardSubtitle(): String {
+    if (!synced) return "Launch Ubuntu apps"
+    if (!available && apps.isEmpty()) return "Unavailable"
+    val favs = favoriteCount
+    return when {
+      apps.isEmpty() -> "No apps found"
+      favs > 0 -> "$favs favorites · ${apps.size} apps"
+      else -> "${apps.size} apps"
+    }
+  }
+}
+
 data class MacroTile(
   val id: String,
   val title: String,
@@ -331,4 +414,9 @@ data class MacroTile(
   val iconKey: String,
   val position: Int,
   val enabled: Boolean,
-)
+  val desktopId: String = "",
+  val iconId: String = "",
+) {
+  val isPinnedApp: Boolean
+    get() = action == "app_launch" && desktopId.isNotBlank()
+}

@@ -1,5 +1,6 @@
 package com.ucp.client.data.repository
 
+import android.content.Context
 import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.discovery.NsdDiscoveryDataSource
 import com.ucp.client.data.discovery.UdpConnectRequestListener
@@ -14,9 +15,12 @@ import com.ucp.client.data.preferences.AppPreferencesDataSource
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.data.remote.UcpTlsClient
 import com.ucp.client.di.IoDispatcher
+import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
@@ -26,6 +30,7 @@ import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
@@ -34,12 +39,19 @@ import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -115,11 +127,99 @@ class MacroRepositoryImpl @Inject constructor(
         subtitle = "Brightness & Night Light",
         action = UcpDatabase.ACTION_OPEN_DISPLAY,
       )
+
+      // Migrate legacy placeholder "slot-custom" -> active "slot-apps" in place,
+      // or insert "slot-apps" if missing.
+      val existingCustom = macroTileDao.getById(UcpDatabase.OBSOLETE_CUSTOM_TILE_ID)
+      val existingApps = macroTileDao.getById(UcpDatabase.APPS_TILE_ID)
+      if (existingCustom != null) {
+        macroTileDao.deleteById(UcpDatabase.OBSOLETE_CUSTOM_TILE_ID)
+        if (existingApps == null) {
+          macroTileDao.upsert(
+            MacroTileEntity(
+              id = UcpDatabase.APPS_TILE_ID,
+              title = "Apps",
+              subtitle = "Launch Ubuntu apps",
+              action = UcpDatabase.ACTION_OPEN_APPS,
+              iconKey = "apps",
+              position = existingCustom.position,
+              enabled = true,
+            ),
+          )
+        }
+      } else if (existingApps == null) {
+        val nextPos = macroTileDao.maxPosition() + 1
+        macroTileDao.upsert(
+          MacroTileEntity(
+            id = UcpDatabase.APPS_TILE_ID,
+            title = "Apps",
+            subtitle = "Launch Ubuntu apps",
+            action = UcpDatabase.ACTION_OPEN_APPS,
+            iconKey = "apps",
+            position = nextPos,
+            enabled = true,
+          ),
+        )
+      }
     }
   }
 
   override suspend fun reorderMacroTiles(orderedIds: List<String>) = withContext(ioDispatcher) {
     macroTileDao.updateOrder(orderedIds)
+  }
+
+  override suspend fun pinAppTile(app: DesktopApp) = withContext(ioDispatcher) {
+    val cleanId = app.desktopId.trim()
+    if (cleanId.isEmpty()) return@withContext
+    val tileId = UcpDatabase.pinnedAppTileId(cleanId)
+    val existing = macroTileDao.getById(tileId)
+    val position = existing?.position ?: (macroTileDao.maxPosition() + 1)
+    macroTileDao.upsert(
+      MacroTileEntity(
+        id = tileId,
+        title = app.name.ifBlank { cleanId },
+        subtitle = app.category.displayLabel,
+        action = UcpDatabase.ACTION_APP_LAUNCH,
+        iconKey = app.category.fallbackIconKey,
+        position = position,
+        enabled = true,
+        desktopId = cleanId,
+        iconId = app.iconId,
+      ),
+    )
+  }
+
+  override suspend fun unpinAppTile(desktopId: String) = withContext(ioDispatcher) {
+    val cleanId = desktopId.trim()
+    if (cleanId.isEmpty()) return@withContext
+    macroTileDao.deletePinnedByDesktopId(cleanId)
+  }
+
+  override suspend fun syncPinnedAppMetadata(apps: List<DesktopApp>) = withContext(ioDispatcher) {
+    if (apps.isEmpty()) return@withContext
+    val byId = apps.associateBy { it.desktopId }
+    val pinned = macroTileDao.getAll().filter { it.action == UcpDatabase.ACTION_APP_LAUNCH && it.desktopId.isNotBlank() }
+    for (tile in pinned) {
+      val fresh = byId[tile.desktopId] ?: continue
+      val newTitle = fresh.name.ifBlank { tile.title }
+      val newSub = fresh.category.displayLabel
+      val newIconKey = fresh.category.fallbackIconKey
+      val newIconId = fresh.iconId
+      if (
+        tile.title != newTitle ||
+        tile.subtitle != newSub ||
+        tile.iconKey != newIconKey ||
+        tile.iconId != newIconId
+      ) {
+        macroTileDao.updatePinnedMetadata(
+          desktopId = tile.desktopId,
+          title = newTitle,
+          subtitle = newSub,
+          iconKey = newIconKey,
+          iconId = newIconId,
+        )
+      }
+    }
   }
 
   override suspend fun sendMacro(
@@ -287,6 +387,208 @@ class BatteryRepositoryImpl @Inject constructor(
 }
 
 @Singleton
+class AppsRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+  @ApplicationContext private val context: Context,
+  @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) : AppsRepository {
+  private val _appsCatalog = MutableStateFlow(AppsCatalogState())
+  override val appsCatalog: StateFlow<AppsCatalogState> = _appsCatalog.asStateFlow()
+
+  private val cacheLock = Any()
+  private val memCache = LinkedHashMap<String, ByteArray>(MAX_MEM_ICON_ENTRIES, 0.75f, true)
+  private val negativeCache = HashSet<String>()
+  private val inFlightIcons = HashMap<String, CompletableDeferred<ByteArray?>>()
+  // Serialize icon fetches to at most 1 waiting on UcpTlsClient.ioMutex so
+  // interactive launch / volume / media commands stay responsive.
+  private val iconFetchSemaphore = Semaphore(permits = 1)
+
+  private val iconCacheDir: File by lazy {
+    File(context.cacheDir, "app_icons").apply { mkdirs() }
+  }
+
+  override suspend fun fetchApps(forceRefresh: Boolean): Result<AppsCatalogState> {
+    val action = if (forceRefresh) "apps_refresh" else "apps_list"
+    val res = tlsClient.sendMacro(macroId = action.replace('_', '-'), action = action)
+    if (!res.success) {
+      return Result.failure(IllegalStateException(res.error.ifBlank { "Failed to load Ubuntu apps" }))
+    }
+    val dto = UcpProtocol.parseAppsCatalogJson(res.output)
+      ?: return Result.failure(IllegalStateException("Invalid apps catalog response"))
+    val state = AppsCatalogState(
+      available = dto.available,
+      updatedAtSec = dto.updatedAt,
+      apps = dto.apps.map { entry ->
+        DesktopApp(
+          desktopId = entry.desktopId,
+          name = entry.name.ifBlank { entry.desktopId },
+          comment = entry.comment,
+          category = AppCategory.fromWire(entry.category),
+          isFavorite = entry.isFavorite,
+          favoriteOrder = entry.favoriteOrder,
+          iconId = entry.iconId,
+          source = entry.source,
+        )
+      },
+      synced = true,
+    )
+    if (forceRefresh) {
+      synchronized(cacheLock) {
+        negativeCache.clear()
+      }
+    }
+    _appsCatalog.value = state
+    return Result.success(state)
+  }
+
+  override suspend fun launchApp(desktopId: String): MacroResult {
+    val cleanId = desktopId.trim()
+    if (cleanId.isEmpty()) {
+      return MacroResult(success = false, error = "Missing application ID")
+    }
+    return tlsClient.sendMacro(
+      macroId = "app-launch-$cleanId",
+      action = "app_launch",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.AppLaunchParamsDto(desktopId = cleanId),
+      ),
+    )
+  }
+
+  override fun getCachedAppIconSync(iconId: String): ByteArray? {
+    val cleanId = sanitizeIconId(iconId) ?: return null
+    synchronized(cacheLock) {
+      return memCache[cleanId]
+    }
+  }
+
+  override suspend fun getAppIcon(iconId: String): ByteArray? {
+    val cleanId = sanitizeIconId(iconId) ?: return null
+
+    synchronized(cacheLock) {
+      memCache[cleanId]?.let { return it }
+      if (cleanId in negativeCache) return null
+    }
+
+    // Tier 2: disk cache lookup (immutable by content-hashed iconId).
+    val diskBytes = withContext(ioDispatcher) {
+      val f = File(iconCacheDir, "$cleanId.png")
+      if (f.isFile && f.length() in 1L..MAX_DISK_ICON_BYTES) {
+        runCatching { f.readBytes() }.getOrNull()
+      } else {
+        null
+      }
+    }
+    if (diskBytes != null && diskBytes.isNotEmpty()) {
+      putMemCache(cleanId, diskBytes)
+      return diskBytes
+    }
+
+    // Deduplicate concurrent fetches for the same iconId.
+    var leader = false
+    val deferred: CompletableDeferred<ByteArray?> = synchronized(cacheLock) {
+      memCache[cleanId]?.let { return it }
+      if (cleanId in negativeCache) return null
+      val existing = inFlightIcons[cleanId]
+      if (existing != null) {
+        existing
+      } else {
+        leader = true
+        CompletableDeferred<ByteArray?>().also { inFlightIcons[cleanId] = it }
+      }
+    }
+
+    if (!leader) {
+      return deferred.await()
+    }
+
+    var fetched: ByteArray? = null
+    try {
+      fetched = iconFetchSemaphore.withPermit {
+        val res = tlsClient.sendMacro(
+          macroId = "app-icon-$cleanId",
+          action = "app_get_icon",
+          params = UcpProtocol.json.encodeToJsonElement(
+            UcpProtocol.AppGetIconParamsDto(iconId = cleanId),
+          ),
+        )
+        if (!res.success || res.output.isBlank()) {
+          null
+        } else {
+          val dto = UcpProtocol.parseAppIconJson(res.output)
+          val bytes = dto?.dataBase64?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Base64.decode(raw) }.getOrNull()
+          }
+          bytes?.takeIf { it.isNotEmpty() }
+        }
+      }
+
+      if (fetched != null) {
+        putMemCache(cleanId, fetched)
+        withContext(ioDispatcher) {
+          runCatching {
+            val out = File(iconCacheDir, "$cleanId.png")
+            out.writeBytes(fetched)
+            pruneDiskCache()
+          }
+        }
+      } else {
+        synchronized(cacheLock) {
+          negativeCache.add(cleanId)
+        }
+      }
+      deferred.complete(fetched)
+      return fetched
+    } catch (e: Throwable) {
+      deferred.complete(null)
+      throw e
+    } finally {
+      synchronized(cacheLock) {
+        inFlightIcons.remove(cleanId)
+      }
+    }
+  }
+
+  override fun clearSessionCache() {
+    _appsCatalog.value = AppsCatalogState()
+    synchronized(cacheLock) {
+      negativeCache.clear()
+    }
+  }
+
+  private fun putMemCache(iconId: String, bytes: ByteArray) {
+    synchronized(cacheLock) {
+      memCache[iconId] = bytes
+      while (memCache.size > MAX_MEM_ICON_ENTRIES) {
+        val eldest = memCache.entries.firstOrNull()?.key ?: break
+        memCache.remove(eldest)
+      }
+    }
+  }
+
+  private fun pruneDiskCache() {
+    val files = iconCacheDir.listFiles()?.filter { it.isFile } ?: return
+    if (files.size <= MAX_DISK_ICON_FILES) return
+    files.sortedBy { it.lastModified() }
+      .take(files.size - MAX_DISK_ICON_FILES)
+      .forEach { it.delete() }
+  }
+
+  private fun sanitizeIconId(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 64) return null
+    if (!trimmed.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return null
+    return trimmed
+  }
+
+  private companion object {
+    const val MAX_MEM_ICON_ENTRIES = 96
+    const val MAX_DISK_ICON_FILES = 128
+    const val MAX_DISK_ICON_BYTES = 128L * 1024L
+  }
+}
+
+@Singleton
 class PreferencesRepositoryImpl @Inject constructor(
   private val dataSource: AppPreferencesDataSource,
 ) : PreferencesRepository {
@@ -339,6 +641,8 @@ private fun MacroTileEntity.toDomain(): MacroTile = MacroTile(
   iconKey = iconKey,
   position = position,
   enabled = enabled,
+  desktopId = desktopId,
+  iconId = iconId,
 )
 
 private fun SavedHostEntity.toDomain(): SavedHost = SavedHost(

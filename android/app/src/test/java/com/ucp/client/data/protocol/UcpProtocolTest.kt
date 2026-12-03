@@ -267,7 +267,36 @@ class UcpProtocolTest {
             "time_to_full_sec": 0,
             "capacity_percent": 0,
             "updated_at": 1796290320,
-            "source": "upower+bluez"
+            "source": "upower+bluez+galaxybuds",
+            "components": [
+              {
+                "id": "left",
+                "label": "Left",
+                "percentage": 105,
+                "available": true,
+                "charging": false,
+                "placement": "in_open_case",
+                "updated_at": 1796290320
+              },
+              {
+                "id": "right",
+                "label": "Right",
+                "percentage": 96,
+                "available": true,
+                "charging": false,
+                "placement": "wearing",
+                "updated_at": 1796290320
+              },
+              {
+                "id": "case",
+                "label": "Case",
+                "percentage": 38,
+                "available": true,
+                "charging": false,
+                "stale": true,
+                "updated_at": -5
+              }
+            ]
           }
         ],
         "bluez_hint": {
@@ -293,8 +322,69 @@ class UcpProtocolTest {
     assertEquals(0, parsed.devices[1].percentage)
     assertTrue(parsed.devices[1].isCoarse)
     assertEquals("low", parsed.devices[1].coarseLevel)
+    assertEquals(3, parsed.devices[1].components.size)
+    assertEquals(100, parsed.devices[1].components[0].percentage)
+    assertEquals("in_open_case", parsed.devices[1].components[0].placement)
+    assertEquals(38, parsed.devices[1].components[2].percentage)
+    assertTrue(parsed.devices[1].components[2].stale)
+    assertEquals(0L, parsed.devices[1].components[2].updatedAt)
     assertTrue(parsed.bluezHint.show)
     assertFalse(parsed.bluezHint.experimentalEnabled)
     assertEquals(listOf("KiiP-Y6"), parsed.bluezHint.missingDevices)
+  }
+
+  @Test
+  fun appsProtocolParsersDecodeCatalogIconAndLaunchResult() {
+    val catalogJson = """
+      {
+        "available": true,
+        "updated_at": 1796300400,
+        "apps": [
+          {
+            "desktop_id": "google-chrome.desktop",
+            "name": "Google Chrome",
+            "comment": "Access the Internet",
+            "category": "internet",
+            "is_favorite": true,
+            "favorite_order": 0,
+            "icon_id": "4f8a9c12e3b07d55",
+            "source": "system"
+          },
+          {
+            "desktop_id": "jetbrains-studio-123.desktop",
+            "name": "Android Studio",
+            "category": "dev",
+            "is_favorite": false,
+            "favorite_order": -1,
+            "icon_id": "9a1d7c40f2e18b33",
+            "source": "local"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    assertNull(UcpProtocol.parseVolumeStateJson(catalogJson))
+    assertNull(UcpProtocol.parseBatteryStateJson(catalogJson))
+
+    val catalog = UcpProtocol.parseAppsCatalogJson(catalogJson)
+    assertNotNull(catalog)
+    assertTrue(catalog!!.available)
+    assertEquals(2, catalog.apps.size)
+    assertEquals("google-chrome.desktop", catalog.apps[0].desktopId)
+    assertTrue(catalog.apps[0].isFavorite)
+    assertEquals("4f8a9c12e3b07d55", catalog.apps[0].iconId)
+    assertEquals("dev", catalog.apps[1].category)
+
+    val iconJson = """{"icon_id":"4f8a9c12e3b07d55","mime_type":"image/png","data_base64":"iVBORw0K"}"""
+    val icon = UcpProtocol.parseAppIconJson(iconJson)
+    assertNotNull(icon)
+    assertEquals("image/png", icon!!.mimeType)
+    assertEquals("iVBORw0K", icon.dataBase64)
+
+    val launchJson = """{"desktop_id":"google-chrome.desktop","name":"Google Chrome","launched":true}"""
+    val launch = UcpProtocol.parseAppLaunchResultJson(launchJson)
+    assertNotNull(launch)
+    assertTrue(launch!!.launched)
+    assertEquals("Google Chrome", launch.name)
   }
 }

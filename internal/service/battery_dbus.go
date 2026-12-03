@@ -153,6 +153,7 @@ func (b *DBusBatteryBackend) GetBlueZDevices(ctx context.Context) ([]BlueZDevice
 			Alias:      variantString(devProps["Alias"]),
 			Icon:       variantString(devProps["Icon"]),
 			Connected:  variantBool(devProps["Connected"]),
+			UUIDs:      variantStringSlice(devProps["UUIDs"]),
 		}
 		if batProps, hasBat := ifaces[bluezBatteryIface]; hasBat {
 			if pct, ok := variantByteInt(batProps["Percentage"]); ok {
@@ -431,5 +432,24 @@ func variantByteInt(v dbus.Variant) (int, bool) {
 		return int(val), true
 	default:
 		return 0, false
+	}
+}
+
+func variantStringSlice(v dbus.Variant) []string {
+	switch val := v.Value().(type) {
+	case []string:
+		out := make([]string, len(val))
+		copy(out, val)
+		return out
+	case []interface{}:
+		out := make([]string, 0, len(val))
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
 	}
 }

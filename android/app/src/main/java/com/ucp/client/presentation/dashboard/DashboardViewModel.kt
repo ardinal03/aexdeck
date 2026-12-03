@@ -3,21 +3,26 @@ package com.ucp.client.presentation.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetAppIconUseCase
+import com.ucp.client.domain.usecase.GetAppsUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
 import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
@@ -30,6 +35,7 @@ import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
+import com.ucp.client.domain.usecase.UnpinAppTileUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -53,6 +59,7 @@ data class DashboardUiState(
   val mediaState: MediaState = MediaState(),
   val displayState: DisplayState = DisplayState(),
   val batteryState: BatteryState = BatteryState(),
+  val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val selectedBatteryDeviceId: String? = null,
   val isRefreshingBattery: Boolean = false,
   val mediaArtworkBytes: ByteArray? = null,
@@ -60,10 +67,15 @@ data class DashboardUiState(
   val pendingMediaSeekSeconds: Int = 0,
   val mediaSeekPulseKey: Int = 0,
   val macroTiles: ImmutableList<MacroTile> = persistentListOf(),
+  val isEditDeckMode: Boolean = false,
+  val appIconBytesById: Map<String, ByteArray> = emptyMap(),
   val lastPingMs: Long? = null,
   val executingTileId: String? = null,
   val lastMessage: String = "Connected",
 ) {
+  val hasPinnedApps: Boolean
+    get() = macroTiles.any { it.isPinnedApp }
+
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (other !is DashboardUiState) return false
@@ -74,6 +86,7 @@ data class DashboardUiState(
       mediaState == other.mediaState &&
       displayState == other.displayState &&
       batteryState == other.batteryState &&
+      appsCatalog == other.appsCatalog &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
       isRefreshingBattery == other.isRefreshingBattery &&
       (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
@@ -81,6 +94,8 @@ data class DashboardUiState(
       pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
       mediaSeekPulseKey == other.mediaSeekPulseKey &&
       macroTiles == other.macroTiles &&
+      isEditDeckMode == other.isEditDeckMode &&
+      appIconBytesById.keys == other.appIconBytesById.keys &&
       lastPingMs == other.lastPingMs &&
       executingTileId == other.executingTileId &&
       lastMessage == other.lastMessage
@@ -94,6 +109,7 @@ data class DashboardUiState(
     result = 31 * result + mediaState.hashCode()
     result = 31 * result + displayState.hashCode()
     result = 31 * result + batteryState.hashCode()
+    result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
     result = 31 * result + isRefreshingBattery.hashCode()
     result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
@@ -101,6 +117,8 @@ data class DashboardUiState(
     result = 31 * result + pendingMediaSeekSeconds
     result = 31 * result + mediaSeekPulseKey
     result = 31 * result + macroTiles.hashCode()
+    result = 31 * result + isEditDeckMode.hashCode()
+    result = 31 * result + appIconBytesById.keys.hashCode()
     result = 31 * result + (lastPingMs?.hashCode() ?: 0)
     result = 31 * result + (executingTileId?.hashCode() ?: 0)
     result = 31 * result + lastMessage.hashCode()
@@ -115,6 +133,7 @@ class DashboardViewModel @Inject constructor(
   private val mediaRepository: MediaRepository,
   private val displayRepository: DisplayRepository,
   private val batteryRepository: BatteryRepository,
+  private val appsRepository: AppsRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -131,6 +150,10 @@ class DashboardViewModel @Inject constructor(
   private val getDisplayStateUseCase: GetDisplayStateUseCase,
   private val getBatteryStateUseCase: GetBatteryStateUseCase,
   private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
+  private val getAppsUseCase: GetAppsUseCase,
+  private val launchAppUseCase: LaunchAppUseCase,
+  private val getAppIconUseCase: GetAppIconUseCase,
+  private val unpinAppTileUseCase: UnpinAppTileUseCase,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
@@ -141,6 +164,7 @@ class DashboardViewModel @Inject constructor(
       mediaState = mediaRepository.mediaState.value,
       displayState = displayRepository.displayState.value,
       batteryState = batteryRepository.batteryState.value,
+      appsCatalog = appsRepository.appsCatalog.value,
     ),
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -168,14 +192,21 @@ class DashboardViewModel @Inject constructor(
   private var isSliderPressed: Boolean = false
   private var isVolumeInteractionLocked: Boolean = false
   private var interactionGeneration: Long = 0L
+  private val activeAppIconJobs = HashMap<String, Job>()
 
   init {
     viewModelScope.launch {
       macroRepository.ensureDefaultTiles()
       macroRepository.observeMacroTiles().collect { tiles ->
         _uiState.update { current ->
-          current.copy(macroTiles = applyDynamicTileSubtitles(tiles, current.displayState).toImmutableList())
+          val updatedTiles = applyDynamicTileSubtitles(tiles, current.displayState, current.appsCatalog)
+          val hasPinned = updatedTiles.any { it.isPinnedApp }
+          current.copy(
+            macroTiles = updatedTiles.toImmutableList(),
+            isEditDeckMode = if (hasPinned) current.isEditDeckMode else false,
+          )
         }
+        ensurePinnedTileIconsLoaded(tiles)
       }
     }
 
@@ -184,6 +215,7 @@ class DashboardViewModel @Inject constructor(
         if (state !is ConnectionState.Connected) {
           resetVolumeInteractionState()
           resetMediaInteractionState()
+          appsRepository.clearSessionCache()
         }
         _uiState.update { current ->
           current.copy(
@@ -192,6 +224,7 @@ class DashboardViewModel @Inject constructor(
             isDraggingVolume = if (state is ConnectionState.Connected) current.isDraggingVolume else false,
             selectedBatteryDeviceId = if (state is ConnectionState.Connected) current.selectedBatteryDeviceId else null,
             isRefreshingBattery = if (state is ConnectionState.Connected) current.isRefreshingBattery else false,
+            isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
         if (state is ConnectionState.Connected) {
@@ -199,6 +232,7 @@ class DashboardViewModel @Inject constructor(
           refreshMedia()
           syncDisplaySummary()
           syncBatterySummary()
+          syncAppsSummary()
         }
       }
     }
@@ -243,7 +277,26 @@ class DashboardViewModel @Inject constructor(
         _uiState.update { current ->
           current.copy(
             displayState = remoteDisplay,
-            macroTiles = applyDynamicTileSubtitles(current.macroTiles, remoteDisplay).toImmutableList(),
+            macroTiles = applyDynamicTileSubtitles(
+              current.macroTiles,
+              remoteDisplay,
+              current.appsCatalog,
+            ).toImmutableList(),
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      appsRepository.appsCatalog.collect { remoteApps ->
+        _uiState.update { current ->
+          current.copy(
+            appsCatalog = remoteApps,
+            macroTiles = applyDynamicTileSubtitles(
+              current.macroTiles,
+              current.displayState,
+              remoteApps,
+            ).toImmutableList(),
           )
         }
       }
@@ -319,16 +372,83 @@ class DashboardViewModel @Inject constructor(
     }
   }
 
+  private fun syncAppsSummary() {
+    viewModelScope.launch {
+      getAppsUseCase()
+      ensurePinnedTileIconsLoaded(_uiState.value.macroTiles)
+    }
+  }
+
+  private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
+    for (tile in tiles) {
+      if (!tile.isPinnedApp) continue
+      val iconId = tile.iconId.trim()
+      if (iconId.isEmpty()) continue
+      if (_uiState.value.appIconBytesById.containsKey(iconId)) continue
+
+      val cached = appsRepository.getCachedAppIconSync(iconId)
+      if (cached != null) {
+        _uiState.update { current ->
+          current.copy(appIconBytesById = current.appIconBytesById + (iconId to cached))
+        }
+        continue
+      }
+
+      if (activeAppIconJobs[iconId]?.isActive == true) continue
+      val job = viewModelScope.launch {
+        try {
+          val bytes = getAppIconUseCase(iconId)
+          if (bytes != null && bytes.isNotEmpty()) {
+            _uiState.update { current ->
+              current.copy(appIconBytesById = current.appIconBytesById + (iconId to bytes))
+            }
+          }
+        } finally {
+          activeAppIconJobs.remove(iconId)
+        }
+      }
+      activeAppIconJobs[iconId] = job
+    }
+  }
+
+  fun toggleEditDeckMode() {
+    _uiState.update { current ->
+      if (!current.hasPinnedApps) {
+        current.copy(isEditDeckMode = false)
+      } else {
+        current.copy(isEditDeckMode = !current.isEditDeckMode)
+      }
+    }
+  }
+
+  fun exitEditDeckMode() {
+    if (_uiState.value.isEditDeckMode) {
+      _uiState.update { it.copy(isEditDeckMode = false) }
+    }
+  }
+
+  fun unpinTile(tile: MacroTile) {
+    if (!tile.isPinnedApp) return
+    viewModelScope.launch {
+      unpinAppTileUseCase(tile.desktopId)
+      _uiState.update { it.copy(lastMessage = "Unpinned ${tile.title}") }
+    }
+  }
+
   private fun applyDynamicTileSubtitles(
     tiles: List<MacroTile>,
     displayState: DisplayState,
+    appsCatalog: AppsCatalogState,
   ): List<MacroTile> {
-    val liveSubtitle = displayState.dashboardSubtitle()
+    val liveDisplaySubtitle = displayState.dashboardSubtitle()
+    val liveAppsSubtitle = appsCatalog.dashboardSubtitle()
     return tiles.map { tile ->
-      if (tile.id == UcpDatabase.DISPLAY_TILE_ID || tile.action == UcpDatabase.ACTION_OPEN_DISPLAY) {
-        tile.copy(subtitle = liveSubtitle)
-      } else {
-        tile
+      when {
+        tile.id == UcpDatabase.DISPLAY_TILE_ID || tile.action == UcpDatabase.ACTION_OPEN_DISPLAY ->
+          tile.copy(subtitle = liveDisplaySubtitle)
+        tile.id == UcpDatabase.APPS_TILE_ID || tile.action == UcpDatabase.ACTION_OPEN_APPS ->
+          tile.copy(subtitle = liveAppsSubtitle)
+        else -> tile
       }
     }
   }
@@ -370,6 +490,23 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       _uiState.update { it.copy(executingTileId = tile.id) }
+      if (tile.isPinnedApp) {
+        val res = launchAppUseCase(tile.desktopId)
+        val message = when {
+          res.success -> "Launched ${tile.title}"
+          res.error.contains("not found", ignoreCase = true) ->
+            "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
+          else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
+        }
+        _uiState.update {
+          it.copy(
+            executingTileId = null,
+            lastMessage = message,
+          )
+        }
+        return@launch
+      }
+
       val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
       _uiState.update {
         it.copy(
