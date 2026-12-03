@@ -62,8 +62,9 @@ type Desktop struct {
 }
 
 var (
-	currentMu sync.RWMutex
-	current   *Desktop
+	currentMu   sync.RWMutex
+	current     *Desktop
+	pendingOpen bool
 )
 
 func getCurrent() *Desktop {
@@ -73,9 +74,17 @@ func getCurrent() *Desktop {
 }
 
 func OpenCurrent() {
-	if d := getCurrent(); d != nil {
-		d.Open()
+	currentMu.Lock()
+	d := current
+	if d == nil {
+		// Buffer repeat-launch open requests arriving between single-instance
+		// lock acquisition and GTK window creation so none are dropped.
+		pendingOpen = true
+		currentMu.Unlock()
+		return
 	}
+	currentMu.Unlock()
+	d.Open()
 }
 
 func GetWindow() *gtk.Window {
@@ -88,10 +97,14 @@ func GetWindow() *gtk.Window {
 // QuitCurrent schedules a clean GTK teardown on the main loop.
 // Returns false if the desktop loop has not initialized yet.
 func QuitCurrent() bool {
-	d := getCurrent()
+	currentMu.Lock()
+	d := current
 	if d == nil {
+		pendingOpen = false
+		currentMu.Unlock()
 		return false
 	}
+	currentMu.Unlock()
 	glib.IdleAdd(func() bool {
 		d.quit()
 		return false
@@ -102,16 +115,6 @@ func QuitCurrent() bool {
 func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func()) {
 	gtk.Init(nil)
 	d := &Desktop{connMgr: connMgr, identityStore: identityStore, onQuit: onQuit}
-	currentMu.Lock()
-	current = d
-	currentMu.Unlock()
-	defer func() {
-		currentMu.Lock()
-		if current == d {
-			current = nil
-		}
-		currentMu.Unlock()
-	}()
 
 	d.createWindow()
 	d.createTray(runtimeName)
@@ -121,6 +124,25 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 		d.window.Hide()
 		return true
 	})
+
+	currentMu.Lock()
+	current = d
+	shouldOpen := pendingOpen
+	pendingOpen = false
+	currentMu.Unlock()
+
+	defer func() {
+		currentMu.Lock()
+		if current == d {
+			current = nil
+		}
+		pendingOpen = false
+		currentMu.Unlock()
+	}()
+
+	if shouldOpen {
+		d.Open()
+	}
 	gtk.Main()
 }
 

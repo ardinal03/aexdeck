@@ -22,6 +22,9 @@ import (
 const (
 	defaultChallengeTTL      = 30 * time.Second
 	defaultPendingPairingTTL = 2 * time.Minute
+	defaultHandshakeTimeout  = 10 * time.Second
+	maxConcurrentHandshakes  = 16
+	maxPendingPairings       = 16
 )
 
 type PendingPairing struct {
@@ -68,6 +71,8 @@ type Manager struct {
 	activeChallenges  map[string]time.Time       // key: challengeHex -> expiresAt
 	challengeTTL      time.Duration
 	pendingPairingTTL time.Duration
+	handshakeTimeout  time.Duration
+	handshakeSlots    chan struct{}
 	callbacks         Callbacks
 	stopCh            chan struct{}
 	closed            bool
@@ -85,6 +90,8 @@ func NewManager(hostIdentity *identity.HostIdentity, store *identity.Store, call
 		activeChallenges:  make(map[string]time.Time),
 		challengeTTL:      defaultChallengeTTL,
 		pendingPairingTTL: defaultPendingPairingTTL,
+		handshakeTimeout:  defaultHandshakeTimeout,
+		handshakeSlots:    make(chan struct{}, maxConcurrentHandshakes),
 		callbacks:         callbacks,
 		stopCh:            make(chan struct{}),
 	}
@@ -108,6 +115,32 @@ func (m *Manager) SetPendingPairingTTL(d time.Duration) {
 	m.mu.Lock()
 	m.pendingPairingTTL = d
 	m.mu.Unlock()
+}
+
+// SetHandshakeTimeout overrides the inbound unauthenticated handshake/challenge deadline.
+func (m *Manager) SetHandshakeTimeout(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.handshakeTimeout = d
+	m.mu.Unlock()
+}
+
+func (m *Manager) effectiveHandshakeTimeout() time.Duration {
+	m.mu.RLock()
+	d := m.handshakeTimeout
+	m.mu.RUnlock()
+	if d <= 0 {
+		return defaultHandshakeTimeout
+	}
+	return d
+}
+
+func setConnDeadline(conn transport.Conn, t time.Time) {
+	if dc, ok := conn.(transport.DeadlineConn); ok {
+		_ = dc.SetDeadline(t)
+	}
 }
 
 // AddListener registers and starts accepting connections on a network transport listener.
@@ -141,9 +174,25 @@ func (m *Manager) listenLoop(l transport.Listener) {
 }
 
 func (m *Manager) handleIncomingConn(conn transport.Conn) {
-	defer func() {
-		// If connection wasn't upgraded to an active or pending session, close it.
-	}()
+	// Bound concurrent unauthenticated handshakes to protect against LAN connection floods.
+	select {
+	case m.handshakeSlots <- struct{}{}:
+	default:
+		log.Printf("Rejecting incoming connection from %s: too many concurrent handshakes", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
+	slotReleased := false
+	releaseSlot := func() {
+		if !slotReleased {
+			slotReleased = true
+			<-m.handshakeSlots
+		}
+	}
+	defer releaseSlot()
+
+	// Enforce a strict deadline across the entire unauthenticated handshake + challenge phase.
+	setConnDeadline(conn, time.Now().Add(m.effectiveHandshakeTimeout()))
 
 	// 1. Read HandshakeRequest
 	data, err := conn.ReadMessage()
@@ -237,6 +286,8 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		}
 
 		m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		setConnDeadline(conn, time.Time{})
+		releaseSlot()
 		m.registerSession(sess)
 		m.runSessionLoop(sess, false)
 		return
@@ -272,12 +323,17 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	})
 
 	m.mu.Lock()
-	// Disconnect existing pending pairing if any
+	// Disconnect existing pending pairing if any, otherwise enforce pending queue cap.
 	if existing, ok := m.pendingPairings[req.DeviceID]; ok {
 		if existing.timer != nil {
 			existing.timer.Stop()
 		}
 		_ = existing.Conn.Close()
+	} else if len(m.pendingPairings) >= maxPendingPairings {
+		m.mu.Unlock()
+		m.sendHandshakeResponse(conn, transport.StatusError, "too many pending pairing requests")
+		_ = conn.Close()
+		return
 	}
 	ttl := m.pendingPairingTTL
 	if ttl <= 0 {
@@ -289,6 +345,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	m.pendingPairings[req.DeviceID] = pending
 	m.mu.Unlock()
 
+	setConnDeadline(conn, time.Time{})
 	m.sendHandshakeResponse(conn, transport.StatusPendingApproval, "waiting for user approval on host")
 
 	if m.callbacks.OnPendingPairing != nil {

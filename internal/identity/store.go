@@ -42,6 +42,7 @@ func NewStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create data dir %s: %w", dataDir, err)
 	}
+	_ = os.Chmod(dataDir, 0700)
 
 	filePath := filepath.Join(dataDir, "known_devices.json")
 	s := &Store{
@@ -107,12 +108,7 @@ func (s *Store) saveLocked() error {
 		return fmt.Errorf("failed to marshal known devices: %w", err)
 	}
 
-	tmpPath := s.filePath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
-		return fmt.Errorf("failed to write tmp known devices file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.filePath); err != nil {
+	if err := writeFileAtomicStrict(s.filePath, data); err != nil {
 		return fmt.Errorf("failed to atomic replace known devices file: %w", err)
 	}
 

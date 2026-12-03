@@ -1,5 +1,7 @@
 package com.ucp.client.domain.model
 
+import com.ucp.client.BuildConfig
+
 data class DeviceIdentity(
   val deviceId: String,
   val publicKeyBase64: String,
@@ -322,7 +324,7 @@ data class BatteryState(
 }
 
 data class AppPreferences(
-  val devMode: Boolean = true,
+  val devMode: Boolean = BuildConfig.DEBUG,
   val manualAddress: String = "",
   val linkDisplays: Boolean = true,
 ) {

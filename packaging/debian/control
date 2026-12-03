@@ -1,11 +1,12 @@
 Package: ubuntu-control-panel
-Version: 1.0.0
+Version: 1.1.0
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.34), libgtk-3-0, libayatana-appindicator3-1, avahi-daemon
-Recommends: ddcutil
-Maintainer: Ubuntu Control Panel <maintainer@example.invalid>
-Description: Ubuntu Control Panel background starter engine
- A silent, background-first Ubuntu desktop application with a GTK3 GUI,
- AppIndicator system tray interface, HTTPS service, and mDNS discovery.
+Depends: libc6 (>= 2.34), libgtk-3-0, libayatana-appindicator3-1, libgdk-pixbuf-2.0-0, librsvg2-common, libglib2.0-bin, pulseaudio-utils, avahi-daemon
+Recommends: ddcutil, bluez
+Maintainer: ardinal311 <ardinal.bts@gli.id>
+Description: Ubuntu Control Panel desktop control daemon
+ A local-first Ubuntu GNOME background daemon with a GTK3 AppIndicator tray,
+ mutual Ed25519 TLS transport (ucp-1), mDNS/UDP discovery, and real-time
+ audio, media, multi-monitor display, battery, and application launcher controls.

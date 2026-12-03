@@ -41,10 +41,66 @@ type Background struct {
 	cancelBg     context.CancelFunc
 }
 
+const certRenewalLeadTime = 30 * 24 * time.Hour
+
+func isValidLocalCertificate(certPath, keyPath string, now time.Time) bool {
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil || len(pair.Certificate) == 0 {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return false
+	}
+	if now.Before(leaf.NotBefore) {
+		return false
+	}
+	if leaf.NotAfter.Sub(now) < certRenewalLeadTime {
+		return false
+	}
+	return true
+}
+
+func writePrivateFileAtomic(path string, data []byte) error {
+	tmpPath := path + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 func ensureCertificate(dir string) (string, string, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", "", err
+	}
 	certPath := filepath.Join(dir, "cert.pem")
 	keyPath := filepath.Join(dir, "key.pem")
-	if _, err := os.Stat(certPath); err == nil {
+	if isValidLocalCertificate(certPath, keyPath, time.Now()) {
+		_ = os.Chmod(certPath, 0600)
+		_ = os.Chmod(keyPath, 0600)
 		return certPath, keyPath, nil
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -65,19 +121,14 @@ func ensureCertificate(dir string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	certFile, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := writePrivateFileAtomic(certPath, certPEM); err != nil {
 		return "", "", err
 	}
-	_ = pem.Encode(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: der})
-	_ = certFile.Close()
-
-	keyFile, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
+	if err := writePrivateFileAtomic(keyPath, keyPEM); err != nil {
 		return "", "", err
 	}
-	_ = pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	_ = keyFile.Close()
 	return certPath, keyPath, nil
 }
 
@@ -254,7 +305,14 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"running","service":"ubuntu-control-panel","host_id":"%s"}`, hostIdent.ID)))
 	})
-	b.server = &http.Server{Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort+1000)), Handler: mux}
+	b.server = &http.Server{
+		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort+1000)),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
 
 	go func() {
 		b.server.TLSConfig = tlsCfg

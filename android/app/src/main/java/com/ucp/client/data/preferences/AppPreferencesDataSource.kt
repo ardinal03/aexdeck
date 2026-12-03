@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.ucp.client.BuildConfig
 import com.ucp.client.domain.model.AppPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -22,7 +23,7 @@ class AppPreferencesDataSource @Inject constructor(
 ) {
   val preferencesFlow: Flow<AppPreferences> = context.ucpDataStore.data.map { prefs ->
     AppPreferences(
-      devMode = prefs[KEY_DEV_MODE] ?: true,
+      devMode = prefs[KEY_DEV_MODE] ?: BuildConfig.DEBUG,
       manualAddress = prefs[KEY_MANUAL_ADDRESS] ?: "",
       linkDisplays = prefs[KEY_LINK_DISPLAYS] ?: true,
     )

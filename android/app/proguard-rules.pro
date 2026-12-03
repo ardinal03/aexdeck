@@ -8,6 +8,8 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.ucp.client.**$$serializer { *; }
+-keep class com.ucp.client.data.protocol.UcpProtocol$** { *; }
+-keep class com.ucp.client.presentation.navigation.** { *; }
 -keepclassmembers class com.ucp.client.** {
     *** Companion;
 }
@@ -32,3 +34,6 @@
 # Room
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
+
+# Google Tink (androidx.security.crypto) compile-only errorprone annotations
+-dontwarn com.google.errorprone.annotations.**

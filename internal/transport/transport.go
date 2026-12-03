@@ -25,6 +25,12 @@ type Conn interface {
 	Close() error
 }
 
+// DeadlineConn is optionally implemented by network-backed Conn implementations
+// to enforce handshake and idle read/write deadlines.
+type DeadlineConn interface {
+	SetDeadline(t time.Time) error
+}
+
 // Listener represents an abstract network listener for incoming client connections.
 type Listener interface {
 	Accept() (Conn, error)
@@ -125,4 +131,11 @@ func (f *FrameConn) Close() error {
 		return nil
 	}
 	return f.netConn.Close()
+}
+
+func (f *FrameConn) SetDeadline(t time.Time) error {
+	if f.netConn == nil {
+		return nil
+	}
+	return f.netConn.SetDeadline(t)
 }

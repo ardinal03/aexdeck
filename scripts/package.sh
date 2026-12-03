@@ -10,6 +10,12 @@ cp packaging/ubuntu-control-panel.desktop packaging/root/usr/share/applications/
 cp packaging/ubuntu-control-panel-autostart.desktop packaging/root/etc/xdg/autostart/ubuntu-control-panel.desktop
 cp packaging/60-ubuntu-control-panel-i2c.rules packaging/root/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules
 cp packaging/ubuntu-control-panel-i2c.conf packaging/root/etc/modules-load.d/ubuntu-control-panel-i2c.conf
+chmod 0644 \
+  packaging/root/usr/share/applications/ubuntu-control-panel.desktop \
+  packaging/root/etc/xdg/autostart/ubuntu-control-panel.desktop \
+  packaging/root/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules \
+  packaging/root/etc/modules-load.d/ubuntu-control-panel-i2c.conf
+find packaging/root -type d -exec chmod 0755 {} +
 cat > packaging/root/DEBIAN/postinst <<'EOF'
 #!/bin/sh
 set -e
@@ -54,4 +60,4 @@ cp packaging/debian/control packaging/root/DEBIAN/control
 mkdir -p dist
 VERSION=$(sed -n 's/^Version: //p' packaging/root/DEBIAN/control)
 ARCH=$(dpkg --print-architecture)
-dpkg-deb --build packaging/root "dist/ubuntu-control-panel_${VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build packaging/root "dist/ubuntu-control-panel_${VERSION}_${ARCH}.deb"
