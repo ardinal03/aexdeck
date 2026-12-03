@@ -192,4 +192,16 @@ class PairingViewModelTest {
       )
     }
   }
+
+  @Test
+  fun forgetSavedHostDelegatesToSavedHostRepository() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.forgetSavedHost("192.168.1.42", 8443)
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.42", 8443) }
+  }
 }

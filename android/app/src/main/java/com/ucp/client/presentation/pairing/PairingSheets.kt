@@ -14,16 +14,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,10 +57,8 @@ import com.ucp.client.R
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
-import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
-import kotlinx.collections.immutable.ImmutableList
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -597,159 +591,5 @@ fun PairingSettingsSheet(
         }
       }
     }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun HostListSheet(
-  hosts: ImmutableList<DiscoveredHost>,
-  savedHosts: ImmutableList<SavedHost>,
-  connectedHostKey: String?,
-  onHostClick: (DiscoveredHost) -> Unit,
-  onDismiss: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = UcpColors.SlateSurface,
-    contentColor = UcpColors.TextPrimary,
-    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 24.dp)
-        .padding(bottom = 24.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Text(
-        text = "Ubuntu Hosts",
-        style = MaterialTheme.typography.titleMedium,
-        color = UcpColors.TextPrimary,
-      )
-      LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (hosts.isNotEmpty()) {
-          item(key = "hdr_nearby") {
-            Text(
-              text = "DISCOVERED NEARBY (${hosts.size})",
-              style = MaterialTheme.typography.labelSmall,
-              color = UcpColors.TextMuted,
-            )
-          }
-          items(hosts, key = { "nearby:${it.address}:${it.tcpPort}" }) { host ->
-            HostRowCard(
-              name = host.name,
-              subtitle = "${host.address}:${host.tcpPort} · ${host.source.uppercase()}",
-              isConnected = "${host.address}:${host.tcpPort}" == connectedHostKey,
-              isSavedHistory = false,
-              onClick = {
-                onDismiss()
-                onHostClick(host)
-              },
-            )
-          }
-        }
-
-        val nearbyKeys = hosts.map { "${it.address}:${it.tcpPort}" }.toSet()
-        val recentOnly = savedHosts.filterNot { "${it.address}:${it.tcpPort}" in nearbyKeys }
-        if (recentOnly.isNotEmpty()) {
-          item(key = "hdr_recent") {
-            Text(
-              text = "RECENTLY CONNECTED",
-              style = MaterialTheme.typography.labelSmall,
-              color = UcpColors.TextMuted,
-              modifier = Modifier.padding(top = 6.dp),
-            )
-          }
-          items(recentOnly, key = { "saved:${it.address}:${it.tcpPort}" }) { saved ->
-            HostRowCard(
-              name = saved.name,
-              subtitle = "${saved.address}:${saved.tcpPort} · SAVED",
-              isConnected = "${saved.address}:${saved.tcpPort}" == connectedHostKey,
-              isSavedHistory = true,
-              onClick = {
-                onDismiss()
-                onHostClick(saved.toDiscoveredHost())
-              },
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun HostRowCard(
-  name: String,
-  subtitle: String,
-  isConnected: Boolean,
-  isSavedHistory: Boolean,
-  onClick: () -> Unit,
-) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(16.dp))
-      .background(UcpColors.SlateBg)
-      .border(
-        width = 1.dp,
-        color = if (isConnected) UcpColors.EmeraldConnected else UcpColors.SlateBorder,
-        shape = RoundedCornerShape(16.dp),
-      )
-      .clickable(onClick = onClick)
-      .padding(14.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .size(40.dp)
-        .clip(CircleShape)
-        .background(
-          when {
-            isConnected -> UcpColors.EmeraldConnected.copy(alpha = 0.16f)
-            isSavedHistory -> UcpColors.SlateSurfaceHigh
-            else -> UcpColors.UbuntuOrange.copy(alpha = 0.16f)
-          },
-        ),
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(
-        imageVector = if (isSavedHistory) Icons.Rounded.History else Icons.Rounded.Computer,
-        contentDescription = name,
-        tint = when {
-          isConnected -> UcpColors.EmeraldConnected
-          isSavedHistory -> UcpColors.TextSecondary
-          else -> UcpColors.UbuntuCoral
-        },
-        modifier = Modifier.size(20.dp),
-      )
-    }
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = name,
-        style = MaterialTheme.typography.titleSmall,
-        color = UcpColors.TextPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        fontFamily = UbuntuMonoFontFamily,
-        color = UcpColors.TextSecondary,
-      )
-    }
-    Text(
-      text = if (isConnected) "Active" else "Connect",
-      style = MaterialTheme.typography.labelMedium,
-      color = if (isConnected) UcpColors.EmeraldConnected else UcpColors.UbuntuCoral,
-    )
   }
 }

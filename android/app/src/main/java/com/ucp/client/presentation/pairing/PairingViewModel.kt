@@ -14,7 +14,6 @@ import com.ucp.client.domain.usecase.ConnectHostUseCase
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.DiscoverHostsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -26,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 data class PairingUiState(
   val identity: DeviceIdentity? = null,
@@ -266,6 +266,12 @@ class PairingViewModel @Inject constructor(
       disconnect()
     } else {
       _uiState.update { it.copy(showPairingSheet = false) }
+    }
+  }
+
+  fun forgetSavedHost(address: String, tcpPort: Int) {
+    viewModelScope.launch {
+      savedHostRepository.removeSavedHost(address, tcpPort)
     }
   }
 
