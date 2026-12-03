@@ -1,12 +1,20 @@
 package com.ucp.client.presentation.dashboard
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,15 +57,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
@@ -249,7 +260,7 @@ private fun ActiveMediaContent(
 ) {
   val haptics = LocalHapticFeedback.current
 
-  // Row 1: Compact Album Artwork (with pooled seek overlay) + Title/Artist + Source/Switcher Chip
+  // Row 1: Compact Album Artwork (with pooled seek overlay) + Source/Switcher Chip above Title/Artist
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -268,8 +279,13 @@ private fun ActiveMediaContent(
 
     Column(
       modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.spacedBy(2.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+      PlayerSourceBadge(
+        mediaState = mediaState,
+        onSelectPlayer = onSelectPlayer,
+      )
+
       val displayTitle = mediaState.title.ifBlank {
         mediaState.playerName.ifBlank { "Unknown media" }
       }
@@ -284,26 +300,31 @@ private fun ActiveMediaContent(
         }
       }
 
-      Text(
-        text = displayTitle,
-        style = MaterialTheme.typography.titleMedium,
-        color = UcpColors.TextPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = displaySubtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = UcpColors.TextSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      AnimatedContent(
+        targetState = displayTitle to displaySubtitle,
+        transitionSpec = {
+          fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(180))
+        },
+        label = "media-metadata-crossfade",
+      ) { (titleText, subtitleText) ->
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = titleText,
+            style = MaterialTheme.typography.titleMedium,
+            color = UcpColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = subtitleText,
+            style = MaterialTheme.typography.bodySmall,
+            color = UcpColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
     }
-
-    PlayerSourceBadge(
-      mediaState = mediaState,
-      onSelectPlayer = onSelectPlayer,
-    )
   }
 
   // Row 2: Compact Playback Controls (hide -10s/+10s when CanSeek = false)
@@ -322,7 +343,11 @@ private fun ActiveMediaContent(
       },
     )
 
-    if (mediaState.canSeek) {
+    AnimatedVisibility(
+      visible = mediaState.canSeek,
+      enter = fadeIn(tween(200)) + expandHorizontally(),
+      exit = fadeOut(tween(160)) + shrinkHorizontally(),
+    ) {
       MediaActionButton(
         icon = Icons.Rounded.Replay10,
         contentDescription = "Rewind 10 seconds",
@@ -353,15 +378,28 @@ private fun ActiveMediaContent(
         .alpha(if (playPauseEnabled) 1f else 0.45f),
       contentAlignment = Alignment.Center,
     ) {
-      Icon(
-        imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-        contentDescription = if (mediaState.isPlaying) "Pause" else "Play",
-        tint = UcpColors.TextPrimary,
-        modifier = Modifier.size(26.dp),
-      )
+      AnimatedContent(
+        targetState = mediaState.isPlaying,
+        transitionSpec = {
+          (fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180))) togetherWith
+            (fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)))
+        },
+        label = "media-play-pause-crossfade",
+      ) { playing ->
+        Icon(
+          imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+          contentDescription = if (playing) "Pause" else "Play",
+          tint = UcpColors.TextPrimary,
+          modifier = Modifier.size(26.dp),
+        )
+      }
     }
 
-    if (mediaState.canSeek) {
+    AnimatedVisibility(
+      visible = mediaState.canSeek,
+      enter = fadeIn(tween(200)) + expandHorizontally(),
+      exit = fadeOut(tween(160)) + shrinkHorizontally(),
+    ) {
       MediaActionButton(
         icon = Icons.Rounded.Forward10,
         contentDescription = "Forward 10 seconds",
@@ -396,12 +434,25 @@ private fun MediaArtworkThumbnail(
   seekPulseKey: Int,
   onUrlLoadFailed: (String) -> Unit,
 ) {
+  val context = LocalContext.current
   val hasMatchingBytes = artworkBytes != null && artworkBytes.isNotEmpty() && artworkBytesId == artworkId && artworkId.isNotBlank()
-  val imageModel: Any? = when {
+  val directModel: Any? = when {
     hasMatchingBytes -> artworkBytes
     !artworkInline && artworkUrl.isNotBlank() -> artworkUrl
     else -> null
   }
+  var lastArtworkModel by remember { mutableStateOf<Any?>(null) }
+  var lastDisplayedPainter by remember { mutableStateOf<Painter?>(null) }
+  LaunchedEffect(artworkId, directModel) {
+    if (artworkId.isBlank()) {
+      lastArtworkModel = null
+      lastDisplayedPainter = null
+    } else if (directModel != null) {
+      lastArtworkModel = directModel
+    }
+  }
+  val effectiveModel = directModel ?: if (artworkId.isNotBlank()) lastArtworkModel else null
+
   val isSeekOverlayVisible = pendingSeekSeconds != 0
   val lastDisplayedDelta = remember { mutableStateOf("") }
   if (isSeekOverlayVisible) {
@@ -423,7 +474,7 @@ private fun MediaArtworkThumbnail(
 
   Box(
     modifier = Modifier
-      .size(50.dp)
+      .size(56.dp)
       .clip(RoundedCornerShape(14.dp))
       .background(UcpColors.SlateBg)
       .border(
@@ -433,19 +484,52 @@ private fun MediaArtworkThumbnail(
       ),
     contentAlignment = Alignment.Center,
   ) {
-    if (imageModel != null) {
+    if (effectiveModel != null) {
+      val imageRequest = remember(effectiveModel, context) {
+        ImageRequest.Builder(context)
+          .data(effectiveModel)
+          .crossfade(260)
+          .build()
+      }
       SubcomposeAsyncImage(
-        model = imageModel,
+        model = imageRequest,
         contentDescription = "Album artwork",
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
+        onSuccess = { success ->
+          lastDisplayedPainter = success.painter
+        },
         onError = {
           if (!artworkInline && artworkId.isNotBlank() && !hasMatchingBytes) {
             onUrlLoadFailed(artworkId)
           }
         },
-        loading = { DefaultArtworkFallback() },
-        error = { DefaultArtworkFallback() },
+        loading = {
+          val previous = lastDisplayedPainter
+          if (previous != null) {
+            Image(
+              painter = previous,
+              contentDescription = null,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            DefaultArtworkFallback()
+          }
+        },
+        error = {
+          val previous = lastDisplayedPainter
+          if (previous != null && !artworkInline && artworkId.isNotBlank() && !hasMatchingBytes) {
+            Image(
+              painter = previous,
+              contentDescription = null,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            DefaultArtworkFallback()
+          }
+        },
       )
     } else {
       DefaultArtworkFallback()
@@ -548,7 +632,7 @@ private fun PlayerSourceBadge(
         color = UcpColors.TextSecondary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.widthIn(max = 96.dp),
+        modifier = Modifier.widthIn(max = 180.dp),
       )
       if (hasMultiple) {
         Icon(

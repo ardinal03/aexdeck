@@ -171,8 +171,9 @@ fun DashboardScreen(
       ) {
         Column(
           modifier = Modifier.weight(0.95f),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          SystemControlHeader()
           Column(
             modifier = Modifier
               .weight(1f)
@@ -294,6 +295,22 @@ fun DashboardScreen(
         )
       }
     }
+  }
+}
+
+@Composable
+private fun SystemControlHeader() {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = "SYSTEM CONTROL",
+      style = MaterialTheme.typography.labelSmall,
+      color = UcpColors.TextMuted,
+    )
   }
 }
 
@@ -449,7 +466,7 @@ private fun PortraitDashboardGrid(
   onToggleEditDeckMode: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val headerItemCount = 5
+  val headerItemCount = 6
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
@@ -469,6 +486,10 @@ private fun PortraitDashboardGrid(
     horizontalArrangement = Arrangement.spacedBy(12.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    item(key = "dashboard-system-header", span = { GridItemSpan(maxLineSpan) }) {
+      SystemControlHeader()
+    }
+
     item(key = "dashboard-telemetry", span = { GridItemSpan(maxLineSpan) }) {
       TelemetryBar(
         hostSubtitle = hostSubtitle,

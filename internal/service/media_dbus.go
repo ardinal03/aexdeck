@@ -149,6 +149,14 @@ func (b *DBusMPRISBackend) Seek(ctx context.Context, busName string, offsetUs in
 	return b.callPlayerMethod(ctx, busName, "Seek", offsetUs)
 }
 
+func (b *DBusMPRISBackend) SetPosition(ctx context.Context, busName string, trackID string, positionUs int64) error {
+	path := dbus.ObjectPath(trackID)
+	if !path.IsValid() {
+		return fmt.Errorf("invalid mpris trackid %q", trackID)
+	}
+	return b.callPlayerMethod(ctx, busName, "SetPosition", path, positionUs)
+}
+
 func (b *DBusMPRISBackend) callPlayerMethod(ctx context.Context, busName, method string, args ...interface{}) error {
 	conn, err := b.getConn()
 	if err != nil {

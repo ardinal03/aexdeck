@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	mediaCmdTimeout         = 3 * time.Second
-	mediaEventDebounce      = 60 * time.Millisecond
-	mediaArtworkMaxDim      = 160
+	mediaCmdTimeout          = 3 * time.Second
+	mediaEventDebounce       = 60 * time.Millisecond
+	mediaTransitionGrace     = 1400 * time.Millisecond
+	mediaArtworkMaxDim       = 160
 	mediaArtworkMaxRead     = 5 * 1024 * 1024 // 5 MiB source cap
 	mediaArtworkMaxWebPRaw  = 96 * 1024       // 96 KiB raw WebP pass-through cap
 	mediaArtworkCacheLimit   = 32
@@ -82,13 +83,17 @@ type MediaBackend interface {
 	Next(ctx context.Context, busName string) error
 	Previous(ctx context.Context, busName string) error
 	Seek(ctx context.Context, busName string, offsetUs int64) error
+	SetPosition(ctx context.Context, busName string, trackID string, positionUs int64) error
 	Subscribe(ctx context.Context, onEvent func(MediaEvent)) error
 }
 
 type trackedMediaPlayer struct {
-	snapshot      MediaPlayerSnapshot
-	lastActiveSeq uint64
-	observedAt    time.Time
+	snapshot          MediaPlayerSnapshot
+	stableSnapshot    MediaPlayerSnapshot
+	lastActiveSeq     uint64
+	observedAt        time.Time
+	transitionSince   time.Time
+	lastTrackChangeAt time.Time
 }
 
 type artworkCacheEntry struct {
@@ -116,6 +121,9 @@ type MediaController struct {
 	artworkSourcesOrder []string
 	artworkCache        map[string]artworkCacheEntry
 	artworkOrder        []string
+
+	watcherCtx context.Context
+	graceTimer *time.Timer
 }
 
 func NewMediaController(backend MediaBackend, onChange func(transport.MediaStatePayload)) *MediaController {
@@ -200,6 +208,9 @@ func (c *MediaController) Next(ctx context.Context) (transport.MediaStatePayload
 		return state, fmt.Errorf("active player cannot go next")
 	}
 	busName := snap.BusName
+	if tp, ok := c.players[busName]; ok {
+		tp.lastTrackChangeAt = c.now()
+	}
 	c.mu.Unlock()
 
 	if err := c.backend.Next(ctx, busName); err != nil {
@@ -222,6 +233,9 @@ func (c *MediaController) Previous(ctx context.Context) (transport.MediaStatePay
 		return state, fmt.Errorf("active player cannot go previous")
 	}
 	busName := snap.BusName
+	if tp, ok := c.players[busName]; ok {
+		tp.lastTrackChangeAt = c.now()
+	}
 	c.mu.Unlock()
 
 	if err := c.backend.Previous(ctx, busName); err != nil {
@@ -230,8 +244,10 @@ func (c *MediaController) Previous(ctx context.Context) (transport.MediaStatePay
 	return c.SyncNow(ctx), nil
 }
 
-// SeekRelative seeks backward/forward by offsetUs using MPRIS Seek(offset),
-// safely clamping within [0, duration_us] when current position can be read.
+// SeekRelative seeks backward/forward by offsetUs. It prefers MPRIS SetPosition(trackID, targetPos)
+// when Position and mpris:trackid are available so browsers (e.g., Chromium/YouTube) honor exact
+// ±10s/±20s offsets instead of clamping to ±5s MediaSession seekforward/seekbackward, falling back
+// to Seek(offset) otherwise.
 func (c *MediaController) SeekRelative(ctx context.Context, offsetUs int64) (transport.MediaStatePayload, error) {
 	c.mu.Lock()
 	snap, err := c.requireActivePlayerLocked(ctx)
@@ -246,19 +262,31 @@ func (c *MediaController) SeekRelative(ctx context.Context, offsetUs int64) (tra
 		return state, fmt.Errorf("active player does not support seeking")
 	}
 	busName := snap.BusName
+	trackID := snap.TrackID
 	durationUs := snap.DurationUs
 	c.mu.Unlock()
 
 	effectiveOffset := offsetUs
-	if curPos, posErr := c.backend.GetPosition(ctx, busName); posErr == nil && curPos >= 0 {
+	curPos, posErr := c.backend.GetPosition(ctx, busName)
+	hasPos := posErr == nil && curPos >= 0
+	var targetPos int64
+	if hasPos {
 		clampedCur := clampMediaPosition(curPos, durationUs)
-		targetPos := clampMediaPosition(clampedCur+offsetUs, durationUs)
+		targetPos = clampMediaPosition(clampedCur+offsetUs, durationUs)
 		effectiveOffset = targetPos - clampedCur
 	}
 
 	if effectiveOffset != 0 {
-		if err := c.backend.Seek(ctx, busName, effectiveOffset); err != nil {
-			return c.SyncNow(ctx), fmt.Errorf("media seek failed: %w", err)
+		usedSetPosition := false
+		if hasPos && strings.HasPrefix(trackID, "/") {
+			if err := c.backend.SetPosition(ctx, busName, trackID, targetPos); err == nil {
+				usedSetPosition = true
+			}
+		}
+		if !usedSetPosition {
+			if err := c.backend.Seek(ctx, busName, effectiveOffset); err != nil {
+				return c.SyncNow(ctx), fmt.Errorf("media seek failed: %w", err)
+			}
 		}
 	}
 
@@ -356,7 +384,23 @@ func (c *MediaController) GetArtwork(ctx context.Context, artworkID string) (tra
 
 // StartWatcher subscribes to D-Bus MPRIS signals and broadcasts synchronized media_state updates.
 func (c *MediaController) StartWatcher(ctx context.Context) {
+	c.mu.Lock()
+	c.watcherCtx = ctx
+	c.mu.Unlock()
+
 	go func() {
+		defer func() {
+			c.mu.Lock()
+			if c.graceTimer != nil {
+				c.graceTimer.Stop()
+				c.graceTimer = nil
+			}
+			if c.watcherCtx == ctx {
+				c.watcherCtx = nil
+			}
+			c.mu.Unlock()
+		}()
+
 		triggerCh := make(chan struct{}, 1)
 		requestSync := func() {
 			select {
@@ -429,6 +473,10 @@ func (c *MediaController) StartWatcher(ctx context.Context) {
 
 func (c *MediaController) markUnavailable() {
 	c.mu.Lock()
+	if c.graceTimer != nil {
+		c.graceTimer.Stop()
+		c.graceTimer = nil
+	}
 	c.available = false
 	c.players = make(map[string]*trackedMediaPlayer)
 	c.selectedBusName = ""
@@ -494,15 +542,43 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 		if !existed {
 			c.activeSeq++
 			c.players[busName] = &trackedMediaPlayer{
-				snapshot:      snap,
-				lastActiveSeq: c.activeSeq,
-				observedAt:    now,
+				snapshot:       snap,
+				stableSnapshot: snap,
+				lastActiveSeq:  c.activeSeq,
+				observedAt:     now,
 			}
 			if snap.PlaybackStatus == PlaybackStatusPlaying {
 				newlyPlaying = busName
 				newlyPlayingSeq = c.activeSeq
 			}
 			continue
+		}
+
+		// Hold transient Stopped / empty-metadata snapshots briefly during track crossfades
+		// (e.g., Chromium/YouTube Next/Previous) so the UI does not flash "Stopped" or lose artwork.
+		prevStable := existing.stableSnapshot
+		hasStableTrack := prevStable.Title != "" || prevStable.ArtURL != "" || prevStable.PlaybackStatus == PlaybackStatusPlaying
+		inRecentTrackSwitch := !existing.lastTrackChangeAt.IsZero() && now.Sub(existing.lastTrackChangeAt) < mediaTransitionGrace
+		isTransient := hasStableTrack && (snap.PlaybackStatus == PlaybackStatusStopped ||
+			(snap.Title == "" && prevStable.Title != "") ||
+			(inRecentTrackSwitch && !snap.CanSeek && prevStable.CanSeek && snap.Title == prevStable.Title && snap.TrackID == prevStable.TrackID))
+
+		if isTransient {
+			if existing.transitionSince.IsZero() {
+				existing.transitionSince = now
+			}
+			elapsed := now.Sub(existing.transitionSince)
+			if elapsed < mediaTransitionGrace {
+				existing.snapshot = prevStable
+				existing.observedAt = now
+				c.scheduleTransitionExpiryLocked(mediaTransitionGrace - elapsed)
+				continue
+			}
+		}
+
+		existing.transitionSince = time.Time{}
+		if snap.Title != prevStable.Title || snap.Artist != prevStable.Artist || snap.TrackID != prevStable.TrackID {
+			existing.lastTrackChangeAt = time.Time{}
 		}
 
 		prevStatus := existing.snapshot.PlaybackStatus
@@ -512,6 +588,7 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 			existing.snapshot.TrackID != snap.TrackID
 
 		existing.snapshot = snap
+		existing.stableSnapshot = snap
 		existing.observedAt = now
 		if becamePlaying || trackChanged {
 			c.activeSeq++
@@ -532,6 +609,25 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 
 	c.selectSessionLocked(newlyPlaying)
 	return c.buildPayloadLocked()
+}
+
+func (c *MediaController) scheduleTransitionExpiryLocked(remaining time.Duration) {
+	if c.watcherCtx == nil || c.watcherCtx.Err() != nil {
+		return
+	}
+	watcherCtx := c.watcherCtx
+	if c.graceTimer != nil {
+		c.graceTimer.Stop()
+	}
+	wait := remaining + 25*time.Millisecond
+	c.graceTimer = time.AfterFunc(wait, func() {
+		if watcherCtx.Err() != nil {
+			return
+		}
+		syncCtx, cancel := context.WithTimeout(watcherCtx, mediaCmdTimeout)
+		c.SyncNow(syncCtx)
+		cancel()
+	})
 }
 
 func (c *MediaController) selectSessionLocked(newlyPlaying string) {

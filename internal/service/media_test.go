@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"ubuntu-control-panel/internal/transport"
 )
@@ -22,6 +23,7 @@ import (
 type fakeMediaBackend struct {
 	mu             sync.Mutex
 	listErr        error
+	setPosErr      error
 	players        map[string]MediaPlayerSnapshot
 	positions      map[string]int64
 	order          []string
@@ -31,6 +33,11 @@ type fakeMediaBackend struct {
 	seekCalls      []struct {
 		busName string
 		offset  int64
+	}
+	setPosCalls []struct {
+		busName    string
+		trackID    string
+		positionUs int64
 	}
 }
 
@@ -131,6 +138,23 @@ func (f *fakeMediaBackend) Seek(ctx context.Context, busName string, offsetUs in
 	}{busName: busName, offset: offsetUs})
 	if snap, ok := f.players[busName]; ok {
 		f.positions[busName] = clampMediaPosition(f.positions[busName]+offsetUs, snap.DurationUs)
+	}
+	return nil
+}
+
+func (f *fakeMediaBackend) SetPosition(ctx context.Context, busName string, trackID string, positionUs int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setPosErr != nil {
+		return f.setPosErr
+	}
+	f.setPosCalls = append(f.setPosCalls, struct {
+		busName    string
+		trackID    string
+		positionUs int64
+	}{busName: busName, trackID: trackID, positionUs: positionUs})
+	if snap, ok := f.players[busName]; ok {
+		f.positions[busName] = clampMediaPosition(positionUs, snap.DurationUs)
 	}
 	return nil
 }
@@ -475,5 +499,139 @@ func TestMediaControllerArtworkSourcesLRUBounded(t *testing.T) {
 	}
 	if _, ok := ctrl.artworkSources[cachedID]; !ok {
 		t.Fatalf("expected cached artwork ID %q to be preserved", cachedID)
+	}
+}
+
+func TestMediaControllerSeekUsesSetPositionWhenTrackIDPresent(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	bus := "org.mpris.MediaPlayer2.chromium.instance123"
+	trackID := "/org/chromium/MediaPlayer2/TrackList/Track1"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		Title:          "Long Video",
+		TrackID:        trackID,
+		PlaybackStatus: PlaybackStatusPlaying,
+		DurationUs:     120_000_000, // 120s
+		CanPlay:        true,
+		CanPause:       true,
+		CanSeek:        true,
+	})
+	backend.positions[bus] = 30_000_000 // 30s
+
+	// Forward +10s -> SetPosition(trackID, 40s), not Seek() (which Chrome clamps to 5s)
+	if _, err := ctrl.SeekRelative(ctx, 10_000_000); err != nil {
+		t.Fatalf("SeekRelative +10s failed: %v", err)
+	}
+	if len(backend.setPosCalls) != 1 || backend.setPosCalls[0].positionUs != 40_000_000 || backend.setPosCalls[0].trackID != trackID {
+		t.Fatalf("expected SetPosition to 40_000_000, got %+v", backend.setPosCalls)
+	}
+	if len(backend.seekCalls) != 0 {
+		t.Fatalf("expected zero Seek fallback calls, got %+v", backend.seekCalls)
+	}
+
+	// Rewind -20s from 40s -> SetPosition(trackID, 20s)
+	if _, err := ctrl.SeekRelative(ctx, -20_000_000); err != nil {
+		t.Fatalf("SeekRelative -20s failed: %v", err)
+	}
+	if len(backend.setPosCalls) != 2 || backend.setPosCalls[1].positionUs != 20_000_000 {
+		t.Fatalf("expected SetPosition to 20_000_000, got %+v", backend.setPosCalls)
+	}
+
+	// Fallback to Seek() if SetPosition fails
+	backend.setPosErr = errors.New("SetPosition unsupported")
+	if _, err := ctrl.SeekRelative(ctx, 10_000_000); err != nil {
+		t.Fatalf("SeekRelative fallback failed: %v", err)
+	}
+	if len(backend.seekCalls) != 1 || backend.seekCalls[0].offset != 10_000_000 {
+		t.Fatalf("expected Seek fallback offset 10_000_000, got %+v", backend.seekCalls)
+	}
+}
+
+func TestMediaControllerTransitionGraceHoldsTransientStopped(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+
+	fakeNow := time.Date(2026, 12, 3, 22, 0, 0, 0, time.UTC)
+	ctrl.now = func() time.Time { return fakeNow }
+
+	bus := "org.mpris.MediaPlayer2.chromium.instance123"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		Title:          "Video 1",
+		Artist:         "Channel A",
+		TrackID:        "/track/1",
+		ArtURL:         "https://example.com/v1.jpg",
+		PlaybackStatus: PlaybackStatusPlaying,
+		CanPlay:        true,
+		CanPause:       true,
+		CanGoNext:      true,
+		CanSeek:        true,
+	})
+
+	state := ctrl.GetState(ctx)
+	if state.Title != "Video 1" || state.PlaybackStatus != PlaybackStatusPlaying {
+		t.Fatalf("unexpected initial state: %+v", state)
+	}
+
+	// Trigger Next() -> Chromium transiently reports Stopped with empty metadata for 500ms
+	if _, err := ctrl.Next(ctx); err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		PlaybackStatus: PlaybackStatusStopped,
+		CanPlay:        false,
+		CanPause:       false,
+		CanGoNext:      true,
+		CanSeek:        false,
+	})
+
+	fakeNow = fakeNow.Add(400 * time.Millisecond)
+	state = ctrl.SyncNow(ctx)
+	if state.PlaybackStatus != PlaybackStatusPlaying || state.Title != "Video 1" || !state.CanSeek || state.ArtworkURL != "https://example.com/v1.jpg" {
+		t.Fatalf("expected transient Stopped to be held cleanly during grace window, got %+v", state)
+	}
+
+	// New video loads at +700ms -> should transition directly to Video 2 without ever flashing Stopped
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		Title:          "Video 2",
+		Artist:         "Channel B",
+		TrackID:        "/track/2",
+		ArtURL:         "https://example.com/v2.jpg",
+		PlaybackStatus: PlaybackStatusPlaying,
+		CanPlay:        true,
+		CanPause:       true,
+		CanGoNext:      true,
+		CanSeek:        true,
+	})
+	fakeNow = fakeNow.Add(300 * time.Millisecond)
+	state = ctrl.SyncNow(ctx)
+	if state.Title != "Video 2" || state.PlaybackStatus != PlaybackStatusPlaying || state.ArtworkURL != "https://example.com/v2.jpg" {
+		t.Fatalf("expected clean transition to Video 2, got %+v", state)
+	}
+
+	// Genuinely stopped beyond grace window -> should commit Stopped after grace expires
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		PlaybackStatus: PlaybackStatusStopped,
+	})
+	state = ctrl.SyncNow(ctx)
+	if state.PlaybackStatus != PlaybackStatusPlaying {
+		t.Fatalf("expected initial Stopped held during grace, got %q", state.PlaybackStatus)
+	}
+	fakeNow = fakeNow.Add(mediaTransitionGrace + 100*time.Millisecond)
+	state = ctrl.SyncNow(ctx)
+	if state.PlaybackStatus != PlaybackStatusStopped {
+		t.Fatalf("expected Stopped after grace expiry, got %q", state.PlaybackStatus)
 	}
 }

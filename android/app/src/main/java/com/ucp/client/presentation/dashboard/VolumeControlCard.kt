@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -125,13 +126,16 @@ fun VolumeControlCard(
       .padding(horizontal = 18.dp, vertical = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Header Row: Title + Clickable Output Sink + Quick Mic Mute + Mixer + Percentage Badge
+    // Header Row: Title + Clickable Output Sink + Quick Mic Mute + Mixer
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Column(modifier = Modifier.weight(1f)) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
         Text(
           text = "System Volume",
           style = MaterialTheme.typography.titleMedium,
@@ -243,30 +247,6 @@ fun VolumeControlCard(
             modifier = Modifier.size(17.dp),
           )
         }
-
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-              if (isMuted) UcpColors.SlateSurfaceHigh else UcpColors.UbuntuOrange.copy(alpha = 0.16f),
-            )
-            .border(
-              width = 1.dp,
-              color = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange.copy(alpha = 0.45f),
-              shape = RoundedCornerShape(10.dp),
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-          Text(
-            text = if (isMuted) "MUTED" else "$effectiveLevel%",
-            style = MaterialTheme.typography.labelLarge.copy(
-              fontFamily = UbuntuMonoFontFamily,
-              fontWeight = FontWeight.Bold,
-              letterSpacing = 0.5.sp,
-            ),
-            color = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuCoral,
-          )
-        }
       } else {
         Row(
           modifier = Modifier
@@ -376,6 +356,35 @@ fun VolumeControlCard(
             disabledInactiveTrackColor = UcpColors.SlateBg,
           ),
         )
+
+        if (volumeState.available) {
+          Box(
+            modifier = Modifier
+              .widthIn(min = 60.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(
+                if (isMuted) UcpColors.SlateSurfaceHigh else UcpColors.UbuntuOrange.copy(alpha = 0.16f),
+              )
+              .border(
+                width = 1.dp,
+                color = if (isMuted) UcpColors.SlateBorder else UcpColors.UbuntuOrange.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+              )
+              .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = if (isMuted) "MUTED" else "$effectiveLevel%",
+              style = MaterialTheme.typography.labelLarge.copy(
+                fontFamily = UbuntuMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+              ),
+              color = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuCoral,
+              maxLines = 1,
+            )
+          }
+        }
       }
 
       AnimatedVisibility(
