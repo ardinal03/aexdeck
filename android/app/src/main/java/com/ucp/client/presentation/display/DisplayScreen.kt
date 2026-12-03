@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.NightLightState
+import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlin.math.roundToInt
@@ -115,20 +116,61 @@ fun DisplayScreen(
       )
     },
   ) { innerPadding ->
-    val contentModifier = Modifier
-      .fillMaxSize()
-      .padding(innerPadding)
-      .padding(horizontal = 18.dp)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      val contentModifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 18.dp)
 
-    if (isWideLayout) {
-      Row(
-        modifier = contentModifier.padding(bottom = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
+      if (isWideLayout) {
+        Row(
+          modifier = contentModifier.padding(bottom = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+          Column(
+            modifier = Modifier
+              .weight(1.15f)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            QuickPresetsSection(
+              displayState = state.displayState,
+              onSelectPreset = viewModel::applyPreset,
+            )
+            BrightnessControlsSection(
+              displayState = state.displayState,
+              linkDisplays = state.linkDisplays,
+              onToggleLink = viewModel::toggleLinkDisplays,
+              onMasterChange = viewModel::onMasterBrightnessChange,
+              onMasterFinished = viewModel::onMasterBrightnessFinished,
+              onDisplayChange = viewModel::onDisplayBrightnessChange,
+              onDisplayFinished = viewModel::onDisplayBrightnessFinished,
+              onRefresh = viewModel::refresh,
+            )
+          }
+
+          Column(
+            modifier = Modifier
+              .weight(0.85f)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            NightLightCard(
+              nightLight = state.displayState.nightLight,
+              onToggle = viewModel::toggleNightLight,
+              onTemperatureChange = viewModel::onNightLightTemperatureChange,
+              onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
+            )
+          }
+        }
+      } else {
         Column(
-          modifier = Modifier
-            .weight(1.15f)
-            .verticalScroll(rememberScrollState()),
+          modifier = contentModifier
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 18.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           QuickPresetsSection(
@@ -145,56 +187,22 @@ fun DisplayScreen(
             onDisplayFinished = viewModel::onDisplayBrightnessFinished,
             onRefresh = viewModel::refresh,
           )
-        }
-
-        Column(
-          modifier = Modifier
-            .weight(0.85f)
-            .verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
           NightLightCard(
             nightLight = state.displayState.nightLight,
             onToggle = viewModel::toggleNightLight,
             onTemperatureChange = viewModel::onNightLightTemperatureChange,
             onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
           )
-          if (state.statusMessage.isNotBlank()) {
-            DisplayStatusBanner(message = state.statusMessage)
-          }
         }
       }
-    } else {
-      Column(
-        modifier = contentModifier
-          .verticalScroll(rememberScrollState())
-          .padding(bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-      ) {
-        QuickPresetsSection(
-          displayState = state.displayState,
-          onSelectPreset = viewModel::applyPreset,
-        )
-        BrightnessControlsSection(
-          displayState = state.displayState,
-          linkDisplays = state.linkDisplays,
-          onToggleLink = viewModel::toggleLinkDisplays,
-          onMasterChange = viewModel::onMasterBrightnessChange,
-          onMasterFinished = viewModel::onMasterBrightnessFinished,
-          onDisplayChange = viewModel::onDisplayBrightnessChange,
-          onDisplayFinished = viewModel::onDisplayBrightnessFinished,
-          onRefresh = viewModel::refresh,
-        )
-        NightLightCard(
-          nightLight = state.displayState.nightLight,
-          onToggle = viewModel::toggleNightLight,
-          onTemperatureChange = viewModel::onNightLightTemperatureChange,
-          onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
-        )
-        if (state.statusMessage.isNotBlank()) {
-          DisplayStatusBanner(message = state.statusMessage)
-        }
-      }
+
+      UcpFloatingBannerHost(
+        banner = state.banner,
+        onDismiss = viewModel::dismissBanner,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+      )
     }
   }
 }
@@ -977,31 +985,5 @@ private fun NightLightCard(
         }
       }
     }
-  }
-}
-
-@Composable
-private fun DisplayStatusBanner(message: String) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
-      .background(UcpColors.RoseError.copy(alpha = 0.14f))
-      .border(1.dp, UcpColors.RoseError.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-      .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Icon(
-      imageVector = Icons.Rounded.WarningAmber,
-      contentDescription = null,
-      tint = UcpColors.RoseError,
-      modifier = Modifier.size(16.dp),
-    )
-    Text(
-      text = message,
-      style = MaterialTheme.typography.bodySmall,
-      color = UcpColors.TextPrimary,
-    )
   }
 }

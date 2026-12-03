@@ -14,6 +14,7 @@ import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.PinAppTileUseCase
 import com.ucp.client.domain.usecase.RefreshAppsUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
+import com.ucp.client.presentation.common.BannerSeverity
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -22,13 +23,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -180,14 +184,76 @@ class AppsViewModelTest {
   }
 
   @Test
-  fun launchAppReportsSuccessFeedback() = runTest(testDispatcher) {
+  fun launchAppReportsSuccessFeedbackAndAutoDismisses() = runTest(testDispatcher) {
     val vm = createViewModel()
     advanceUntilIdle()
 
     vm.launchApp(sampleApps[0])
-    advanceUntilIdle()
+    runCurrent()
 
     coVerify(exactly = 1) { appsRepo.launchApp("google-chrome.desktop") }
     assertEquals("Launched Google Chrome", vm.uiState.value.statusMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
+  }
+
+  @Test
+  fun launchAppFailureShowsErrorBannerFor5000ms() = runTest(testDispatcher) {
+    coEvery { appsRepo.launchApp(any()) } returns MacroResult(
+      success = false,
+      error = "desktop entry missing",
+    )
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.launchApp(sampleApps[0])
+    runCurrent()
+
+    assertEquals("Launch failed: desktop entry missing", vm.uiState.value.banner?.message)
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertEquals("Launch failed: desktop entry missing", vm.uiState.value.banner?.message)
+
+    advanceTimeBy(2_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+  }
+
+  @Test
+  fun refreshFailureIsPersistentWhenCatalogEmptyAndTransientWhenPopulated() = runTest(testDispatcher) {
+    // 1. Populated catalog -> floating ERROR banner that auto-dismisses after 5000ms.
+    coEvery { appsRepo.fetchApps(forceRefresh = true) } returns Result.failure(IllegalStateException("host offline"))
+    val vmPopulated = createViewModel()
+    advanceUntilIdle()
+
+    vmPopulated.refresh()
+    runCurrent()
+    assertEquals("host offline", vmPopulated.uiState.value.banner?.message)
+    assertEquals(BannerSeverity.ERROR, vmPopulated.uiState.value.banner?.severity)
+
+    advanceTimeBy(5_000L)
+    runCurrent()
+    assertNull(vmPopulated.uiState.value.banner)
+    assertEquals("", vmPopulated.uiState.value.errorMessage)
+
+    // 2. Empty catalog -> persistent full-screen errorMessage without floating banner.
+    catalogFlow.value = AppsCatalogState(available = false, apps = emptyList(), synced = false)
+    coEvery { appsRepo.fetchApps(any()) } returns Result.failure(IllegalStateException("catalog unreachable"))
+    val vmEmpty = createViewModel()
+    advanceUntilIdle()
+
+    assertEquals("catalog unreachable", vmEmpty.uiState.value.errorMessage)
+    assertNull(vmEmpty.uiState.value.banner)
+
+    vmEmpty.refresh()
+    advanceUntilIdle()
+    assertEquals("catalog unreachable", vmEmpty.uiState.value.errorMessage)
+    assertNull(vmEmpty.uiState.value.banner)
   }
 }

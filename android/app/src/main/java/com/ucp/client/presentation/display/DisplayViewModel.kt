@@ -12,6 +12,9 @@ import com.ucp.client.domain.usecase.SetAllDisplaysBrightnessUseCase
 import com.ucp.client.domain.usecase.SetDisplayBrightnessUseCase
 import com.ucp.client.domain.usecase.SetLinkDisplaysUseCase
 import com.ucp.client.domain.usecase.SetNightLightUseCase
+import com.ucp.client.presentation.common.BannerSeverity
+import com.ucp.client.presentation.common.InAppBanner
+import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -42,6 +45,7 @@ data class DisplayUiState(
   val linkDisplays: Boolean = true,
   val isRefreshing: Boolean = false,
   val statusMessage: String = "",
+  val banner: InAppBanner? = null,
 )
 
 @HiltViewModel
@@ -62,6 +66,19 @@ class DisplayViewModel @Inject constructor(
     ),
   )
   val uiState: StateFlow<DisplayUiState> = _uiState.asStateFlow()
+
+  private val bannerController = InAppBannerController(viewModelScope) { banner ->
+    _uiState.update { current ->
+      current.copy(
+        banner = banner,
+        statusMessage = banner?.message.orEmpty(),
+      )
+    }
+  }
+
+  fun dismissBanner() {
+    bannerController.dismiss()
+  }
 
   private val brightnessJobs = mutableMapOf<String, Job>()
   private val brightnessWakeSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
@@ -113,12 +130,14 @@ class DisplayViewModel @Inject constructor(
   fun refresh() {
     if (_uiState.value.isRefreshing) return
     viewModelScope.launch {
-      _uiState.update { it.copy(isRefreshing = true, statusMessage = "") }
+      _uiState.update { it.copy(isRefreshing = true) }
+      bannerController.dismiss()
       val res = refreshDisplayStateUseCase()
-      _uiState.update { current ->
-        current.copy(
-          isRefreshing = false,
-          statusMessage = if (res.success) "" else res.error.ifBlank { "Failed to refresh displays" },
+      _uiState.update { current -> current.copy(isRefreshing = false) }
+      if (!res.success) {
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to refresh displays" },
+          severity = BannerSeverity.ERROR,
         )
       }
     }
@@ -205,6 +224,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun toggleNightLight(enabled: Boolean) {
+    bannerController.dismiss()
     _uiState.update { current ->
       current.copy(
         displayState = current.displayState.copy(
@@ -213,18 +233,18 @@ class DisplayViewModel @Inject constructor(
             active = enabled,
           ),
         ),
-        statusMessage = "",
       )
     }
     viewModelScope.launch {
       val res = setNightLightUseCase(enabled = enabled)
       if (!res.success) {
         _uiState.update {
-          it.copy(
-            displayState = displayRepository.displayState.value,
-            statusMessage = res.error.ifBlank { "Failed to toggle Night Light" },
-          )
+          it.copy(displayState = displayRepository.displayState.value)
         }
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to toggle Night Light" },
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -280,10 +300,13 @@ class DisplayViewModel @Inject constructor(
             val res = setNightLightUseCase(temperature = target)
             if (res.success) {
               lastSentNightLightTemp = target
-              _uiState.update { it.copy(statusMessage = "") }
+              bannerController.dismiss()
             } else {
               lastSentNightLightTemp = null
-              _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to set Night Light temperature" }) }
+              bannerController.show(
+                message = res.error.ifBlank { "Failed to set Night Light temperature" },
+                severity = BannerSeverity.ERROR,
+              )
             }
           }
           if (pendingNightLightTemp == null) break
@@ -415,10 +438,13 @@ class DisplayViewModel @Inject constructor(
       } else {
         lastSentBrightness.remove(TARGET_ALL)
       }
-      _uiState.update { it.copy(statusMessage = "") }
+      bannerController.dismiss()
     } else {
       lastSentBrightness.remove(key)
-      _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Brightness update failed" }) }
+      bannerController.show(
+        message = res.error.ifBlank { "Brightness update failed" },
+        severity = BannerSeverity.ERROR,
+      )
     }
   }
 

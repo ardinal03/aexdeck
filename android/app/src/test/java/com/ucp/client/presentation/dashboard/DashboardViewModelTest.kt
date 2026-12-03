@@ -48,6 +48,8 @@ import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
+import com.ucp.client.presentation.common.BannerSeverity
+import com.ucp.client.presentation.common.InAppBanner
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -60,12 +62,14 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -768,15 +772,25 @@ class DashboardViewModelTest {
     assertTrue(vm.uiState.value.hasPinnedApps)
 
     vm.executeTile(pinnedChrome)
-    advanceUntilIdle()
+    runCurrent()
     coVerify(exactly = 1) { appsRepo.launchApp("google-chrome.desktop") }
     assertEquals("Launched Google Chrome", vm.uiState.value.lastMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.lastMessage)
 
     vm.toggleEditDeckMode()
     assertTrue(vm.uiState.value.isEditDeckMode)
     vm.unpinTile(pinnedChrome)
-    advanceUntilIdle()
+    runCurrent()
     coVerify(exactly = 1) { macroRepo.unpinAppTile("google-chrome.desktop") }
+    assertEquals("Unpinned Google Chrome", vm.uiState.value.lastMessage)
+    assertEquals(BannerSeverity.INFO, vm.uiState.value.banner?.severity)
+    advanceUntilIdle()
+    assertNull(vm.uiState.value.banner)
 
     // Removing the last pinned tile automatically exits edit mode.
     tilesFlow.value = tilesFlow.value.filterNot { it.isPinnedApp }
@@ -841,26 +855,85 @@ class DashboardViewModelTest {
     advanceTimeBy(390) // seekDispatchJob is now in-flight inside mediaRepo.seekRelative
 
     connectionStateFlow.value = ConnectionState.Disconnected
-    advanceUntilIdle()
+    advanceTimeBy(310)
+    runCurrent()
 
     assertEquals(0, vm.uiState.value.pendingMediaSeekSeconds)
+    assertNull(vm.uiState.value.banner)
     assertFalse(vm.uiState.value.lastMessage.startsWith("Seek failed:"))
   }
 
   @Test
-  fun dashboardUiStateUsesValueEqualityForAppIconBytesMap() {
+  fun initialStateStartsEmptyAndBannersAutoDismissAndDismissManually() = runTest(testDispatcher) {
+    assertEquals("", DashboardUiState().lastMessage)
+    assertNull(DashboardUiState().banner)
+
+    coEvery { connectionRepo.ping() } returns Result.success(4L)
+    val vm = createViewModel()
+    advanceUntilIdle()
+    assertEquals("", vm.uiState.value.lastMessage)
+    assertNull(vm.uiState.value.banner)
+
+    // Success banner auto-dismisses at 3000ms.
+    vm.ping()
+    runCurrent()
+    assertEquals("Pong received (4 ms)", vm.uiState.value.lastMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(2_999L)
+    runCurrent()
+    assertEquals("Pong received (4 ms)", vm.uiState.value.banner?.message)
+
+    advanceTimeBy(1L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.lastMessage)
+
+    // Error banner stays at 3000ms and auto-dismisses at 5000ms.
+    coEvery { connectionRepo.ping() } returns Result.failure(IllegalStateException("timeout"))
+    vm.ping()
+    runCurrent()
+    assertEquals("Ping failed: timeout", vm.uiState.value.lastMessage)
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertEquals("Ping failed: timeout", vm.uiState.value.banner?.message)
+
+    advanceTimeBy(2_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+
+    // Manual dismiss clears immediately.
+    vm.ping()
+    runCurrent()
+    assertEquals("Ping failed: timeout", vm.uiState.value.banner?.message)
+    vm.dismissBanner()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.lastMessage)
+  }
+
+  @Test
+  fun dashboardUiStateUsesValueEqualityForAppIconBytesMapAndBanner() {
     val stateA = DashboardUiState(
       appIconBytesById = mapOf("icon-1" to byteArrayOf(1, 2, 3)),
+      banner = InAppBanner(id = 1L, message = "Pong received (4 ms)", severity = BannerSeverity.SUCCESS),
     )
     val stateB = DashboardUiState(
       appIconBytesById = mapOf("icon-1" to byteArrayOf(1, 2, 3)),
+      banner = InAppBanner(id = 1L, message = "Pong received (4 ms)", severity = BannerSeverity.SUCCESS),
     )
     val stateC = DashboardUiState(
       appIconBytesById = mapOf("icon-1" to byteArrayOf(9, 8, 7)),
+    )
+    val stateReTriggered = DashboardUiState(
+      appIconBytesById = mapOf("icon-1" to byteArrayOf(1, 2, 3)),
+      banner = InAppBanner(id = 2L, message = "Pong received (4 ms)", severity = BannerSeverity.SUCCESS),
     )
 
     assertEquals(stateA, stateB)
     assertEquals(stateA.hashCode(), stateB.hashCode())
     assertNotEquals(stateA, stateC)
+    assertNotEquals(stateA, stateReTriggered)
   }
 }

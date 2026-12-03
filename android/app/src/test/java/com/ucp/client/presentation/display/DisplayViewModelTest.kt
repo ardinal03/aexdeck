@@ -15,6 +15,7 @@ import com.ucp.client.domain.usecase.SetAllDisplaysBrightnessUseCase
 import com.ucp.client.domain.usecase.SetDisplayBrightnessUseCase
 import com.ucp.client.domain.usecase.SetLinkDisplaysUseCase
 import com.ucp.client.domain.usecase.SetNightLightUseCase
+import com.ucp.client.presentation.common.BannerSeverity
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -27,11 +28,13 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -398,5 +401,36 @@ class DisplayViewModelTest {
     vm.onNightLightTemperatureFinished()
     advanceUntilIdle()
     coVerify(exactly = 2) { displayRepo.setNightLight(enabled = null, temperature = 3600) }
+  }
+
+  @Test
+  fun errorBannerAutoDismissesAfter5000msAndClearsOnManualDismiss() = runTest {
+    coEvery { displayRepo.setNightLight(enabled = true, temperature = null) } returns
+      MacroResult(success = false, error = "gsettings unavailable")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.toggleNightLight(true)
+    runCurrent()
+    assertEquals("gsettings unavailable", vm.uiState.value.statusMessage)
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertEquals("gsettings unavailable", vm.uiState.value.banner?.message)
+
+    advanceTimeBy(2_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
+
+    // Manual dismiss clears immediately.
+    vm.toggleNightLight(true)
+    runCurrent()
+    assertEquals("gsettings unavailable", vm.uiState.value.banner?.message)
+    vm.dismissBanner()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
   }
 }

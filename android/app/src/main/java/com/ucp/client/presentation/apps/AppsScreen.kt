@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -70,9 +68,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.DesktopApp
+import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.theme.UcpColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.lazy.grid.items as gridItems
 
 private val AppIconBitmapCache = LruCache<String, ImageBitmap>(96)
 
@@ -105,92 +105,84 @@ fun AppsScreen(
       )
     },
   ) { innerPadding ->
-    Column(
+    Box(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding)
-        .padding(horizontal = 18.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+        .padding(innerPadding),
     ) {
-      AppsSearchBar(
-        query = state.searchQuery,
-        onQueryChange = viewModel::onSearchQueryChange,
-      )
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        AppsSearchBar(
+          query = state.searchQuery,
+          onQueryChange = viewModel::onSearchQueryChange,
+        )
 
-      CategoryFilterStrip(
-        selectedCategory = state.selectedCategory,
-        onSelectCategory = viewModel::onSelectCategory,
-      )
+        CategoryFilterStrip(
+          selectedCategory = state.selectedCategory,
+          onSelectCategory = viewModel::onSelectCategory,
+        )
 
-      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        when {
-          state.isLoading && state.catalog.apps.isEmpty() -> {
-            AppsLoadingState()
-          }
-          state.errorMessage.isNotBlank() && state.catalog.apps.isEmpty() -> {
-            AppsErrorState(
-              message = state.errorMessage,
-              onRetry = viewModel::refresh,
-            )
-          }
-          state.filteredApps.isEmpty() -> {
-            AppsEmptyState(
-              query = state.searchQuery,
-              selectedCategory = state.selectedCategory,
-              onClearFilters = viewModel::clearFilters,
-            )
-          }
-          isWideLayout -> {
-            AppsGridContent(
-              state = state,
-              onEnsureIcon = viewModel::ensureIconLoaded,
-              onLaunch = { app ->
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                viewModel.launchApp(app)
-              },
-              onTogglePin = { app ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                viewModel.togglePin(app)
-              },
-            )
-          }
-          else -> {
-            AppsListContent(
-              state = state,
-              onEnsureIcon = viewModel::ensureIconLoaded,
-              onLaunch = { app ->
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                viewModel.launchApp(app)
-              },
-              onTogglePin = { app ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                viewModel.togglePin(app)
-              },
-            )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          when {
+            state.isLoading && state.catalog.apps.isEmpty() -> {
+              AppsLoadingState()
+            }
+            state.errorMessage.isNotBlank() && state.catalog.apps.isEmpty() -> {
+              AppsErrorState(
+                message = state.errorMessage,
+                onRetry = viewModel::refresh,
+              )
+            }
+            state.filteredApps.isEmpty() -> {
+              AppsEmptyState(
+                query = state.searchQuery,
+                selectedCategory = state.selectedCategory,
+                onClearFilters = viewModel::clearFilters,
+              )
+            }
+            isWideLayout -> {
+              AppsGridContent(
+                state = state,
+                onEnsureIcon = viewModel::ensureIconLoaded,
+                onLaunch = { app ->
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                  viewModel.launchApp(app)
+                },
+                onTogglePin = { app ->
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  viewModel.togglePin(app)
+                },
+              )
+            }
+            else -> {
+              AppsListContent(
+                state = state,
+                onEnsureIcon = viewModel::ensureIconLoaded,
+                onLaunch = { app ->
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                  viewModel.launchApp(app)
+                },
+                onTogglePin = { app ->
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  viewModel.togglePin(app)
+                },
+              )
+            }
           }
         }
       }
 
-      val footerError = state.errorMessage.takeIf { it.isNotBlank() && state.catalog.apps.isNotEmpty() }
-      when {
-        footerError != null -> {
-          AppsStatusFooter(
-            message = footerError,
-            isError = true,
-            modifier = Modifier.padding(bottom = 14.dp),
-          )
-        }
-        state.statusMessage.isNotBlank() -> {
-          AppsStatusFooter(
-            message = state.statusMessage,
-            isError = false,
-            modifier = Modifier.padding(bottom = 14.dp),
-          )
-        }
-        else -> {
-          Spacer(modifier = Modifier.height(6.dp))
-        }
-      }
+      UcpFloatingBannerHost(
+        banner = state.banner,
+        onDismiss = viewModel::dismissBanner,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+      )
     }
   }
 }
@@ -385,7 +377,7 @@ private fun AppsListContent(
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(10.dp),
-    contentPadding = PaddingValues(bottom = 12.dp),
+    contentPadding = PaddingValues(bottom = 18.dp),
   ) {
     if (state.showGroupedSections) {
       item(key = "header-favorites") {
@@ -449,7 +441,7 @@ private fun AppsGridContent(
     modifier = Modifier.fillMaxSize(),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
-    contentPadding = PaddingValues(bottom = 12.dp),
+    contentPadding = PaddingValues(bottom = 18.dp),
   ) {
     if (state.showGroupedSections) {
       item(key = "header-favorites", span = { GridItemSpan(maxLineSpan) }) {
@@ -798,41 +790,5 @@ private fun AppsEmptyState(
         )
       }
     }
-  }
-}
-
-@Composable
-private fun AppsStatusFooter(
-  message: String,
-  isError: Boolean = false,
-  modifier: Modifier = Modifier,
-) {
-  Row(
-    modifier = modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
-      .background(if (isError) UcpColors.RoseError.copy(alpha = 0.12f) else UcpColors.SlateSurface)
-      .border(
-        width = 1.dp,
-        color = if (isError) UcpColors.RoseError.copy(alpha = 0.45f) else UcpColors.SlateBorder,
-        shape = RoundedCornerShape(12.dp),
-      )
-      .padding(horizontal = 14.dp, vertical = 9.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .size(6.dp)
-        .clip(CircleShape)
-        .background(if (isError) UcpColors.RoseError else UcpColors.UbuntuCoral),
-    )
-    Text(
-      text = message,
-      style = MaterialTheme.typography.bodySmall,
-      color = if (isError) UcpColors.RoseError else UcpColors.TextSecondary,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
   }
 }

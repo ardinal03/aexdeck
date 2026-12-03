@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -73,6 +72,7 @@ import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.presentation.apps.NativeAppIconBox
+import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import sh.calvin.reorderable.ReorderableItem
@@ -158,104 +158,103 @@ fun DashboardScreen(
       }
     },
   ) { innerPadding ->
-    val contentModifier = Modifier
-      .fillMaxSize()
-      .padding(innerPadding)
-      .padding(horizontal = 18.dp)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      val contentModifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 18.dp)
 
-    if (isWideLayout) {
-      // Landscape / Tablet Stream-Deck layout: scrollable left telemetry + volume + media column, right 3-column key deck
-      Row(
-        modifier = contentModifier.padding(bottom = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        Column(
-          modifier = Modifier.weight(0.95f),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+      if (isWideLayout) {
+        // Landscape / Tablet Stream-Deck layout: scrollable left telemetry + volume + media column, right 3-column key deck
+        Row(
+          modifier = contentModifier.padding(bottom = 14.dp),
+          horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-          SystemControlHeader()
           Column(
-            modifier = Modifier
-              .weight(1f)
-              .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.weight(0.95f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            TelemetryBar(
-              hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
-              lastPingMs = state.lastPingMs,
-              onPing = viewModel::ping,
-              onDisconnect = {
-                onManualDisconnect()
-                viewModel.disconnect()
-              },
+            SystemControlHeader()
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              TelemetryBar(
+                hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
+                lastPingMs = state.lastPingMs,
+                onPing = viewModel::ping,
+                onDisconnect = {
+                  onManualDisconnect()
+                  viewModel.disconnect()
+                },
+              )
+              PeripheralBatteryCard(
+                batteryState = state.batteryState,
+                selectedDeviceId = state.selectedBatteryDeviceId,
+                isRefreshing = state.isRefreshingBattery,
+                onSelectDevice = viewModel::selectBatteryDevice,
+                onRefresh = viewModel::refreshBattery,
+              )
+              VolumeControlCard(
+                volumeState = state.volumeState,
+                audioState = state.audioState,
+                isDraggingVolume = state.isDraggingVolume,
+                onSliderChange = viewModel::onVolumeSliderChange,
+                onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
+                onToggleMute = viewModel::toggleVolumeMute,
+                onToggleMicMute = viewModel::toggleMicMute,
+                onOpenAudioStudio = {
+                  viewModel.exitEditDeckMode()
+                  onOpenAudio()
+                },
+                onRetryUnavailable = viewModel::refreshVolume,
+              )
+              MediaControlCard(
+                mediaState = state.mediaState,
+                artworkBytes = state.mediaArtworkBytes,
+                artworkBytesId = state.mediaArtworkBytesId,
+                pendingSeekSeconds = state.pendingMediaSeekSeconds,
+                seekPulseKey = state.mediaSeekPulseKey,
+                onTogglePlayPause = viewModel::toggleMediaPlayPause,
+                onPrevious = viewModel::mediaPrevious,
+                onNext = viewModel::mediaNext,
+                onRewind10s = viewModel::mediaRewind10s,
+                onForward10s = viewModel::mediaForward10s,
+                onSelectPlayer = viewModel::selectMediaPlayer,
+                onArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
+                onRetryUnavailable = viewModel::refreshMedia,
+              )
+            }
+          }
+
+          Column(
+            modifier = Modifier.weight(1.35f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            DeckHeader(
+              hasPinnedApps = state.hasPinnedApps,
+              isEditMode = state.isEditDeckMode,
+              onToggleEditMode = viewModel::toggleEditDeckMode,
             )
-            PeripheralBatteryCard(
-              batteryState = state.batteryState,
-              selectedDeviceId = state.selectedBatteryDeviceId,
-              isRefreshing = state.isRefreshingBattery,
-              onSelectDevice = viewModel::selectBatteryDevice,
-              onRefresh = viewModel::refreshBattery,
-            )
-            VolumeControlCard(
-              volumeState = state.volumeState,
-              audioState = state.audioState,
-              isDraggingVolume = state.isDraggingVolume,
-              onSliderChange = viewModel::onVolumeSliderChange,
-              onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
-              onToggleMute = viewModel::toggleVolumeMute,
-              onToggleMicMute = viewModel::toggleMicMute,
-              onOpenAudioStudio = {
-                viewModel.exitEditDeckMode()
-                onOpenAudio()
-              },
-              onRetryUnavailable = viewModel::refreshVolume,
-            )
-            MediaControlCard(
-              mediaState = state.mediaState,
-              artworkBytes = state.mediaArtworkBytes,
-              artworkBytesId = state.mediaArtworkBytesId,
-              pendingSeekSeconds = state.pendingMediaSeekSeconds,
-              seekPulseKey = state.mediaSeekPulseKey,
-              onTogglePlayPause = viewModel::toggleMediaPlayPause,
-              onPrevious = viewModel::mediaPrevious,
-              onNext = viewModel::mediaNext,
-              onRewind10s = viewModel::mediaRewind10s,
-              onForward10s = viewModel::mediaForward10s,
-              onSelectPlayer = viewModel::selectMediaPlayer,
-              onArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
-              onRetryUnavailable = viewModel::refreshMedia,
+            ReorderableMacroGrid(
+              tiles = state.macroTiles,
+              appIconBytesById = state.appIconBytesById,
+              columns = 3,
+              executingTileId = state.executingTileId,
+              isEditMode = state.isEditDeckMode,
+              onExecute = handleTileClick,
+              onReorder = viewModel::reorderTiles,
+              modifier = Modifier.weight(1f),
             )
           }
-          StatusFooterPill(message = state.lastMessage)
         }
-
-        Column(
-          modifier = Modifier.weight(1.35f),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          DeckHeader(
-            hasPinnedApps = state.hasPinnedApps,
-            isEditMode = state.isEditDeckMode,
-            onToggleEditMode = viewModel::toggleEditDeckMode,
-          )
-          ReorderableMacroGrid(
-            tiles = state.macroTiles,
-            appIconBytesById = state.appIconBytesById,
-            columns = 3,
-            executingTileId = state.executingTileId,
-            isEditMode = state.isEditDeckMode,
-            onExecute = handleTileClick,
-            onReorder = viewModel::reorderTiles,
-            modifier = Modifier.weight(1f),
-          )
-        }
-      }
-    } else {
-      // Portrait compact layout: unified scroll (telemetry -> full-width volume -> full-width media -> 2-col macro grid)
-      Column(
-        modifier = contentModifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
+      } else {
+        // Portrait compact layout: unified scroll (telemetry -> full-width volume -> full-width media -> 2-col macro grid)
         PortraitDashboardGrid(
           state = state,
           hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
@@ -286,14 +285,17 @@ fun DashboardScreen(
           onExecuteTile = handleTileClick,
           onReorderTiles = viewModel::reorderTiles,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
-          modifier = Modifier.weight(1f),
-        )
-
-        StatusFooterPill(
-          message = state.lastMessage,
-          modifier = Modifier.padding(bottom = 14.dp),
+          modifier = contentModifier,
         )
       }
+
+      UcpFloatingBannerHost(
+        banner = state.banner,
+        onDismiss = viewModel::dismissBanner,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+      )
     }
   }
 }
@@ -482,7 +484,7 @@ private fun PortraitDashboardGrid(
     columns = GridCells.Fixed(2),
     state = lazyGridState,
     modifier = modifier.fillMaxWidth(),
-    contentPadding = PaddingValues(bottom = 8.dp),
+    contentPadding = PaddingValues(bottom = 18.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -785,37 +787,6 @@ private fun MacroKeyTile(
         )
       }
     }
-  }
-}
-
-@Composable
-private fun StatusFooterPill(
-  message: String,
-  modifier: Modifier = Modifier,
-) {
-  Row(
-    modifier = modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
-      .padding(horizontal = 14.dp, vertical = 9.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .size(6.dp)
-        .clip(CircleShape)
-        .background(UcpColors.UbuntuCoral),
-    )
-    Text(
-      text = message,
-      style = MaterialTheme.typography.bodySmall,
-      color = UcpColors.TextSecondary,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
   }
 }
 

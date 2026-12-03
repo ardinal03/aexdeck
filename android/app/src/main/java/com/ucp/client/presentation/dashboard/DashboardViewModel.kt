@@ -40,6 +40,9 @@ import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
+import com.ucp.client.presentation.common.BannerSeverity
+import com.ucp.client.presentation.common.InAppBanner
+import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -76,7 +79,8 @@ data class DashboardUiState(
   val appIconBytesById: Map<String, ByteArray> = emptyMap(),
   val lastPingMs: Long? = null,
   val executingTileId: String? = null,
-  val lastMessage: String = "Connected",
+  val lastMessage: String = "",
+  val banner: InAppBanner? = null,
 ) {
   val hasPinnedApps: Boolean
     get() = macroTiles.any { it.isPinnedApp }
@@ -104,7 +108,8 @@ data class DashboardUiState(
       mapsContentEquals(appIconBytesById, other.appIconBytesById) &&
       lastPingMs == other.lastPingMs &&
       executingTileId == other.executingTileId &&
-      lastMessage == other.lastMessage
+      lastMessage == other.lastMessage &&
+      banner == other.banner
   }
 
   override fun hashCode(): Int {
@@ -129,6 +134,7 @@ data class DashboardUiState(
     result = 31 * result + (lastPingMs?.hashCode() ?: 0)
     result = 31 * result + (executingTileId?.hashCode() ?: 0)
     result = 31 * result + lastMessage.hashCode()
+    result = 31 * result + (banner?.hashCode() ?: 0)
     return result
   }
 }
@@ -200,6 +206,19 @@ class DashboardViewModel @Inject constructor(
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
+  private val bannerController = InAppBannerController(viewModelScope) { banner ->
+    _uiState.update { current ->
+      current.copy(
+        banner = banner,
+        lastMessage = banner?.message.orEmpty(),
+      )
+    }
+  }
+
+  fun dismissBanner() {
+    bannerController.dismiss()
+  }
+
   private var volumeDispatchJob: Job? = null
   private var volumeSettleJob: Job? = null
   private var muteToggleJob: Job? = null
@@ -249,6 +268,7 @@ class DashboardViewModel @Inject constructor(
         if (state !is ConnectionState.Connected) {
           resetVolumeInteractionState()
           resetMediaInteractionState()
+          bannerController.dismiss()
           appsRepository.clearSessionCache()
         }
         _uiState.update { current ->
@@ -403,9 +423,12 @@ class DashboardViewModel @Inject constructor(
               } else {
                 current.batteryState
               },
-              lastMessage = result.error.ifBlank { "Unable to refresh battery status" },
             )
           }
+          bannerController.show(
+            message = result.error.ifBlank { "Unable to refresh battery status" },
+            severity = BannerSeverity.ERROR,
+          )
         }
       } finally {
         _uiState.update { it.copy(isRefreshingBattery = false) }
@@ -429,14 +452,17 @@ class DashboardViewModel @Inject constructor(
   fun toggleMicMute() {
     viewModelScope.launch {
       val res = toggleMicMuteUseCase()
-      _uiState.update { current ->
-        val message = if (res.success) {
-          val muted = audioRepository.audioState.value.micMuted
-          if (muted) "Microphone muted" else "Microphone unmuted"
-        } else {
-          res.error.ifBlank { "Unable to toggle microphone mute" }
-        }
-        current.copy(lastMessage = message)
+      if (res.success) {
+        val muted = audioRepository.audioState.value.micMuted
+        bannerController.show(
+          message = if (muted) "Microphone muted" else "Microphone unmuted",
+          severity = BannerSeverity.SUCCESS,
+        )
+      } else {
+        bannerController.show(
+          message = res.error.ifBlank { "Unable to toggle microphone mute" },
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -495,7 +521,10 @@ class DashboardViewModel @Inject constructor(
     if (!tile.isPinnedApp) return
     viewModelScope.launch {
       unpinAppTileUseCase(tile.desktopId)
-      _uiState.update { it.copy(lastMessage = "Unpinned ${tile.title}") }
+      bannerController.show(
+        message = "Unpinned ${tile.title}",
+        severity = BannerSeverity.INFO,
+      )
     }
   }
 
@@ -520,19 +549,21 @@ class DashboardViewModel @Inject constructor(
   fun ping() {
     viewModelScope.launch {
       val result = pingHostUseCase()
-      _uiState.update { current ->
-        result.fold(
-          onSuccess = { rttMs ->
-            current.copy(
-              lastPingMs = rttMs,
-              lastMessage = "Pong received (${rttMs} ms)",
-            )
-          },
-          onFailure = { err ->
-            current.copy(lastMessage = "Ping failed: ${err.message}")
-          },
-        )
-      }
+      result.fold(
+        onSuccess = { rttMs ->
+          _uiState.update { it.copy(lastPingMs = rttMs) }
+          bannerController.show(
+            message = "Pong received (${rttMs} ms)",
+            severity = BannerSeverity.SUCCESS,
+          )
+        },
+        onFailure = { err ->
+          bannerController.show(
+            message = "Ping failed: ${err.message}",
+            severity = BannerSeverity.ERROR,
+          )
+        },
+      )
     }
   }
 
@@ -547,7 +578,10 @@ class DashboardViewModel @Inject constructor(
 
   fun executeTile(tile: MacroTile) {
     if (!tile.enabled || tile.action.isBlank()) {
-      _uiState.update { it.copy(lastMessage = "${tile.title} is coming soon") }
+      bannerController.show(
+        message = "${tile.title} is coming soon",
+        severity = BannerSeverity.INFO,
+      )
       return
     }
     if (_uiState.value.executingTileId != null) return
@@ -562,26 +596,24 @@ class DashboardViewModel @Inject constructor(
             "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
           else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
         }
-        _uiState.update {
-          it.copy(
-            executingTileId = null,
-            lastMessage = message,
-          )
-        }
+        _uiState.update { it.copy(executingTileId = null) }
+        bannerController.show(
+          message = message,
+          severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+        )
         return@launch
       }
 
       val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
-      _uiState.update {
-        it.copy(
-          executingTileId = null,
-          lastMessage = if (res.success) {
-            "${tile.title} executed"
-          } else {
-            "${tile.title} failed: ${res.error}"
-          },
-        )
-      }
+      _uiState.update { it.copy(executingTileId = null) }
+      bannerController.show(
+        message = if (res.success) {
+          "${tile.title} executed"
+        } else {
+          "${tile.title} failed: ${res.error}"
+        },
+        severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+      )
     }
   }
 
@@ -661,7 +693,10 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       val res = toggleMediaPlayPauseUseCase()
       if (!res.success) {
-        _uiState.update { it.copy(lastMessage = "Media play/pause failed: ${res.error}") }
+        bannerController.show(
+          message = "Media play/pause failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -674,7 +709,10 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       val res = mediaNextUseCase()
       if (!res.success) {
-        _uiState.update { it.copy(lastMessage = "Next track failed: ${res.error}") }
+        bannerController.show(
+          message = "Next track failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -687,7 +725,10 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       val res = mediaPreviousUseCase()
       if (!res.success) {
-        _uiState.update { it.copy(lastMessage = "Previous track failed: ${res.error}") }
+        bannerController.show(
+          message = "Previous track failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -747,7 +788,10 @@ class DashboardViewModel @Inject constructor(
           queuedSeekDeltaSec = 0
           val res = mediaSeekRelativeUseCase(batchSec.toLong() * 1_000_000L)
           if (!res.success && connectionRepository.connectionState.value is ConnectionState.Connected) {
-            _uiState.update { it.copy(lastMessage = "Seek failed: ${res.error}") }
+            bannerController.show(
+              message = "Seek failed: ${res.error}",
+              severity = BannerSeverity.ERROR,
+            )
           }
         }
       } finally {
@@ -795,7 +839,10 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       val res = selectMediaPlayerUseCase(playerId)
       if (!res.success) {
-        _uiState.update { it.copy(lastMessage = "Switch player failed: ${res.error}") }
+        bannerController.show(
+          message = "Switch player failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -952,7 +999,10 @@ class DashboardViewModel @Inject constructor(
       if (generation != interactionGeneration) return@launch
       if (!res.success) {
         isVolumeInteractionLocked = false
-        _uiState.update { it.copy(lastMessage = "Volume toggle failed: ${res.error}") }
+        bannerController.show(
+          message = "Volume toggle failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
         refreshVolume()
       } else {
         val remote = macroRepository.volumeState.value

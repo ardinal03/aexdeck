@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,6 +64,7 @@ import com.ucp.client.domain.model.AudioAppStream
 import com.ucp.client.domain.model.AudioSink
 import com.ucp.client.domain.model.AudioSource
 import com.ucp.client.domain.model.AudioState
+import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlin.math.roundToInt
@@ -104,20 +103,62 @@ fun AudioScreen(
       )
     },
   ) { innerPadding ->
-    val contentModifier = Modifier
-      .fillMaxSize()
-      .padding(innerPadding)
-      .padding(horizontal = 18.dp)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      val contentModifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 18.dp)
 
-    if (isWideLayout) {
-      Row(
-        modifier = contentModifier.padding(bottom = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
+      if (isWideLayout) {
+        Row(
+          modifier = contentModifier.padding(bottom = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            OutputDevicesSection(
+              sinks = state.audioState.sinks,
+              switchingSinkName = state.switchingSinkName,
+              onSelectSink = viewModel::selectOutputSink,
+            )
+            MicrophoneSection(
+              audioState = state.audioState,
+              switchingSourceName = state.switchingSourceName,
+              onToggleMicMute = viewModel::toggleMicMute,
+              onMicVolumeChange = viewModel::onMicVolumeChange,
+              onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
+              onSelectSource = viewModel::selectInputSource,
+            )
+          }
+
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            AppMixerSection(
+              streams = state.audioState.appStreams,
+              sinks = state.audioState.sinks,
+              onAppVolumeChange = viewModel::onAppVolumeChange,
+              onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
+              onToggleAppMute = viewModel::toggleAppMute,
+              onMoveAppToSink = viewModel::moveAppToSink,
+            )
+          }
+        }
+      } else {
         Column(
-          modifier = Modifier
-            .weight(1f)
-            .verticalScroll(rememberScrollState()),
+          modifier = contentModifier
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 18.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           OutputDevicesSection(
@@ -133,14 +174,6 @@ fun AudioScreen(
             onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
             onSelectSource = viewModel::selectInputSource,
           )
-        }
-
-        Column(
-          modifier = Modifier
-            .weight(1f)
-            .verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
           AppMixerSection(
             streams = state.audioState.appStreams,
             sinks = state.audioState.sinks,
@@ -149,43 +182,16 @@ fun AudioScreen(
             onToggleAppMute = viewModel::toggleAppMute,
             onMoveAppToSink = viewModel::moveAppToSink,
           )
-          if (state.statusMessage.isNotBlank()) {
-            AudioStatusBanner(message = state.statusMessage)
-          }
         }
       }
-    } else {
-      Column(
-        modifier = contentModifier
-          .verticalScroll(rememberScrollState())
-          .padding(bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-      ) {
-        OutputDevicesSection(
-          sinks = state.audioState.sinks,
-          switchingSinkName = state.switchingSinkName,
-          onSelectSink = viewModel::selectOutputSink,
-        )
-        MicrophoneSection(
-          audioState = state.audioState,
-          switchingSourceName = state.switchingSourceName,
-          onToggleMicMute = viewModel::toggleMicMute,
-          onMicVolumeChange = viewModel::onMicVolumeChange,
-          onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
-          onSelectSource = viewModel::selectInputSource,
-        )
-        AppMixerSection(
-          streams = state.audioState.appStreams,
-          sinks = state.audioState.sinks,
-          onAppVolumeChange = viewModel::onAppVolumeChange,
-          onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
-          onToggleAppMute = viewModel::toggleAppMute,
-          onMoveAppToSink = viewModel::moveAppToSink,
-        )
-        if (state.statusMessage.isNotBlank()) {
-          AudioStatusBanner(message = state.statusMessage)
-        }
-      }
+
+      UcpFloatingBannerHost(
+        banner = state.banner,
+        onDismiss = viewModel::dismissBanner,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+      )
     }
   }
 }
@@ -859,33 +865,5 @@ private fun AppStreamCard(
         }
       }
     }
-  }
-}
-
-@Composable
-private fun AudioStatusBanner(message: String) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
-      .padding(horizontal = 14.dp, vertical = 9.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .size(6.dp)
-        .clip(CircleShape)
-        .background(UcpColors.UbuntuCoral),
-    )
-    Text(
-      text = message,
-      style = MaterialTheme.typography.bodySmall,
-      color = UcpColors.TextSecondary,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
   }
 }

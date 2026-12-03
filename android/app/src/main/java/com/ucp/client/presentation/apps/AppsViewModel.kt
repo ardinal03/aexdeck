@@ -14,6 +14,9 @@ import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.PinAppTileUseCase
 import com.ucp.client.domain.usecase.RefreshAppsUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
+import com.ucp.client.presentation.common.BannerSeverity
+import com.ucp.client.presentation.common.InAppBanner
+import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +37,7 @@ data class AppsUiState(
   val isRefreshing: Boolean = false,
   val errorMessage: String = "",
   val statusMessage: String = "",
+  val banner: InAppBanner? = null,
 ) {
   val filteredApps: List<DesktopApp>
     get() = filterAndSortApps(
@@ -119,7 +123,33 @@ class AppsViewModel @Inject constructor(
   )
   val uiState: StateFlow<AppsUiState> = _uiState.asStateFlow()
 
+  private val bannerController = InAppBannerController(viewModelScope) { banner ->
+    _uiState.update { current ->
+      when {
+        banner == null -> current.copy(
+          banner = null,
+          statusMessage = "",
+          errorMessage = if (current.catalog.apps.isEmpty()) current.errorMessage else "",
+        )
+        banner.severity == BannerSeverity.ERROR -> current.copy(
+          banner = banner,
+          statusMessage = "",
+          errorMessage = banner.message,
+        )
+        else -> current.copy(
+          banner = banner,
+          statusMessage = banner.message,
+          errorMessage = "",
+        )
+      }
+    }
+  }
+
   private val activeIconJobs = HashMap<String, Job>()
+
+  fun dismissBanner() {
+    bannerController.dismiss()
+  }
 
   init {
     viewModelScope.launch {
@@ -164,11 +194,18 @@ class AppsViewModel @Inject constructor(
           _uiState.update { it.copy(isLoading = false, errorMessage = "") }
         },
         onFailure = { err ->
-          _uiState.update {
-            it.copy(
-              isLoading = false,
-              errorMessage = err.message ?: "Unable to load Ubuntu applications",
-            )
+          val msg = err.message ?: "Unable to load Ubuntu applications"
+          if (_uiState.value.catalog.apps.isEmpty()) {
+            bannerController.dismiss()
+            _uiState.update {
+              it.copy(
+                isLoading = false,
+                errorMessage = msg,
+              )
+            }
+          } else {
+            _uiState.update { it.copy(isLoading = false) }
+            bannerController.show(msg, BannerSeverity.ERROR)
           }
         },
       )
@@ -179,22 +216,26 @@ class AppsViewModel @Inject constructor(
     if (_uiState.value.isRefreshing) return
     viewModelScope.launch {
       _uiState.update { it.copy(isRefreshing = true, errorMessage = "") }
+      if (_uiState.value.banner?.severity == BannerSeverity.ERROR) {
+        bannerController.dismiss()
+      }
       try {
         val result = refreshAppsUseCase()
         result.fold(
           onSuccess = { catalog ->
-            _uiState.update {
-              it.copy(
-                errorMessage = "",
-                statusMessage = "Found ${catalog.apps.size} Ubuntu apps",
-              )
-            }
+            _uiState.update { it.copy(errorMessage = "") }
+            bannerController.show(
+              message = "Found ${catalog.apps.size} Ubuntu apps",
+              severity = BannerSeverity.INFO,
+            )
           },
           onFailure = { err ->
-            _uiState.update {
-              it.copy(
-                errorMessage = err.message ?: "Failed to refresh Ubuntu apps",
-              )
+            val msg = err.message ?: "Failed to refresh Ubuntu apps"
+            if (_uiState.value.catalog.apps.isEmpty()) {
+              bannerController.dismiss()
+              _uiState.update { it.copy(errorMessage = msg) }
+            } else {
+              bannerController.show(msg, BannerSeverity.ERROR)
             }
           },
         )
@@ -258,13 +299,15 @@ class AppsViewModel @Inject constructor(
           null
         }
         val label = parsed?.name?.ifBlank { app.name } ?: app.name
-        _uiState.update {
-          it.copy(
-            statusMessage = if (result.success) {
-              "Launched $label"
-            } else {
-              "Launch failed: ${result.error.ifBlank { "Unable to start $label" }}"
-            },
+        if (result.success) {
+          bannerController.show(
+            message = "Launched $label",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = "Launch failed: ${result.error.ifBlank { "Unable to start $label" }}",
+            severity = BannerSeverity.ERROR,
           )
         }
       } finally {
@@ -278,10 +321,16 @@ class AppsViewModel @Inject constructor(
     viewModelScope.launch {
       if (currentlyPinned) {
         unpinAppTileUseCase(app.desktopId)
-        _uiState.update { it.copy(statusMessage = "Unpinned ${app.name} from Macro Deck") }
+        bannerController.show(
+          message = "Unpinned ${app.name} from Macro Deck",
+          severity = BannerSeverity.INFO,
+        )
       } else {
         pinAppTileUseCase(app)
-        _uiState.update { it.copy(statusMessage = "Pinned ${app.name} to Macro Deck") }
+        bannerController.show(
+          message = "Pinned ${app.name} to Macro Deck",
+          severity = BannerSeverity.SUCCESS,
+        )
       }
     }
   }

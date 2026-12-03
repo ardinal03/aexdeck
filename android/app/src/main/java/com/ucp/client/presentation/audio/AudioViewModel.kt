@@ -16,6 +16,9 @@ import com.ucp.client.domain.usecase.SetDefaultSinkUseCase
 import com.ucp.client.domain.usecase.SetDefaultSourceUseCase
 import com.ucp.client.domain.usecase.SetMicVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
+import com.ucp.client.presentation.common.BannerSeverity
+import com.ucp.client.presentation.common.InAppBanner
+import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -35,6 +38,7 @@ data class AudioUiState(
   val switchingSinkName: String? = null,
   val switchingSourceName: String? = null,
   val statusMessage: String = "",
+  val banner: InAppBanner? = null,
 )
 
 @HiltViewModel
@@ -55,6 +59,19 @@ class AudioViewModel @Inject constructor(
     AudioUiState(audioState = audioRepository.audioState.value),
   )
   val uiState: StateFlow<AudioUiState> = _uiState.asStateFlow()
+
+  private val bannerController = InAppBannerController(viewModelScope) { banner ->
+    _uiState.update { current ->
+      current.copy(
+        banner = banner,
+        statusMessage = banner?.message.orEmpty(),
+      )
+    }
+  }
+
+  fun dismissBanner() {
+    bannerController.dismiss()
+  }
 
   private var micVolumeJob: Job? = null
   private var micWakeSignal: CompletableDeferred<Unit>? = null
@@ -98,7 +115,10 @@ class AudioViewModel @Inject constructor(
       try {
         val res = refreshAudioStateUseCase()
         if (!res.success) {
-          _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Unable to refresh audio state" }) }
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to refresh audio state" },
+            severity = BannerSeverity.ERROR,
+          )
         }
       } finally {
         _uiState.update { it.copy(isRefreshing = false) }
@@ -112,13 +132,15 @@ class AudioViewModel @Inject constructor(
       _uiState.update { it.copy(switchingSinkName = sink.name) }
       try {
         val res = setDefaultSinkUseCase(sinkName = sink.name, moveStreams = true)
-        _uiState.update {
-          it.copy(
-            statusMessage = if (res.success) {
-              "Output switched to ${sink.description}"
-            } else {
-              res.error.ifBlank { "Failed to switch output" }
-            },
+        if (res.success) {
+          bannerController.show(
+            message = "Output switched to ${sink.description}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to switch output" },
+            severity = BannerSeverity.ERROR,
           )
         }
       } finally {
@@ -134,13 +156,15 @@ class AudioViewModel @Inject constructor(
       _uiState.update { it.copy(switchingSourceName = source.name) }
       try {
         val res = setDefaultSourceUseCase(sourceName = source.name, moveStreams = true)
-        _uiState.update {
-          it.copy(
-            statusMessage = if (res.success) {
-              "Microphone switched to ${source.description}"
-            } else {
-              res.error.ifBlank { "Failed to switch microphone" }
-            },
+        if (res.success) {
+          bannerController.show(
+            message = "Microphone switched to ${source.description}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to switch microphone" },
+            severity = BannerSeverity.ERROR,
           )
         }
       } finally {
@@ -154,7 +178,10 @@ class AudioViewModel @Inject constructor(
     viewModelScope.launch {
       val res = toggleMicMuteUseCase()
       if (!res.success) {
-        _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to toggle mic mute" }) }
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to toggle mic mute" },
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -240,7 +267,10 @@ class AudioViewModel @Inject constructor(
     viewModelScope.launch {
       val res = setAppMuteUseCase(streamId = stream.id, muted = !stream.muted)
       if (!res.success) {
-        _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to toggle ${stream.appName} mute" }) }
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to toggle ${stream.appName} mute" },
+          severity = BannerSeverity.ERROR,
+        )
       }
     }
   }
@@ -249,13 +279,15 @@ class AudioViewModel @Inject constructor(
     if (stream.sinkName == sink.name) return
     viewModelScope.launch {
       val res = moveAppSinkUseCase(streamId = stream.id, sinkName = sink.name)
-      _uiState.update {
-        it.copy(
-          statusMessage = if (res.success) {
-            "Routed ${stream.appName} to ${sink.description}"
-          } else {
-            res.error.ifBlank { "Failed to route ${stream.appName}" }
-          },
+      if (res.success) {
+        bannerController.show(
+          message = "Routed ${stream.appName} to ${sink.description}",
+          severity = BannerSeverity.SUCCESS,
+        )
+      } else {
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to route ${stream.appName}" },
+          severity = BannerSeverity.ERROR,
         )
       }
     }
@@ -274,11 +306,16 @@ class AudioViewModel @Inject constructor(
             if (res.success) {
               lastSentMicVolume = target
               lastFailed = false
-              _uiState.update { it.copy(statusMessage = "") }
+              if (_uiState.value.banner?.severity == BannerSeverity.ERROR) {
+                bannerController.dismiss()
+              }
             } else {
               lastSentMicVolume = null
               lastFailed = true
-              _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to update mic gain" }) }
+              bannerController.show(
+                message = res.error.ifBlank { "Failed to update mic gain" },
+                severity = BannerSeverity.ERROR,
+              )
             }
           }
           if (isDraggingMic) {
@@ -352,12 +389,17 @@ class AudioViewModel @Inject constructor(
             if (res.success) {
               lastSentAppVolumes[streamId] = target
               lastFailed = false
-              _uiState.update { it.copy(statusMessage = "") }
+              if (_uiState.value.banner?.severity == BannerSeverity.ERROR) {
+                bannerController.dismiss()
+              }
             } else {
               lastSentAppVolumes.remove(streamId)
               lastFailed = true
               val appName = pendingAppNames[streamId].orEmpty().ifBlank { "app" }
-              _uiState.update { it.copy(statusMessage = res.error.ifBlank { "Failed to update $appName volume" }) }
+              bannerController.show(
+                message = res.error.ifBlank { "Failed to update $appName volume" },
+                severity = BannerSeverity.ERROR,
+              )
             }
           }
           if (isDraggingAppStream.contains(streamId)) {

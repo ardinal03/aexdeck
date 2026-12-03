@@ -15,23 +15,25 @@ import com.ucp.client.domain.usecase.SetDefaultSinkUseCase
 import com.ucp.client.domain.usecase.SetDefaultSourceUseCase
 import com.ucp.client.domain.usecase.SetMicVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
+import com.ucp.client.presentation.common.BannerSeverity
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -106,14 +108,26 @@ class AudioViewModelTest {
     advanceUntilIdle()
 
     vm.selectOutputSink(budsSink)
-    advanceUntilIdle()
+    runCurrent()
     coVerify(exactly = 1) { audioRepo.setDefaultSink("buds_sink", true) }
     assertEquals("Output switched to Galaxy Buds3 FE", vm.uiState.value.statusMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
 
     vm.moveAppToSink(chromeStream, budsSink)
-    advanceUntilIdle()
+    runCurrent()
     coVerify(exactly = 1) { audioRepo.moveAppSink(100, "buds_sink") }
     assertEquals("Routed Google Chrome to Galaxy Buds3 FE", vm.uiState.value.statusMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
   }
 
   @Test
@@ -215,11 +229,22 @@ class AudioViewModelTest {
     vm.onAppVolumeChange(chromeStream, 30)
     assertEquals(30, vm.uiState.value.audioState.appStreams.first().volume)
     vm.onAppVolumeChangeFinished(chromeStream, 30)
-    advanceUntilIdle()
+    runCurrent()
 
     assertEquals(70, vm.uiState.value.audioState.appStreams.first().volume)
     assertEquals("pactl busy", vm.uiState.value.statusMessage)
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
     coVerify(exactly = 1) { audioRepo.setAppVolume(100, 30) }
+
+    // Error banner stays visible at 3000ms and auto-dismisses at 5000ms.
+    advanceTimeBy(3_000L)
+    runCurrent()
+    assertEquals("pactl busy", vm.uiState.value.banner?.message)
+
+    advanceTimeBy(2_000L)
+    runCurrent()
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
 
     // Retrying the exact same value 30 must dispatch again and succeed.
     vm.onAppVolumeChangeFinished(chromeStream, 30)
