@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`.
 
 ## Handshake & Mutual Authentication
 
@@ -81,6 +81,9 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     - `display_refresh` — re-reads monitors, built-in backlight, external DDC/CI brightness, and Night Light state; broadcasts and returns fresh `display_state`.
     - `display_set_brightness` (`{"display_id":"builtin:eDP-1","brightness":70}` or `{"target":"all","brightness":40}`) — sets brightness (`0..100`) for one display or all controllable displays; broadcasts and returns updated `display_state`.
     - `display_set_night_light` (`{"enabled":true,"temperature":2700}`) — toggles GNOME Night Light (with immediate daytime activation/restore) and/or sets color temperature (`1700..6500`); broadcasts and returns updated `display_state`.
+  - Battery actions:
+    - `battery_get` — returns current cached `battery_state` JSON in `output`.
+    - `battery_refresh` — re-checks BlueZ `Experimental` config, performs best-effort UPower refresh, re-reads UPower + BlueZ battery state, broadcasts and returns fresh `battery_state`.
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**
@@ -135,6 +138,37 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
       "temperature": 2700,
       "min_temperature": 1700,
       "max_temperature": 6500
+    }
+  }
+  ```
+- **`battery_state` (Host → Client push):**
+  Sent on session start and System D-Bus UPower/BlueZ events (`DeviceAdded`, `DeviceRemoved`, `InterfacesAdded`, `InterfacesRemoved`, `PropertiesChanged`):
+  ```json
+  {
+    "available": true,
+    "devices": [
+      {
+        "id": "upower:BAT0",
+        "name": "Laptop",
+        "category": "laptop",
+        "connection_type": "internal",
+        "is_host_battery": true,
+        "percentage": 100,
+        "is_coarse": false,
+        "coarse_level": "",
+        "state": "fully_charged",
+        "warning_level": "none",
+        "time_to_empty_sec": 0,
+        "time_to_full_sec": 0,
+        "capacity_percent": 100,
+        "updated_at": 1796290314,
+        "source": "upower"
+      }
+    ],
+    "bluez_hint": {
+      "show": false,
+      "experimental_enabled": false,
+      "missing_devices": []
     }
   }
   ```

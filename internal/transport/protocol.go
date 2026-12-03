@@ -14,6 +14,7 @@ const (
 	TypeVolumeState   = "volume_state"
 	TypeMediaState    = "media_state"
 	TypeDisplayState  = "display_state"
+	TypeBatteryState  = "battery_state"
 )
 
 const (
@@ -138,4 +139,34 @@ type DisplayStatePayload struct {
 	Available  bool                   `json:"available"`
 	Displays   []DisplayInfoPayload   `json:"displays"`
 	NightLight NightLightStatePayload `json:"night_light"`
+}
+
+type BatteryDevicePayload struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Category        string `json:"category"`
+	ConnectionType  string `json:"connection_type"`
+	IsHostBattery   bool   `json:"is_host_battery"`
+	Percentage      int    `json:"percentage"`
+	IsCoarse        bool   `json:"is_coarse"`
+	CoarseLevel     string `json:"coarse_level,omitempty"`
+	State           string `json:"state"`
+	WarningLevel    string `json:"warning_level"`
+	TimeToEmptySec  int64  `json:"time_to_empty_sec"`
+	TimeToFullSec   int64  `json:"time_to_full_sec"`
+	CapacityPercent int    `json:"capacity_percent"`
+	UpdatedAt       int64  `json:"updated_at"`
+	Source          string `json:"source"`
+}
+
+type BlueZBatteryHintPayload struct {
+	Show                bool     `json:"show"`
+	ExperimentalEnabled bool     `json:"experimental_enabled"`
+	MissingDevices      []string `json:"missing_devices"`
+}
+
+type BatteryStatePayload struct {
+	Available bool                    `json:"available"`
+	Devices   []BatteryDevicePayload  `json:"devices"`
+	BlueZHint BlueZBatteryHintPayload `json:"bluez_hint"`
 }

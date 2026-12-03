@@ -1,5 +1,10 @@
 package com.ucp.client.presentation.dashboard
 
+import com.ucp.client.domain.model.BatteryDevice
+import com.ucp.client.domain.model.BatteryPowerState
+import com.ucp.client.domain.model.BatteryState
+import com.ucp.client.domain.model.BatteryWarningLevel
+import com.ucp.client.domain.model.BlueZBatteryHint
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
@@ -10,17 +15,20 @@ import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
 import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
 import com.ucp.client.domain.usecase.PingHostUseCase
+import com.ucp.client.domain.usecase.RefreshBatteryStateUseCase
 import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
@@ -59,12 +67,14 @@ class DashboardViewModelTest {
   private lateinit var volumeFlow: MutableStateFlow<VolumeState>
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
   private lateinit var displayFlow: MutableStateFlow<DisplayState>
+  private lateinit var batteryFlow: MutableStateFlow<BatteryState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
   private lateinit var macroRepo: MacroRepository
   private lateinit var mediaRepo: MediaRepository
   private lateinit var displayRepo: DisplayRepository
+  private lateinit var batteryRepo: BatteryRepository
 
   @Before
   fun setUp() {
@@ -75,6 +85,7 @@ class DashboardViewModelTest {
     volumeFlow = MutableStateFlow(VolumeState(volume = 60, muted = false, available = true, lastNonZeroVolume = 60, synced = true))
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
     displayFlow = MutableStateFlow(DisplayState(available = true, synced = true))
+    batteryFlow = MutableStateFlow(BatteryState(available = true, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
@@ -86,6 +97,7 @@ class DashboardViewModelTest {
     macroRepo = mockk(relaxed = true)
     mediaRepo = mockk(relaxed = true)
     displayRepo = mockk(relaxed = true)
+    batteryRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
@@ -93,7 +105,10 @@ class DashboardViewModelTest {
     every { macroRepo.observeMacroTiles() } returns tilesFlow
     every { mediaRepo.mediaState } returns mediaFlow
     every { displayRepo.displayState } returns displayFlow
+    every { batteryRepo.batteryState } returns batteryFlow
     coEvery { displayRepo.getDisplay() } returns MacroResult(success = true)
+    coEvery { batteryRepo.getBattery() } returns MacroResult(success = true)
+    coEvery { batteryRepo.refreshBattery() } returns MacroResult(success = true)
     coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
     coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.toggleMute() } returns MacroResult(success = true)
@@ -116,6 +131,7 @@ class DashboardViewModelTest {
     macroRepository = macroRepo,
     mediaRepository = mediaRepo,
     displayRepository = displayRepo,
+    batteryRepository = batteryRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
@@ -130,6 +146,8 @@ class DashboardViewModelTest {
     selectMediaPlayerUseCase = SelectMediaPlayerUseCase(mediaRepo),
     getMediaArtworkUseCase = GetMediaArtworkUseCase(mediaRepo),
     getDisplayStateUseCase = GetDisplayStateUseCase(displayRepo),
+    getBatteryStateUseCase = GetBatteryStateUseCase(batteryRepo),
+    refreshBatteryStateUseCase = RefreshBatteryStateUseCase(batteryRepo),
   )
 
   @Test
@@ -603,5 +621,78 @@ class DashboardViewModelTest {
     advanceUntilIdle()
     coVerify(exactly = 1) { mediaRepo.getArtwork("remote-hash") }
     assertEquals("remote-hash", vm.uiState.value.mediaArtworkBytesId)
+  }
+
+  @Test
+  fun batterySelectionTogglesAndAutoCollapsesWhenDeviceDisconnects() = runTest(testDispatcher) {
+    val laptop = BatteryDevice(
+      id = "upower:BAT0",
+      name = "Laptop",
+      category = "laptop",
+      connectionType = "internal",
+      isHostBattery = true,
+      percentage = 95,
+      powerState = BatteryPowerState.FULLY_CHARGED,
+    )
+    val buds = BatteryDevice(
+      id = "bt:78:c1:1d:c0:83:4c",
+      name = "Galaxy Buds3 FE",
+      category = "headset",
+      connectionType = "bluetooth",
+      percentage = 18,
+      powerState = BatteryPowerState.DISCHARGING,
+      warningLevel = BatteryWarningLevel.LOW,
+    )
+    batteryFlow.value = BatteryState(
+      available = true,
+      devices = listOf(laptop, buds),
+      bluezHint = BlueZBatteryHint(show = false, experimentalEnabled = true),
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { batteryRepo.getBattery() }
+
+    // Select buds pill
+    vm.selectBatteryDevice(buds.id)
+    assertEquals(buds.id, vm.uiState.value.selectedBatteryDeviceId)
+
+    // Tap again collapses
+    vm.selectBatteryDevice(buds.id)
+    assertEquals(null, vm.uiState.value.selectedBatteryDeviceId)
+
+    // Select buds again, then simulate buds disconnecting -> must auto-collapse
+    vm.selectBatteryDevice(buds.id)
+    assertEquals(buds.id, vm.uiState.value.selectedBatteryDeviceId)
+
+    batteryFlow.value = batteryFlow.value.copy(devices = listOf(laptop))
+    advanceUntilIdle()
+    assertEquals(null, vm.uiState.value.selectedBatteryDeviceId)
+  }
+
+  @Test
+  fun batteryRefreshHandlesLegacyHostUnavailableGracefully() = runTest(testDispatcher) {
+    batteryFlow.value = BatteryState(available = true, synced = false)
+    coEvery { batteryRepo.getBattery() } returns MacroResult(
+      success = false,
+      error = "macro action \"battery_get\" is not allowlisted",
+    )
+    coEvery { batteryRepo.refreshBattery() } returns MacroResult(
+      success = false,
+      error = "macro action \"battery_refresh\" is not allowlisted",
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.batteryState.available)
+    assertTrue(vm.uiState.value.batteryState.synced)
+
+    vm.refreshBattery()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { batteryRepo.refreshBattery() }
+    assertFalse(vm.uiState.value.isRefreshingBattery)
+    assertFalse(vm.uiState.value.batteryState.available)
   }
 }

@@ -226,5 +226,75 @@ class UcpProtocolTest {
     assertTrue(parsed.nightLight.supported)
     assertTrue(parsed.nightLight.enabled)
     assertEquals(2700, parsed.nightLight.temperature)
+    assertNull(UcpProtocol.parseBatteryStateJson(displayJson))
+  }
+
+  @Test
+  fun batteryStateParserIsMutuallyExclusiveAndClampsValues() {
+    val batteryJson = """
+      {
+        "available": true,
+        "devices": [
+          {
+            "id": "upower:BAT0",
+            "name": "Laptop",
+            "category": "laptop",
+            "connection_type": "internal",
+            "is_host_battery": true,
+            "percentage": 115,
+            "is_coarse": false,
+            "coarse_level": "",
+            "state": "fully_charged",
+            "warning_level": "none",
+            "time_to_empty_sec": -10,
+            "time_to_full_sec": 0,
+            "capacity_percent": 102,
+            "updated_at": 1796290314,
+            "source": "upower"
+          },
+          {
+            "id": "bt:78:c1:1d:c0:83:4c",
+            "name": "Galaxy Buds3 FE",
+            "category": "headset",
+            "connection_type": "bluetooth",
+            "is_host_battery": false,
+            "percentage": -3,
+            "is_coarse": true,
+            "coarse_level": "low",
+            "state": "discharging",
+            "warning_level": "low",
+            "time_to_empty_sec": 0,
+            "time_to_full_sec": 0,
+            "capacity_percent": 0,
+            "updated_at": 1796290320,
+            "source": "upower+bluez"
+          }
+        ],
+        "bluez_hint": {
+          "show": true,
+          "experimental_enabled": false,
+          "missing_devices": ["KiiP-Y6"]
+        }
+      }
+    """.trimIndent()
+
+    assertNull(UcpProtocol.parseVolumeStateJson(batteryJson))
+    assertNull(UcpProtocol.parseMediaStateJson(batteryJson))
+    assertNull(UcpProtocol.parseDisplayStateJson(batteryJson))
+
+    val parsed = UcpProtocol.parseBatteryStateJson(batteryJson)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.available)
+    assertEquals(2, parsed.devices.size)
+    assertEquals(100, parsed.devices[0].percentage)
+    assertEquals(0L, parsed.devices[0].timeToEmptySec)
+    assertEquals(100, parsed.devices[0].capacityPercent)
+    assertTrue(parsed.devices[0].isHostBattery)
+    assertEquals(0, parsed.devices[1].percentage)
+    assertTrue(parsed.devices[1].isCoarse)
+    assertEquals("low", parsed.devices[1].coarseLevel)
+    assertTrue(parsed.bluezHint.show)
+    assertFalse(parsed.bluezHint.experimentalEnabled)
+    assertEquals(listOf("KiiP-Y6"), parsed.bluezHint.missingDevices)
   }
 }

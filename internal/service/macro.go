@@ -48,13 +48,23 @@ type displaySetNightLightParams struct {
 	Temperature *int  `json:"temperature,omitempty"`
 }
 
+type macroControllers struct {
+	volume  *VolumeController
+	media   *MediaController
+	display *DisplayController
+	battery *BatteryController
+}
+
 func executeMacroWithControllers(
 	action, macroID string,
 	params json.RawMessage,
 	volumeCtrl *VolumeController,
 	mediaCtrl *MediaController,
 ) (string, error) {
-	return executeMacroWithAllControllers(action, macroID, params, volumeCtrl, mediaCtrl, nil)
+	return executeMacroWithServices(action, macroID, params, macroControllers{
+		volume: volumeCtrl,
+		media:  mediaCtrl,
+	})
 }
 
 func executeMacroWithAllControllers(
@@ -64,6 +74,22 @@ func executeMacroWithAllControllers(
 	mediaCtrl *MediaController,
 	displayCtrl *DisplayController,
 ) (string, error) {
+	return executeMacroWithServices(action, macroID, params, macroControllers{
+		volume:  volumeCtrl,
+		media:   mediaCtrl,
+		display: displayCtrl,
+	})
+}
+
+func executeMacroWithServices(
+	action, macroID string,
+	params json.RawMessage,
+	ctrls macroControllers,
+) (string, error) {
+	volumeCtrl := ctrls.volume
+	mediaCtrl := ctrls.media
+	displayCtrl := ctrls.display
+	batteryCtrl := ctrls.battery
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -303,6 +329,28 @@ func executeMacroWithAllControllers(
 		if err != nil {
 			return "", err
 		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "battery_get":
+		if batteryCtrl == nil {
+			return "", fmt.Errorf("battery controller unavailable")
+		}
+		state := batteryCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "battery_refresh":
+		if batteryCtrl == nil {
+			return "", fmt.Errorf("battery controller unavailable")
+		}
+		state := batteryCtrl.Refresh(ctx)
 		data, err := json.Marshal(state)
 		if err != nil {
 			return "", err

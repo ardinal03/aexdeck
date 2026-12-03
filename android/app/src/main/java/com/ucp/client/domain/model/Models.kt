@@ -173,6 +173,130 @@ data class DisplayState(
   }
 }
 
+enum class BatteryPowerState {
+  CHARGING,
+  DISCHARGING,
+  FULLY_CHARGED,
+  EMPTY,
+  PENDING_CHARGE,
+  PENDING_DISCHARGE,
+  UNKNOWN,
+  ;
+
+  fun displayLabel(): String = when (this) {
+    CHARGING -> "Charging"
+    DISCHARGING -> "Discharging"
+    FULLY_CHARGED -> "Full"
+    EMPTY -> "Empty"
+    PENDING_CHARGE -> "Plugged in"
+    PENDING_DISCHARGE -> "Discharging"
+    UNKNOWN -> "Unknown"
+  }
+
+  companion object {
+    fun fromWire(raw: String): BatteryPowerState = when (raw.trim().lowercase()) {
+      "charging" -> CHARGING
+      "discharging" -> DISCHARGING
+      "fully_charged" -> FULLY_CHARGED
+      "empty" -> EMPTY
+      "pending_charge" -> PENDING_CHARGE
+      "pending_discharge" -> PENDING_DISCHARGE
+      else -> UNKNOWN
+    }
+  }
+}
+
+enum class BatteryWarningLevel {
+  NONE,
+  LOW,
+  CRITICAL,
+  ACTION,
+  UNKNOWN,
+  ;
+
+  companion object {
+    fun fromWire(raw: String): BatteryWarningLevel = when (raw.trim().lowercase()) {
+      "none" -> NONE
+      "low" -> LOW
+      "critical" -> CRITICAL
+      "action" -> ACTION
+      else -> UNKNOWN
+    }
+  }
+}
+
+enum class BatterySeverity {
+  NORMAL,
+  CHARGING,
+  LOW,
+  CRITICAL,
+}
+
+data class BatteryDevice(
+  val id: String,
+  val name: String,
+  val category: String = "unknown",
+  val connectionType: String = "unknown",
+  val isHostBattery: Boolean = false,
+  val percentage: Int = 0,
+  val isCoarse: Boolean = false,
+  val coarseLevel: String = "",
+  val powerState: BatteryPowerState = BatteryPowerState.UNKNOWN,
+  val warningLevel: BatteryWarningLevel = BatteryWarningLevel.NONE,
+  val timeToEmptySec: Long = 0L,
+  val timeToFullSec: Long = 0L,
+  val capacityPercent: Int = 0,
+  val updatedAtSec: Long = 0L,
+  val source: String = "",
+) {
+  val isCharging: Boolean
+    get() = powerState == BatteryPowerState.CHARGING
+
+  val isFullyCharged: Boolean
+    get() = powerState == BatteryPowerState.FULLY_CHARGED
+
+  val formattedPercentage: String
+    get() = if (isCoarse) "~${percentage.coerceIn(0, 100)}%" else "${percentage.coerceIn(0, 100)}%"
+
+  val severity: BatterySeverity
+    get() = when {
+      isCharging || isFullyCharged -> BatterySeverity.CHARGING
+      percentage <= 10 || warningLevel == BatteryWarningLevel.CRITICAL || warningLevel == BatteryWarningLevel.ACTION ->
+        BatterySeverity.CRITICAL
+      percentage <= 20 || warningLevel == BatteryWarningLevel.LOW ->
+        BatterySeverity.LOW
+      else -> BatterySeverity.NORMAL
+    }
+
+  val connectionLabel: String
+    get() = when (connectionType.trim().lowercase()) {
+      "internal" -> "Internal"
+      "bluetooth" -> "Bluetooth"
+      "wireless_hid" -> "Wireless HID"
+      "usb" -> "USB"
+      else -> "Peripheral"
+    }
+}
+
+data class BlueZBatteryHint(
+  val show: Boolean = false,
+  val experimentalEnabled: Boolean = false,
+  val missingDevices: List<String> = emptyList(),
+)
+
+data class BatteryState(
+  val available: Boolean = true,
+  val devices: List<BatteryDevice> = emptyList(),
+  val bluezHint: BlueZBatteryHint = BlueZBatteryHint(),
+  val synced: Boolean = false,
+) {
+  val hasCriticalDevice: Boolean
+    get() = devices.any { it.severity == BatterySeverity.CRITICAL }
+
+  val hasLowDevice: Boolean
+    get() = devices.any { it.severity == BatterySeverity.LOW }
+}
+
 data class AppPreferences(
   val devMode: Boolean = true,
   val manualAddress: String = "",

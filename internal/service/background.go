@@ -35,6 +35,7 @@ type Background struct {
 	volumeCtrl   *VolumeController
 	mediaCtrl    *MediaController
 	displayCtrl  *DisplayController
+	batteryCtrl  *BatteryController
 	cancelBg     context.CancelFunc
 }
 
@@ -146,6 +147,11 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeDisplayState, state)
 		}
 	})
+	b.batteryCtrl = NewBatteryController(NewDBusBatteryBackend(), func(state transport.BatteryStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeBatteryState, state)
+		}
+	})
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -180,6 +186,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.displayCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeDisplayState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, batteryCmdTimeout)
+				defer cancel()
+				state := b.batteryCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeBatteryState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -188,7 +200,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
-			output, err := executeMacroWithAllControllers(cmd.Action, cmd.MacroID, cmd.Params, b.volumeCtrl, b.mediaCtrl, b.displayCtrl)
+			output, err := executeMacroWithServices(cmd.Action, cmd.MacroID, cmd.Params, macroControllers{
+				volume:  b.volumeCtrl,
+				media:   b.mediaCtrl,
+				display: b.displayCtrl,
+				battery: b.batteryCtrl,
+			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
 			}
@@ -200,6 +217,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.volumeCtrl.StartWatcher(bgCtx)
 	b.mediaCtrl.StartWatcher(bgCtx)
 	b.displayCtrl.StartWatcher(bgCtx)
+	b.batteryCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)

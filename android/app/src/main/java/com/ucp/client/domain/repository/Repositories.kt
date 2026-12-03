@@ -1,6 +1,7 @@
 package com.ucp.client.domain.repository
 
 import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
@@ -59,6 +60,12 @@ interface DisplayRepository {
   suspend fun setDisplayBrightness(displayId: String, brightness: Int): MacroResult
   suspend fun setAllBrightness(brightness: Int): MacroResult
   suspend fun setNightLight(enabled: Boolean? = null, temperature: Int? = null): MacroResult
+}
+
+interface BatteryRepository {
+  val batteryState: StateFlow<BatteryState>
+  suspend fun getBattery(): MacroResult
+  suspend fun refreshBattery(): MacroResult
 }
 
 interface PreferencesRepository {

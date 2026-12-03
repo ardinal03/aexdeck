@@ -23,6 +23,7 @@ object UcpProtocol {
   const val TYPE_VOLUME_STATE = "volume_state"
   const val TYPE_MEDIA_STATE = "media_state"
   const val TYPE_DISPLAY_STATE = "display_state"
+  const val TYPE_BATTERY_STATE = "battery_state"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
@@ -202,6 +203,39 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class BatteryDeviceDto(
+    val id: String = "",
+    val name: String = "",
+    val category: String = "unknown",
+    @SerialName("connection_type") val connectionType: String = "unknown",
+    @SerialName("is_host_battery") val isHostBattery: Boolean = false,
+    val percentage: Int = 0,
+    @SerialName("is_coarse") val isCoarse: Boolean = false,
+    @SerialName("coarse_level") val coarseLevel: String = "",
+    val state: String = "unknown",
+    @SerialName("warning_level") val warningLevel: String = "none",
+    @SerialName("time_to_empty_sec") val timeToEmptySec: Long = 0L,
+    @SerialName("time_to_full_sec") val timeToFullSec: Long = 0L,
+    @SerialName("capacity_percent") val capacityPercent: Int = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val source: String = "",
+  )
+
+  @Serializable
+  data class BlueZBatteryHintDto(
+    val show: Boolean = false,
+    @SerialName("experimental_enabled") val experimentalEnabled: Boolean = false,
+    @SerialName("missing_devices") val missingDevices: List<String> = emptyList(),
+  )
+
+  @Serializable
+  data class BatteryStateDto(
+    val available: Boolean = false,
+    val devices: List<BatteryDeviceDto> = emptyList(),
+    @SerialName("bluez_hint") val bluezHint: BlueZBatteryHintDto = BlueZBatteryHintDto(),
+  )
+
+  @Serializable
   data class ConnectRequestPacket(
     val type: String = "",
     @SerialName("protocol_version") val protocolVersion: String = "",
@@ -375,6 +409,31 @@ object UcpProtocol {
   fun parseDisplayStateJson(raw: String): DisplayStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseDisplayState(el)
+  }.getOrNull()
+
+  fun parseBatteryState(payload: JsonElement?): BatteryStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("devices") && !payload.containsKey("bluez_hint")) return null
+    if (payload.containsKey("displays") || payload.containsKey("has_active_player")) return null
+    return runCatching {
+      val raw = json.decodeFromJsonElement(BatteryStateDto.serializer(), payload)
+      raw.copy(
+        devices = raw.devices.map { d ->
+          d.copy(
+            percentage = d.percentage.coerceIn(0, 100),
+            timeToEmptySec = d.timeToEmptySec.coerceAtLeast(0L),
+            timeToFullSec = d.timeToFullSec.coerceAtLeast(0L),
+            capacityPercent = d.capacityPercent.coerceIn(0, 100),
+            updatedAt = d.updatedAt.coerceAtLeast(0L),
+          )
+        },
+      )
+    }.getOrNull()
+  }
+
+  fun parseBatteryStateJson(raw: String): BatteryStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseBatteryState(el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

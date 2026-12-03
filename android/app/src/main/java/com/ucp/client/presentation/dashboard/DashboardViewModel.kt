@@ -3,22 +3,26 @@ package com.ucp.client.presentation.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
+import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
 import com.ucp.client.domain.usecase.MediaSeekRelativeUseCase
 import com.ucp.client.domain.usecase.PingHostUseCase
+import com.ucp.client.domain.usecase.RefreshBatteryStateUseCase
 import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
@@ -48,6 +52,9 @@ data class DashboardUiState(
   val isDraggingVolume: Boolean = false,
   val mediaState: MediaState = MediaState(),
   val displayState: DisplayState = DisplayState(),
+  val batteryState: BatteryState = BatteryState(),
+  val selectedBatteryDeviceId: String? = null,
+  val isRefreshingBattery: Boolean = false,
   val mediaArtworkBytes: ByteArray? = null,
   val mediaArtworkBytesId: String = "",
   val pendingMediaSeekSeconds: Int = 0,
@@ -66,6 +73,9 @@ data class DashboardUiState(
       isDraggingVolume == other.isDraggingVolume &&
       mediaState == other.mediaState &&
       displayState == other.displayState &&
+      batteryState == other.batteryState &&
+      selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
+      isRefreshingBattery == other.isRefreshingBattery &&
       (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
       mediaArtworkBytesId == other.mediaArtworkBytesId &&
       pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
@@ -83,6 +93,9 @@ data class DashboardUiState(
     result = 31 * result + isDraggingVolume.hashCode()
     result = 31 * result + mediaState.hashCode()
     result = 31 * result + displayState.hashCode()
+    result = 31 * result + batteryState.hashCode()
+    result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
+    result = 31 * result + isRefreshingBattery.hashCode()
     result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
     result = 31 * result + mediaArtworkBytesId.hashCode()
     result = 31 * result + pendingMediaSeekSeconds
@@ -101,6 +114,7 @@ class DashboardViewModel @Inject constructor(
   private val macroRepository: MacroRepository,
   private val mediaRepository: MediaRepository,
   private val displayRepository: DisplayRepository,
+  private val batteryRepository: BatteryRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -115,6 +129,8 @@ class DashboardViewModel @Inject constructor(
   private val selectMediaPlayerUseCase: SelectMediaPlayerUseCase,
   private val getMediaArtworkUseCase: GetMediaArtworkUseCase,
   private val getDisplayStateUseCase: GetDisplayStateUseCase,
+  private val getBatteryStateUseCase: GetBatteryStateUseCase,
+  private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
@@ -124,6 +140,7 @@ class DashboardViewModel @Inject constructor(
       volumeState = macroRepository.volumeState.value,
       mediaState = mediaRepository.mediaState.value,
       displayState = displayRepository.displayState.value,
+      batteryState = batteryRepository.batteryState.value,
     ),
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -173,12 +190,15 @@ class DashboardViewModel @Inject constructor(
             connectionState = state,
             lastPingMs = if (state is ConnectionState.Connected) current.lastPingMs else null,
             isDraggingVolume = if (state is ConnectionState.Connected) current.isDraggingVolume else false,
+            selectedBatteryDeviceId = if (state is ConnectionState.Connected) current.selectedBatteryDeviceId else null,
+            isRefreshingBattery = if (state is ConnectionState.Connected) current.isRefreshingBattery else false,
           )
         }
         if (state is ConnectionState.Connected) {
           refreshVolume()
           refreshMedia()
           syncDisplaySummary()
+          syncBatterySummary()
         }
       }
     }
@@ -228,11 +248,74 @@ class DashboardViewModel @Inject constructor(
         }
       }
     }
+
+    viewModelScope.launch {
+      batteryRepository.batteryState.collect { remoteBattery ->
+        _uiState.update { current ->
+          val nextSelected = current.selectedBatteryDeviceId?.takeIf { selectedId ->
+            remoteBattery.devices.any { it.id == selectedId }
+          }
+          current.copy(
+            batteryState = remoteBattery,
+            selectedBatteryDeviceId = nextSelected,
+          )
+        }
+      }
+    }
   }
 
   private fun syncDisplaySummary() {
     viewModelScope.launch {
       getDisplayStateUseCase()
+    }
+  }
+
+  private fun syncBatterySummary() {
+    viewModelScope.launch {
+      val result = getBatteryStateUseCase()
+      if (!result.success && !batteryRepository.batteryState.value.synced) {
+        _uiState.update { current ->
+          current.copy(
+            batteryState = current.batteryState.copy(available = false, synced = true),
+          )
+        }
+      }
+    }
+  }
+
+  fun selectBatteryDevice(deviceId: String) {
+    _uiState.update { current ->
+      val next = when {
+        current.selectedBatteryDeviceId == deviceId -> null
+        current.batteryState.devices.any { it.id == deviceId } -> deviceId
+        else -> null
+      }
+      current.copy(selectedBatteryDeviceId = next)
+    }
+  }
+
+  fun refreshBattery() {
+    if (_uiState.value.isRefreshingBattery) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isRefreshingBattery = true) }
+      try {
+        val result = refreshBatteryStateUseCase()
+        if (!result.success) {
+          val isUnsupported = result.error.contains("not allowlisted", ignoreCase = true)
+          _uiState.update { current ->
+            current.copy(
+              batteryState = if (isUnsupported || !batteryRepository.batteryState.value.synced) {
+                current.batteryState.copy(available = false, synced = true)
+              } else {
+                current.batteryState
+              },
+              lastMessage = result.error.ifBlank { "Unable to refresh battery status" },
+            )
+          }
+        }
+      } finally {
+        _uiState.update { it.copy(isRefreshingBattery = false) }
+      }
     }
   }
 

@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -173,6 +172,13 @@ fun DashboardScreen(
                 viewModel.disconnect()
               },
             )
+            PeripheralBatteryCard(
+              batteryState = state.batteryState,
+              selectedDeviceId = state.selectedBatteryDeviceId,
+              isRefreshing = state.isRefreshingBattery,
+              onSelectDevice = viewModel::selectBatteryDevice,
+              onRefresh = viewModel::refreshBattery,
+            )
             VolumeControlCard(
               volumeState = state.volumeState,
               isDraggingVolume = state.isDraggingVolume,
@@ -229,6 +235,8 @@ fun DashboardScreen(
             onManualDisconnect()
             viewModel.disconnect()
           },
+          onSelectBatteryDevice = viewModel::selectBatteryDevice,
+          onRefreshBattery = viewModel::refreshBattery,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
           onToggleVolumeMute = viewModel::toggleVolumeMute,
@@ -355,6 +363,8 @@ private fun PortraitDashboardGrid(
   hostSubtitle: String,
   onPing: () -> Unit,
   onDisconnect: () -> Unit,
+  onSelectBatteryDevice: (String) -> Unit,
+  onRefreshBattery: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
   onToggleVolumeMute: () -> Unit,
@@ -371,7 +381,7 @@ private fun PortraitDashboardGrid(
   onReorderTiles: (Int, Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val headerItemCount = 4
+  val headerItemCount = 5
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
@@ -397,6 +407,16 @@ private fun PortraitDashboardGrid(
         lastPingMs = state.lastPingMs,
         onPing = onPing,
         onDisconnect = onDisconnect,
+      )
+    }
+
+    item(key = "dashboard-battery", span = { GridItemSpan(maxLineSpan) }) {
+      PeripheralBatteryCard(
+        batteryState = state.batteryState,
+        selectedDeviceId = state.selectedBatteryDeviceId,
+        isRefreshing = state.isRefreshingBattery,
+        onSelectDevice = onSelectBatteryDevice,
+        onRefresh = onRefreshBattery,
       )
     }
 

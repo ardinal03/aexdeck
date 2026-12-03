@@ -5,6 +5,11 @@ import com.ucp.client.data.crypto.Ed25519Crypto
 import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.protocol.FrameCodec
 import com.ucp.client.data.protocol.UcpProtocol
+import com.ucp.client.domain.model.BatteryDevice
+import com.ucp.client.domain.model.BatteryPowerState
+import com.ucp.client.domain.model.BatteryState
+import com.ucp.client.domain.model.BatteryWarningLevel
+import com.ucp.client.domain.model.BlueZBatteryHint
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayInfo
@@ -43,15 +48,28 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import kotlin.collections.filter
+import kotlin.Array
+import kotlin.Boolean
+import kotlin.Exception
+import kotlin.Int
+import kotlin.Long
+import kotlin.Result
+import kotlin.String
+import kotlin.Throwable
+import kotlin.Unit
+import kotlin.arrayOf
 import kotlin.collections.map
 import kotlin.collections.take
-import kotlin.collections.toTypedArray
+import kotlin.emptyArray
 import kotlin.io.inputStream
 import kotlin.io.outputStream
+import kotlin.let
 import kotlin.math.abs
+import kotlin.runCatching
 import kotlin.sequences.take
+import kotlin.takeIf
 import kotlin.text.Charsets
+import kotlin.text.category
 import kotlin.text.compareTo
 import kotlin.text.ifBlank
 import kotlin.text.isBlank
@@ -77,6 +95,9 @@ class UcpTlsClient @Inject constructor(
 
   private val _displayState = MutableStateFlow(DisplayState())
   val displayState: StateFlow<DisplayState> = _displayState.asStateFlow()
+
+  private val _batteryState = MutableStateFlow(BatteryState())
+  val batteryState: StateFlow<BatteryState> = _batteryState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -224,6 +245,7 @@ class UcpTlsClient @Inject constructor(
     _volumeState.value = VolumeState()
     _mediaState.value = MediaState()
     _displayState.value = DisplayState()
+    _batteryState.value = BatteryState()
     _state.value = ConnectionState.Connected(host, resp.hostId)
     Timber.i("Authenticated session established with %s (%s)", host.name, resp.hostId.take(10))
     startReaderLoop(tlsSocket)
@@ -251,6 +273,7 @@ class UcpTlsClient @Inject constructor(
                 UcpProtocol.parseVolumeStateJson(result.output)?.let(::publishVolumeDto)
                 UcpProtocol.parseMediaStateJson(result.output)?.let(::publishMediaDto)
                 UcpProtocol.parseDisplayStateJson(result.output)?.let(::publishDisplayDto)
+                UcpProtocol.parseBatteryStateJson(result.output)?.let(::publishBatteryDto)
               }
               pendingMacro?.complete(result)
             }
@@ -262,6 +285,9 @@ class UcpTlsClient @Inject constructor(
             }
             UcpProtocol.TYPE_DISPLAY_STATE -> {
               UcpProtocol.parseDisplayState(env.payload)?.let(::publishDisplayDto)
+            }
+            UcpProtocol.TYPE_BATTERY_STATE -> {
+              UcpProtocol.parseBatteryState(env.payload)?.let(::publishBatteryDto)
             }
           }
         }
@@ -343,6 +369,37 @@ class UcpTlsClient @Inject constructor(
         temperature = dto.nightLight.temperature,
         minTemperature = dto.nightLight.minTemperature,
         maxTemperature = dto.nightLight.maxTemperature,
+      ),
+      synced = true,
+    )
+  }
+
+  private fun publishBatteryDto(dto: UcpProtocol.BatteryStateDto) {
+    _batteryState.value = BatteryState(
+      available = dto.available,
+      devices = dto.devices.map { d ->
+        BatteryDevice(
+          id = d.id,
+          name = d.name,
+          category = d.category,
+          connectionType = d.connectionType,
+          isHostBattery = d.isHostBattery,
+          percentage = d.percentage.coerceIn(0, 100),
+          isCoarse = d.isCoarse,
+          coarseLevel = d.coarseLevel,
+          powerState = BatteryPowerState.fromWire(d.state),
+          warningLevel = BatteryWarningLevel.fromWire(d.warningLevel),
+          timeToEmptySec = d.timeToEmptySec.coerceAtLeast(0L),
+          timeToFullSec = d.timeToFullSec.coerceAtLeast(0L),
+          capacityPercent = d.capacityPercent.coerceIn(0, 100),
+          updatedAtSec = d.updatedAt.coerceAtLeast(0L),
+          source = d.source,
+        )
+      },
+      bluezHint = BlueZBatteryHint(
+        show = dto.bluezHint.show,
+        experimentalEnabled = dto.bluezHint.experimentalEnabled,
+        missingDevices = dto.bluezHint.missingDevices,
       ),
       synced = true,
     )

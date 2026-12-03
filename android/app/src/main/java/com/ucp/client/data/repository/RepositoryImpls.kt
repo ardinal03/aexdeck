@@ -15,6 +15,7 @@ import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.data.remote.UcpTlsClient
 import com.ucp.client.di.IoDispatcher
 import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
@@ -25,6 +26,7 @@ import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.repository.BatteryRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.DisplayRepository
@@ -269,6 +271,19 @@ class DisplayRepositoryImpl @Inject constructor(
         ),
       ),
     )
+}
+
+@Singleton
+class BatteryRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+) : BatteryRepository {
+  override val batteryState: StateFlow<BatteryState> = tlsClient.batteryState
+
+  override suspend fun getBattery(): MacroResult =
+    tlsClient.sendMacro(macroId = "battery-get", action = "battery_get")
+
+  override suspend fun refreshBattery(): MacroResult =
+    tlsClient.sendMacro(macroId = "battery-refresh", action = "battery_refresh")
 }
 
 @Singleton
