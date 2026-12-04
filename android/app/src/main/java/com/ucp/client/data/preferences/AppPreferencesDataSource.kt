@@ -26,6 +26,9 @@ class AppPreferencesDataSource @Inject constructor(
       devMode = prefs[KEY_DEV_MODE] ?: BuildConfig.DEBUG,
       manualAddress = prefs[KEY_MANUAL_ADDRESS] ?: "",
       linkDisplays = prefs[KEY_LINK_DISPLAYS] ?: true,
+      selectedChromeProfile = prefs[KEY_SELECTED_CHROME_PROFILE] ?: "",
+      lastWebOpenMode = prefs[KEY_LAST_WEB_OPEN_MODE] ?: "new_tab",
+      webLinksSeeded = prefs[KEY_WEB_LINKS_SEEDED] ?: false,
     )
   }
 
@@ -41,9 +44,24 @@ class AppPreferencesDataSource @Inject constructor(
     context.ucpDataStore.edit { it[KEY_LINK_DISPLAYS] = enabled }
   }
 
+  suspend fun setSelectedChromeProfile(profileDir: String) {
+    context.ucpDataStore.edit { it[KEY_SELECTED_CHROME_PROFILE] = profileDir }
+  }
+
+  suspend fun setLastWebOpenMode(openMode: String) {
+    context.ucpDataStore.edit { it[KEY_LAST_WEB_OPEN_MODE] = openMode }
+  }
+
+  suspend fun setWebLinksSeeded(seeded: Boolean) {
+    context.ucpDataStore.edit { it[KEY_WEB_LINKS_SEEDED] = seeded }
+  }
+
   private companion object {
     val KEY_DEV_MODE = booleanPreferencesKey("dev_mode")
     val KEY_MANUAL_ADDRESS = stringPreferencesKey("manual_address")
     val KEY_LINK_DISPLAYS = booleanPreferencesKey("link_displays")
+    val KEY_SELECTED_CHROME_PROFILE = stringPreferencesKey("selected_chrome_profile")
+    val KEY_LAST_WEB_OPEN_MODE = stringPreferencesKey("last_web_open_mode")
+    val KEY_WEB_LINKS_SEEDED = booleanPreferencesKey("web_links_seeded")
   }
 }

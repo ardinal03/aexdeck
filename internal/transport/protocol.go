@@ -258,3 +258,24 @@ type AudioStatePayload struct {
 	Sources           []AudioSourcePayload    `json:"sources"`
 	AppStreams        []AudioAppStreamPayload `json:"app_streams"`
 }
+
+type ChromeProfilePayload struct {
+	ProfileDir string `json:"profile_dir"`
+	Name       string `json:"name"`
+	GaiaName   string `json:"gaia_name"`
+	UserName   string `json:"user_name"`
+	IsLastUsed bool   `json:"is_last_used"`
+}
+
+type WebProfilesPayload struct {
+	ChromeAvailable        bool                   `json:"chrome_available"`
+	DefaultBrowserFallback bool                   `json:"default_browser_fallback"`
+	Profiles               []ChromeProfilePayload `json:"profiles"`
+}
+
+type WebOpenURLResultPayload struct {
+	Opened     bool   `json:"opened"`
+	Browser    string `json:"browser"`
+	ProfileDir string `json:"profile_dir,omitempty"`
+	OpenMode   string `json:"open_mode"`
+}

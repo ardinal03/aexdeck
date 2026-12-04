@@ -21,6 +21,7 @@ import com.ucp.client.presentation.dashboard.DashboardScreen
 import com.ucp.client.presentation.display.DisplayScreen
 import com.ucp.client.presentation.pairing.PairingScreen
 import com.ucp.client.presentation.session.AppSessionViewModel
+import com.ucp.client.presentation.web.WebLinksScreen
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -38,6 +39,9 @@ data object AppsRoute
 @Serializable
 data object AudioRoute
 
+@Serializable
+data object WebLinksRoute
+
 @Composable
 fun UcpNavHost(
   sessionViewModel: AppSessionViewModel,
@@ -53,7 +57,8 @@ fun UcpNavHost(
       val onSessionScreen = backStackEntry?.destination?.hasRoute<DashboardRoute>() == true ||
         backStackEntry?.destination?.hasRoute<DisplayRoute>() == true ||
         backStackEntry?.destination?.hasRoute<AppsRoute>() == true ||
-        backStackEntry?.destination?.hasRoute<AudioRoute>() == true
+        backStackEntry?.destination?.hasRoute<AudioRoute>() == true ||
+        backStackEntry?.destination?.hasRoute<WebLinksRoute>() == true
       if (onSessionScreen) {
         navController.navigate(PairingRoute(manageMode = false)) {
           popUpTo(0) { inclusive = true }
@@ -132,6 +137,11 @@ fun UcpNavHost(
             launchSingleTop = true
           }
         },
+        onOpenWebLinks = {
+          navController.navigate(WebLinksRoute) {
+            launchSingleTop = true
+          }
+        },
         onManualDisconnect = sessionViewModel::markManualDisconnect,
       )
     }
@@ -163,6 +173,17 @@ fun UcpNavHost(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
           if (navController.currentBackStackEntry?.destination?.hasRoute<AudioRoute>() == true) {
+            navController.popBackStack()
+          }
+        },
+      )
+    }
+
+    composable<WebLinksRoute> {
+      WebLinksScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        onNavigateBack = {
+          if (navController.currentBackStackEntry?.destination?.hasRoute<WebLinksRoute>() == true) {
             navController.popBackStack()
           }
         },

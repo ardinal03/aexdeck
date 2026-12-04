@@ -327,6 +327,9 @@ data class AppPreferences(
   val devMode: Boolean = BuildConfig.DEBUG,
   val manualAddress: String = "",
   val linkDisplays: Boolean = true,
+  val selectedChromeProfile: String = "",
+  val lastWebOpenMode: String = "new_tab",
+  val webLinksSeeded: Boolean = false,
 ) {
   val udpDiscoveryPort: Int get() = if (devMode) 18444 else 8444
   val defaultTcpPort: Int get() = if (devMode) 18443 else 8443
@@ -481,4 +484,140 @@ data class AudioState(
 
   val effectiveMicVolume: Int
     get() = if (micMuted) 0 else micVolume.coerceIn(0, 100)
+}
+
+enum class WebCategory(val label: String) {
+  ALL("All"),
+  SOCIAL("Social"),
+  VIDEO("Video"),
+  WORK("Work"),
+  AI("AI"),
+  OTHER("Other"),
+  ;
+
+  companion object {
+    val editableCategories: List<WebCategory> = listOf(SOCIAL, VIDEO, WORK, AI, OTHER)
+
+    fun fromStored(raw: String): WebCategory =
+      entries.firstOrNull { it != ALL && it.label.equals(raw.trim(), ignoreCase = true) } ?: OTHER
+  }
+}
+
+enum class WebOpenMode(val wireValue: String, val label: String) {
+  NEW_TAB("new_tab", "New Tab"),
+  NEW_WINDOW("new_window", "New Window"),
+  INCOGNITO("incognito", "Incognito"),
+  APP("app", "App Window"),
+  ;
+
+  companion object {
+    fun fromWire(raw: String): WebOpenMode =
+      entries.firstOrNull { it.wireValue.equals(raw.trim(), ignoreCase = true) } ?: NEW_TAB
+  }
+}
+
+data class WebLink(
+  val id: String,
+  val title: String,
+  val url: String,
+  val category: WebCategory = WebCategory.OTHER,
+  val badgeText: String = "",
+  val badgeColorHex: Long = 0xFF4F8CFFL,
+  val position: Int = 0,
+  val createdAtMs: Long = 0L,
+) {
+  val displayHost: String
+    get() = WebLinkUtils.extractDisplayHost(url)
+
+  val resolvedBadgeText: String
+    get() = badgeText.trim().take(2).uppercase().ifBlank { WebLinkUtils.deriveMonogram(title, url) }
+}
+
+data class ChromeProfile(
+  val profileDir: String,
+  val name: String,
+  val gaiaName: String = "",
+  val userName: String = "",
+  val isLastUsed: Boolean = false,
+) {
+  val displayLabel: String
+    get() = name.ifBlank { profileDir }
+}
+
+data class WebProfilesCatalog(
+  val chromeAvailable: Boolean = false,
+  val defaultBrowserFallback: Boolean = true,
+  val profiles: List<ChromeProfile> = emptyList(),
+  val synced: Boolean = false,
+)
+
+object WebLinkUtils {
+  private const val MAX_URL_LENGTH = 2048
+
+  val badgeColorSwatches: List<Long> = listOf(
+    0xFF4F8CFFL,
+    0xFFFF0000L,
+    0xFF1877F2L,
+    0xFFE1306CL,
+    0xFF10A37FL,
+    0xFFEA4335L,
+    0xFF334155L,
+    0xFF111827L,
+    0xFF7C3AEDL,
+    0xFFF59E0BL,
+  )
+
+  /**
+   * Auto-prefixes `https://` when scheme is omitted and validates strictly
+   * against `http://` and `https://` URLs with a non-empty host.
+   */
+  fun normalizeAndValidateUrl(raw: String): Result<String> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) {
+      return Result.failure(IllegalArgumentException("URL is required"))
+    }
+    if (trimmed.any { it.code < 0x20 || it.code == 0x7f || it.isWhitespace() }) {
+      return Result.failure(IllegalArgumentException("URL must not contain spaces or control characters"))
+    }
+    val withScheme = if (trimmed.contains("://")) {
+      trimmed
+    } else if (trimmed.contains(':') && !trimmed.substringBefore(':').contains('.') && !trimmed.startsWith("localhost", ignoreCase = true)) {
+      trimmed
+    } else {
+      "https://$trimmed"
+    }
+    if (withScheme.length > MAX_URL_LENGTH) {
+      return Result.failure(IllegalArgumentException("URL is too long"))
+    }
+    val uri = runCatching { java.net.URI(withScheme) }.getOrNull()
+      ?: return Result.failure(IllegalArgumentException("Enter a valid http:// or https:// URL"))
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") {
+      return Result.failure(IllegalArgumentException("Only http:// and https:// URLs are supported"))
+    }
+    val host = uri.host?.trim().orEmpty()
+    if (host.isEmpty()) {
+      return Result.failure(IllegalArgumentException("URL must include a valid domain or host"))
+    }
+    return Result.success(withScheme)
+  }
+
+  fun extractDisplayHost(url: String): String {
+    val host = runCatching { java.net.URI(url).host }.getOrNull()?.trim().orEmpty()
+    if (host.isEmpty()) return url
+    return host.removePrefix("www.")
+  }
+
+  fun deriveMonogram(title: String, url: String = ""): String {
+    val words = title.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val fromTitle = when {
+      words.size >= 2 -> "${words[0].first()}${words[1].first()}"
+      words.size == 1 -> words[0].take(2)
+      else -> ""
+    }.filter { it.isLetterOrDigit() }.uppercase()
+    if (fromTitle.isNotEmpty()) return fromTitle.take(2)
+
+    val host = extractDisplayHost(url).filter { it.isLetterOrDigit() }.uppercase()
+    return host.take(2).ifEmpty { "WB" }
+  }
 }

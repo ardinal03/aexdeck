@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -96,6 +97,7 @@ fun DashboardScreen(
   onOpenDisplay: () -> Unit,
   onOpenApps: () -> Unit,
   onOpenAudio: () -> Unit,
+  onOpenWebLinks: () -> Unit,
   onManualDisconnect: () -> Unit,
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -143,6 +145,11 @@ fun DashboardScreen(
   val navigateToAudio: () -> Unit = {
     viewModel.exitEditDeckMode()
     onOpenAudio()
+  }
+
+  val navigateToWebLinks: () -> Unit = {
+    viewModel.exitEditDeckMode()
+    onOpenWebLinks()
   }
 
   val handleDisconnect: () -> Unit = {
@@ -204,6 +211,7 @@ fun DashboardScreen(
           onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
           onRetryMediaUnavailable = viewModel::refreshMedia,
           onOpenApps = navigateToApps,
+          onOpenWebLinks = navigateToWebLinks,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
           onPinnedAppClick = handlePinnedAppClick,
           onReorderPinnedApps = viewModel::reorderPinnedApps,
@@ -232,6 +240,7 @@ fun DashboardScreen(
           onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
           onRetryMediaUnavailable = viewModel::refreshMedia,
           onOpenApps = navigateToApps,
+          onOpenWebLinks = navigateToWebLinks,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
           onPinnedAppClick = handlePinnedAppClick,
           onReorderPinnedApps = viewModel::reorderPinnedApps,
@@ -402,6 +411,7 @@ private fun PortraitDashboardContent(
   onMediaArtworkUrlLoadFailed: (String) -> Unit,
   onRetryMediaUnavailable: () -> Unit,
   onOpenApps: () -> Unit,
+  onOpenWebLinks: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
@@ -480,6 +490,7 @@ private fun PortraitDashboardContent(
           pinnedCount = pinnedApps.size,
           isEditMode = state.isEditDeckMode,
           onToggleEditMode = onToggleEditDeckMode,
+          onOpenWebLinks = onOpenWebLinks,
           onOpenAllApps = onOpenApps,
           modifier = Modifier.padding(top = 4.dp),
         )
@@ -545,6 +556,7 @@ private fun LandscapeDashboardContent(
   onMediaArtworkUrlLoadFailed: (String) -> Unit,
   onRetryMediaUnavailable: () -> Unit,
   onOpenApps: () -> Unit,
+  onOpenWebLinks: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
@@ -632,6 +644,7 @@ private fun LandscapeDashboardContent(
         pinnedCount = pinnedApps.size,
         isEditMode = state.isEditDeckMode,
         onToggleEditMode = onToggleEditDeckMode,
+        onOpenWebLinks = onOpenWebLinks,
         onOpenAllApps = onOpenApps,
         modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
       )
@@ -1073,6 +1086,7 @@ private fun PinnedAppsHeader(
   pinnedCount: Int,
   isEditMode: Boolean,
   onToggleEditMode: () -> Unit,
+  onOpenWebLinks: () -> Unit,
   onOpenAllApps: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1136,6 +1150,29 @@ private fun PinnedAppsHeader(
               color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
             )
           }
+        }
+
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(UcpColors.SlateSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenWebLinks)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Language,
+            contentDescription = null,
+            tint = UcpColors.UbuntuCoral,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "Web",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = UcpColors.TextPrimary,
+          )
         }
 
         Row(

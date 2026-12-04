@@ -10,6 +10,7 @@ import com.ucp.client.data.repository.MacroRepositoryImpl
 import com.ucp.client.data.repository.MediaRepositoryImpl
 import com.ucp.client.data.repository.PreferencesRepositoryImpl
 import com.ucp.client.data.repository.SavedHostRepositoryImpl
+import com.ucp.client.data.repository.WebLinksRepositoryImpl
 import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.AudioRepository
 import com.ucp.client.domain.repository.BatteryRepository
@@ -20,6 +21,7 @@ import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
+import com.ucp.client.domain.repository.WebLinksRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -68,4 +70,8 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindSavedHostRepository(impl: SavedHostRepositoryImpl): SavedHostRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindWebLinksRepository(impl: WebLinksRepositoryImpl): WebLinksRepository
 }

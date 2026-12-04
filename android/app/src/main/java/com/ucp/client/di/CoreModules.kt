@@ -7,6 +7,7 @@ import com.ucp.client.BuildConfig
 import com.ucp.client.data.local.MacroTileDao
 import com.ucp.client.data.local.SavedHostDao
 import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.data.local.WebLinkDao
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.data.remote.UcpHostApi
 import dagger.Module
@@ -54,7 +55,7 @@ object StorageModule {
   @Singleton
   fun provideUcpDatabase(@ApplicationContext context: Context): UcpDatabase =
     Room.databaseBuilder(context, UcpDatabase::class.java, UcpDatabase.DB_NAME)
-      .addMigrations(UcpDatabase.MIGRATION_1_2)
+      .addMigrations(UcpDatabase.MIGRATION_1_2, UcpDatabase.MIGRATION_2_3)
       .fallbackToDestructiveMigration()
       .build()
 
@@ -63,6 +64,9 @@ object StorageModule {
 
   @Provides
   fun provideMacroTileDao(db: UcpDatabase): MacroTileDao = db.macroTileDao()
+
+  @Provides
+  fun provideWebLinkDao(db: UcpDatabase): WebLinkDao = db.webLinkDao()
 }
 
 @Module

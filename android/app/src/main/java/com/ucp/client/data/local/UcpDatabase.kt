@@ -37,6 +37,18 @@ data class MacroTileEntity(
   val iconId: String = "",
 )
 
+@Entity(tableName = "web_links")
+data class WebLinkEntity(
+  @PrimaryKey val id: String,
+  val title: String,
+  val url: String,
+  val category: String,
+  val badgeText: String,
+  val badgeColorHex: Long,
+  val position: Int,
+  val createdAtMs: Long,
+)
+
 @Dao
 interface SavedHostDao {
   @Query("SELECT * FROM saved_hosts ORDER BY lastConnectedAtMs DESC")
@@ -107,14 +119,49 @@ interface MacroTileDao {
   }
 }
 
+@Dao
+interface WebLinkDao {
+  @Query("SELECT * FROM web_links ORDER BY position ASC, createdAtMs ASC")
+  fun observeAll(): Flow<List<WebLinkEntity>>
+
+  @Query("SELECT * FROM web_links ORDER BY position ASC, createdAtMs ASC")
+  suspend fun getAll(): List<WebLinkEntity>
+
+  @Query("SELECT COUNT(*) FROM web_links")
+  suspend fun count(): Int
+
+  @Query("SELECT COALESCE(MAX(position), -1) FROM web_links")
+  suspend fun maxPosition(): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(link: WebLinkEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAll(links: List<WebLinkEntity>)
+
+  @Query("DELETE FROM web_links WHERE id = :id")
+  suspend fun deleteById(id: String)
+
+  @Query("UPDATE web_links SET position = :position WHERE id = :id")
+  suspend fun updatePosition(id: String, position: Int)
+
+  @Transaction
+  suspend fun updateOrder(orderedIds: List<String>) {
+    orderedIds.forEachIndexed { index, id ->
+      updatePosition(id = id, position = index)
+    }
+  }
+}
+
 @Database(
-  entities = [SavedHostEntity::class, MacroTileEntity::class],
-  version = 2,
+  entities = [SavedHostEntity::class, MacroTileEntity::class, WebLinkEntity::class],
+  version = 3,
   exportSchema = false,
 )
 abstract class UcpDatabase : RoomDatabase() {
   abstract fun savedHostDao(): SavedHostDao
   abstract fun macroTileDao(): MacroTileDao
+  abstract fun webLinkDao(): WebLinkDao
 
   companion object {
     const val DB_NAME = "ucp_client.db"
@@ -135,6 +182,109 @@ abstract class UcpDatabase : RoomDatabase() {
         db.execSQL("ALTER TABLE macro_tiles ADD COLUMN iconId TEXT NOT NULL DEFAULT ''")
       }
     }
+
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `web_links` (
+            `id` TEXT NOT NULL,
+            `title` TEXT NOT NULL,
+            `url` TEXT NOT NULL,
+            `category` TEXT NOT NULL,
+            `badgeText` TEXT NOT NULL,
+            `badgeColorHex` INTEGER NOT NULL,
+            `position` INTEGER NOT NULL,
+            `createdAtMs` INTEGER NOT NULL,
+            PRIMARY KEY(`id`)
+          )
+          """.trimIndent(),
+        )
+      }
+    }
+
+    fun presetWebLinks(nowMs: Long = System.currentTimeMillis()): List<WebLinkEntity> = listOf(
+      WebLinkEntity(
+        id = "preset-youtube",
+        title = "YouTube",
+        url = "https://www.youtube.com",
+        category = "Video",
+        badgeText = "YT",
+        badgeColorHex = 0xFFFF0000L,
+        position = 0,
+        createdAtMs = nowMs,
+      ),
+      WebLinkEntity(
+        id = "preset-facebook",
+        title = "Facebook",
+        url = "https://www.facebook.com",
+        category = "Social",
+        badgeText = "FB",
+        badgeColorHex = 0xFF1877F2L,
+        position = 1,
+        createdAtMs = nowMs + 1,
+      ),
+      WebLinkEntity(
+        id = "preset-x",
+        title = "X",
+        url = "https://x.com",
+        category = "Social",
+        badgeText = "X",
+        badgeColorHex = 0xFF111827L,
+        position = 2,
+        createdAtMs = nowMs + 2,
+      ),
+      WebLinkEntity(
+        id = "preset-instagram",
+        title = "Instagram",
+        url = "https://www.instagram.com",
+        category = "Social",
+        badgeText = "IG",
+        badgeColorHex = 0xFFE1306CL,
+        position = 3,
+        createdAtMs = nowMs + 3,
+      ),
+      WebLinkEntity(
+        id = "preset-github",
+        title = "GitHub",
+        url = "https://github.com",
+        category = "Work",
+        badgeText = "GH",
+        badgeColorHex = 0xFF334155L,
+        position = 4,
+        createdAtMs = nowMs + 4,
+      ),
+      WebLinkEntity(
+        id = "preset-chatgpt",
+        title = "ChatGPT",
+        url = "https://chatgpt.com",
+        category = "AI",
+        badgeText = "CG",
+        badgeColorHex = 0xFF10A37FL,
+        position = 5,
+        createdAtMs = nowMs + 5,
+      ),
+      WebLinkEntity(
+        id = "preset-gemini",
+        title = "Gemini",
+        url = "https://gemini.google.com",
+        category = "AI",
+        badgeText = "GM",
+        badgeColorHex = 0xFF4285F4L,
+        position = 6,
+        createdAtMs = nowMs + 6,
+      ),
+      WebLinkEntity(
+        id = "preset-gmail",
+        title = "Gmail",
+        url = "https://mail.google.com",
+        category = "Work",
+        badgeText = "ML",
+        badgeColorHex = 0xFFEA4335L,
+        position = 7,
+        createdAtMs = nowMs + 7,
+      ),
+    )
 
     val DEFAULT_TILES: List<MacroTileEntity> = listOf(
       MacroTileEntity(

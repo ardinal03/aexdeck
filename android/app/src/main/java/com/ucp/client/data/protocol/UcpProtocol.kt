@@ -383,6 +383,37 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class ChromeProfileDto(
+    @SerialName("profile_dir") val profileDir: String = "",
+    val name: String = "",
+    @SerialName("gaia_name") val gaiaName: String = "",
+    @SerialName("user_name") val userName: String = "",
+    @SerialName("is_last_used") val isLastUsed: Boolean = false,
+  )
+
+  @Serializable
+  data class WebProfilesDto(
+    @SerialName("chrome_available") val chromeAvailable: Boolean = false,
+    @SerialName("default_browser_fallback") val defaultBrowserFallback: Boolean = true,
+    val profiles: List<ChromeProfileDto> = emptyList(),
+  )
+
+  @Serializable
+  data class WebOpenUrlParamsDto(
+    val url: String,
+    @SerialName("profile_dir") val profileDir: String = "",
+    @SerialName("open_mode") val openMode: String = "new_tab",
+  )
+
+  @Serializable
+  data class WebOpenUrlResultDto(
+    val opened: Boolean = false,
+    val browser: String = "",
+    @SerialName("profile_dir") val profileDir: String = "",
+    @SerialName("open_mode") val openMode: String = "new_tab",
+  )
+
+  @Serializable
   data class ConnectRequestPacket(
     val type: String = "",
     @SerialName("protocol_version") val protocolVersion: String = "",
@@ -636,6 +667,18 @@ object UcpProtocol {
   fun parseAudioStateJson(raw: String): AudioStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseAudioState(el)
+  }.getOrNull()
+
+  fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("profiles")) return@runCatching null
+    json.decodeFromJsonElement(WebProfilesDto.serializer(), el)
+  }.getOrNull()
+
+  fun parseWebOpenUrlResultJson(raw: String): WebOpenUrlResultDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    if (el !is JsonObject || !el.containsKey("opened")) return@runCatching null
+    json.decodeFromJsonElement(WebOpenUrlResultDto.serializer(), el)
   }.getOrNull()
 
   fun parseConnectRequest(bytes: ByteArray): ConnectRequestPacket? = runCatching {

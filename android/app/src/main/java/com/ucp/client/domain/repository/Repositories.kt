@@ -15,6 +15,9 @@ import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.domain.model.VolumeState
+import com.ucp.client.domain.model.WebLink
+import com.ucp.client.domain.model.WebOpenMode
+import com.ucp.client.domain.model.WebProfilesCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonElement
@@ -104,6 +107,21 @@ interface PreferencesRepository {
   suspend fun setDevMode(enabled: Boolean)
   suspend fun setManualAddress(address: String)
   suspend fun setLinkDisplays(enabled: Boolean)
+  suspend fun setSelectedChromeProfile(profileDir: String)
+  suspend fun setLastWebOpenMode(openMode: String)
+  suspend fun setWebLinksSeeded(seeded: Boolean)
+}
+
+interface WebLinksRepository {
+  val profilesCatalog: StateFlow<WebProfilesCatalog>
+  fun observeWebLinks(): Flow<List<WebLink>>
+  suspend fun ensurePresetWebLinks()
+  suspend fun upsertWebLink(link: WebLink)
+  suspend fun deleteWebLink(id: String)
+  suspend fun reorderWebLinks(orderedIds: List<String>)
+  suspend fun fetchChromeProfiles(): Result<WebProfilesCatalog>
+  suspend fun openWebLink(url: String, profileDir: String, openMode: WebOpenMode): MacroResult
+  fun clearSessionCache()
 }
 
 interface SavedHostRepository {

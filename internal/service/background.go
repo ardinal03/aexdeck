@@ -38,6 +38,7 @@ type Background struct {
 	batteryCtrl  *BatteryController
 	appsCtrl     *AppsController
 	audioCtrl    *AudioController
+	webCtrl      *WebController
 	cancelBg     context.CancelFunc
 }
 
@@ -207,6 +208,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	})
 	b.batteryCtrl.SetGalaxyBudsProvider(NewGalaxyBudsBatteryMonitor())
 	b.appsCtrl = NewAppsController(NewXDGAppsBackend())
+	b.webCtrl = NewWebController(NewChromeWebBackend())
 	b.audioCtrl = NewAudioController(NewPactlAudioBackend(), func(state transport.AudioStatePayload) {
 		if b.connManager != nil {
 			b.connManager.BroadcastMessage(transport.TypeAudioState, state)
@@ -286,6 +288,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				battery: b.batteryCtrl,
 				apps:    b.appsCtrl,
 				audio:   b.audioCtrl,
+				web:     b.webCtrl,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil

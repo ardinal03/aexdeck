@@ -89,6 +89,12 @@ type audioMoveAppSinkParams struct {
 	SinkName string `json:"sink_name"`
 }
 
+type webOpenURLParams struct {
+	URL        string `json:"url"`
+	ProfileDir string `json:"profile_dir"`
+	OpenMode   string `json:"open_mode"`
+}
+
 type macroControllers struct {
 	volume  *VolumeController
 	media   *MediaController
@@ -96,6 +102,7 @@ type macroControllers struct {
 	battery *BatteryController
 	apps    *AppsController
 	audio   *AudioController
+	web     *WebController
 }
 
 func executeMacroWithControllers(
@@ -135,6 +142,7 @@ func executeMacroWithServices(
 	batteryCtrl := ctrls.battery
 	appsCtrl := ctrls.apps
 	audioCtrl := ctrls.audio
+	webCtrl := ctrls.web
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -631,6 +639,38 @@ func executeMacroWithServices(
 			return "", err
 		}
 		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "web_profiles_get":
+		if webCtrl == nil {
+			return "", fmt.Errorf("web controller unavailable")
+		}
+		res, err := webCtrl.GetProfiles(ctx)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(res)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "web_open_url":
+		if webCtrl == nil {
+			return "", fmt.Errorf("web controller unavailable")
+		}
+		var req webOpenURLParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid web_open_url params: %w", err)
+		}
+		res, err := webCtrl.OpenURL(ctx, req.URL, req.ProfileDir, req.OpenMode)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(res)
 		if err != nil {
 			return "", err
 		}
