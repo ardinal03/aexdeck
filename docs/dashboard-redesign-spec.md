@@ -5,12 +5,12 @@
 Redesign the Android client's connected homepage (`DashboardScreen`) into a **Hybrid Modern Tonal Bento Control Center** and roll out a **Unified Auto-Hide Interactive Scrollbar (`UcpScrollbars.kt`)** across all scrollable screens in the Android app (`android/`):
 
 1. **Modern Tonal Bento Dashboard (`DashboardScreen` + redesigned system cards):**
-   - **Portrait-first (`WindowWidthSizeClass.Compact`):** Replaces the long uniform vertical wall of cards with a **Unified Top Header**, followed by a stable, zero-layout-shift flow: **Volume & Audio Card (thick tactile pill-slider)** → **2-Column Staggered Bento Block** (tall compact **Battery** card on the left with a **Battery Detail Bottom Sheet**; stacked **Display** card + **Lock Screen / Mic Mute** quick actions on the right) → **Adaptive Media Card** (ambient gradient when active, slim 1-row bar when idle) → **3-Column Compact Pinned Apps Grid** (drag-to-reorder + Edit mode + `All Apps` shortcut).
-   - **Landscape / Tablet (`Medium` / `Expanded`):** Two-pane layout keeping the curated Bento System Controls on the left and a spacious **4-Column Pinned Apps Deck** on the right.
+   - **Portrait (`maxHeight >= maxWidth`, phones & portrait tablets):** Replaces the long uniform vertical wall of cards with a **Unified Top Header**, followed by a stable, zero-layout-shift flow: **Volume & Audio Card (thick tactile pill-slider)** → **2-Column Staggered Bento Block** (tall compact **Battery** card on the left with a **Battery Detail Bottom Sheet**; stacked **Display** card + **Lock Screen / Mic Mute** quick actions on the right) → **Adaptive Media Card** (ambient glass when active, slim 1-row bar when idle) → **Compact Pinned Apps Grid** (3 columns on compact phones, 4 columns on portrait tablets; drag-to-reorder + Edit mode + `Web` & `All Apps` shortcuts).
+   - **Landscape (`maxWidth > maxHeight` && `windowWidthSizeClass != Compact`):** Two-pane layout keeping the curated Bento System Controls on the left and a spacious **4-Column Pinned Apps Deck** on the right.
    - **Curated System Layout:** System widgets keep a fixed, balanced Bento arrangement; drag-to-reorder and unpin Edit mode focus exclusively on **Pinned Apps**.
 2. **Unified Auto-Hide Interactive Scrollbar (`presentation/common/UcpScrollbars.kt`):**
    - Replaces the former `docs/side-panel-and-scrollbar-spec.md` (collapsible side panel is intentionally excluded from scope).
-   - Provides a single sleek vertical scrollbar overlay for `ScrollState`, `LazyListState`, and `LazyGridState` with overflow gating, `1,200 ms` auto-hide, interactive fast-scroll thumb dragging, and horizontal-slider conflict guards across all 5 active screens (`DashboardScreen`, `AppsScreen`, `DisplayScreen`, `AudioScreen`, `PairingScreen`).
+   - Provides a single sleek vertical scrollbar overlay for `ScrollState`, `LazyListState`, and `LazyGridState` with overflow gating, `1,200 ms` auto-hide, interactive fast-scroll thumb dragging/tap-to-jump, and horizontal-slider conflict guards across all **6 active screens** (`DashboardScreen`, `AppsScreen`, `DisplayScreen`, `AudioScreen`, `WebLinksScreen`, `PairingScreen`) plus `BatteryDetailBottomSheet`.
 
 ---
 
@@ -36,12 +36,12 @@ Redesign the Android client's connected homepage (`DashboardScreen`) into a **Hy
 Refresh the dark visual language in `Theme.kt`, `presentation/common/UcpGlassVisuals.kt`, and `presentation/common/UcpPillSlider.kt` using cool dark slate surfaces (`SlateBg #0D1017`, `SlateSurface #151A24`, `SlateSurfaceHigh #1D2433`) paired with a **Soft Periwinkle / Sky Blue** primary accent (`AccentBlue #4F8CFF`, `AccentSky #82B6FF`, preserving semantic status accents `EmeraldConnected`, `AmberPending`, `RoseError`) and `Ubuntu` / `UbuntuMono` typography:
 
 - **Soft Ambient Glow Backdrop (`Modifier.ucpAmbientBackdrop` — all screens except `PairingScreen`):**
-  - Applied to `DashboardScreen`, `DisplayScreen`, `AudioScreen`, and `AppsScreen` (`PairingScreen` retains its existing Horizon Signal Stage backdrop, inheriting only the unified soft-blue accent palette).
+  - Applied to `DashboardScreen`, `DisplayScreen`, `AudioScreen`, `AppsScreen`, and `WebLinksScreen` (`PairingScreen` retains its existing Horizon Signal Stage backdrop, inheriting only the unified soft-blue accent palette).
   - Static and cached via `drawWithCache` (zero lines, zero per-frame allocations, 0% idle CPU/battery): renders layered periwinkle-blue and deep-indigo radial ambient glows so frosted glass cards above carry quiet luminous depth.
 - **Selective Glassmorphism + Simple Tonal Surface Contrast (`Modifier.ucpGlassSurface`):**
   - Restrains glassmorphism intentionally to primary/focal cards (`surfaceAlpha ~0.68–0.72`, subtle top-left specular sheen, delicate diagonal gradient rim border) while keeping compact tiles, idle bars, header pills, and dense lists on clean **simple tonal surfaces** (`SlateSurface` / `SlateBg`) for crisp hierarchy:
-    - **Subtle Glass:** `VolumeControlCard`, `PeripheralBatteryCard`, `DisplayBentoCard`, active `MediaControlCard` (Dashboard); brightness & Night Light cards (`DisplayScreen`); Output Devices, Microphone, and App Mixer cards (`AudioScreen`); `AppsSearchBar` (`AppsScreen`).
-    - **Simple Tonal Surface (no glass):** Quick actions (`Lock`, `Mic/Audio`), `CompactPinnedAppTile`, idle `MediaControlCard`, TopBar pills, `BatteryDetailBottomSheet` rows, category chips, and `AppListItemCard` rows.
+    - **Subtle Glass:** `VolumeControlCard`, `PeripheralBatteryCard`, `DisplayBentoCard`, active `MediaControlCard` (Dashboard); brightness & Night Light cards (`DisplayScreen`); Output Devices, Microphone, and App Mixer cards (`AudioScreen`); `AppsSearchBar` (`AppsScreen`); `ChromeProfileSwitcherCard` & `WebLinksSearchBar` (`WebLinksScreen`).
+    - **Simple Tonal Surface (no glass):** Quick actions (`Lock`, `Mic/Audio`), `CompactPinnedAppTile`, idle `MediaControlCard`, TopBar pills, `BatteryDetailBottomSheet` rows, category chips, `AppListItemCard` rows, and `WebLinkCard` tiles.
 - **Unified Tactile Pill Sliders (`UcpTactilePillSlider`):**
   - Shared thick rounded horizontal pill slider (`40–48.dp`, tap-to-seek + horizontal drag with zero vertical scroll conflict, subtle leading-edge handle pill, and integrated high-contrast monospace readout) used uniformly across `VolumeControlCard` (`0–100%`), `DisplayScreen` (Brightness `0–100%` & Night Light warm amber `1700K–6500K`), and `AudioScreen` (Microphone Gain `0–100%` & App Mixer `0–100%`).
 
@@ -53,10 +53,10 @@ Refresh the dark visual language in `Theme.kt`, `presentation/common/UcpGlassVis
 Merges the previous TopBar and `TelemetryBar` into a single compact status bar (~56–60dp height), immediately lifting primary controls above the fold:
 
 - **Left (Tappable Host Identity → `onOpenPairingManage()`):**
-  - Live green dot (`8.dp`, `EmeraldConnected`) beside bold host name (`connected?.host?.name ?: "Ubuntu"`, `titleMedium` / `titleLarge`, 1 line ellipsis).
-  - Monospace subtitle directly underneath (`UbuntuMonoFontFamily`, `labelSmall`, `TextSecondary`): shows `address · SOURCE` (e.g., `192.168.1.10 · MDNS`), or appends live RTT when pinged (`192.168.1.10 · 4 ms`) with subtle chevron cue indicating it opens Manage Connection.
+  - Live green dot (`8.dp`, `EmeraldConnected`) beside bold host name (`connected?.host?.name ?: "Ubuntu"`, `titleMedium` bold, 1 line ellipsis) and subtle trailing `Icons.Rounded.ChevronRight` cue indicating it opens Manage Connection.
+  - Monospace subtitle directly underneath (`UbuntuMonoFontFamily`, `labelSmall`, `TextSecondary`): shows `address · SOURCE` (e.g., `192.168.1.10 · MDNS`), and appends live RTT when pinged (`192.168.1.10 · MDNS · 4 ms`).
 - **Right (Compact Utility Actions):**
-  - **Ping Pill / Icon Button:** Compact tonal pill (`NetworkPing` icon + `"Ping"` or monospace `"${rtt} ms"` in `EmeraldConnected` after a ping).
+  - **Ping Pill / Icon Button:** Compact tonal pill (`NetworkPing` icon + `"Ping"` or monospace `"${rtt}ms"` in `EmeraldConnected` after a ping).
   - **Disconnect Button:** Compact `36.dp` tonal squircle (`PowerSettingsNew`, `RoseError` tint on soft `RoseError.copy(alpha = 0.14f)` background) calling `onManualDisconnect()` + `viewModel.disconnect()`.
 - **Removed:** Standalone `SYSTEM CONTROL` label and standalone `TelemetryBar` card.
 
@@ -67,8 +67,8 @@ To guarantee **zero layout shift** (thumb muscle memory stays constant when medi
 
 ```text
 ┌──────────────────────────────────────────────┐
-│ ● Ubuntu Host ▾               [Ping] [⏻]     │  ← Unified Top Header (Scaffold topBar)
-│   192.168.1.10 · 4 ms                        │
+│ ● Ubuntu Host ›               [Ping] [⏻]     │  ← Unified Top Header (Scaffold topBar)
+│   192.168.1.10 · MDNS · 4 ms                 │
 └──────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────┐  ┐
 │ System Volume · Headphones         [Tune ↗]  │  │ Full-Span Item 1:
@@ -80,14 +80,14 @@ To guarantee **zero layout shift** (thumb muscle memory stays constant when medi
 │ ━━━                │  └──────────────────────┘  │ (Row with IntrinsicSize.Min
 │ 🎧 Buds       90%  │  ┌──────────┐┌──────────┐  │  so Left & Right align cleanly)
 │ ━━━                │  │  🔒 Lock ││  🎙️ Mic  │  │
-│ [tap → Sheet ↗]    │  └──────────┘└──────────┘  │
+│ [Details ›]        │  └──────────┘└──────────┘  │
 └────────────────────┘                            ┘
 ┌──────────────────────────────────────────────┐  ┐
 │ [Art]  Title · Artist              [Player▾] │  │ Full-Span Item 3:
 │        ⏮   ↺10   [ ▶/⏸ ]   ↻10   ⏭           │  │ Adaptive Media Card
 └──────────────────────────────────────────────┘  ┘ (collapses to 1-line bar if idle)
 
-PINNED APPS                    [Edit] [All Apps]  ← Full-Span Item 4: Deck Header
+PINNED APPS              [Edit] [Web] [All Apps]  ← Full-Span Item 4: Deck Header
 ┌──────────┐  ┌──────────┐  ┌──────────┐          ┐
 │  [Icon]  │  │  [Icon]  │  │  [Icon]  │          │ 3-Column Reorderable Grid:
 │  VS Code │  │  Chrome  │  │ Terminal │          │ Compact Pinned App Tiles
@@ -99,46 +99,46 @@ PINNED APPS                    [Edit] [All Apps]  ← Full-Span Item 4: Deck Hea
   - Clickable output sink chip/row (`SpeakerGroup` icon + active sink description / `"Ubuntu Audio Output"` + subtle chevron → opens `AudioScreen`).
   - Trailing **Audio Studio** tonal squircle button (`Icons.Rounded.Tune` → `onOpenAudioStudio()`), or `Retry` button when `!volumeState.available`.
   - *(Note: Quick Mic Mute moves to the dedicated Bento Quick Action tile below so the Volume header stays spacious and uncluttered; if mic is actively in use, Volume header remains clean while the Mic tile highlights in emerald/rose).*
-- **Thick Tactile Horizontal Pill-Slider:**
-  - Replaces the thin default Material `Slider` with a custom `48.dp` tall rounded pill track (`RoundedCornerShape(15.dp)`):
+- **Thick Tactile Horizontal Pill-Slider (`UcpTactilePillSlider`):**
+  - Replaces the thin default Material `Slider` with the shared `UcpTactilePillSlider` (`48.dp` tall, `RoundedCornerShape(15.dp)`, from `presentation/common/UcpPillSlider.kt`):
     - Filled active track gradient (`AccentBlue` → `AccentSky`, aliased via `UbuntuOrange` → `UbuntuCoral`, or muted `SlateSurfaceHigh` when muted/0%) with smooth width animation when synced remotely and immediate zero-lag tracking during finger drag (`detectHorizontalDragGestures` + tap-to-seek).
     - Dedicated **Mute Toggle Squircle** (`48.dp`, `volumeIconFor(...)`) positioned beside the pill track (tappable to toggle mute/unmute without accidental drag).
     - Embedded monospace **`72%` / `MUTED`** readout pinned on the trailing side with high-contrast legibility against both filled and unfilled track regions.
-  - Preserves all existing ViewModel interaction locking, debounce/pacing, mute restore hint (`"Tap icon to restore X%, or drag to unmute"`), and unavailable state handling.
+  - Preserves all existing ViewModel interaction locking, debounce/pacing, mute restore hint (`"Tap icon to restore X%, or drag bar to unmute"`), and unavailable state handling.
   - Horizontal drag gesture never conflicts with vertical screen scrolling.
 
 ### 4.4 2-Column Staggered Bento Block (`DashboardScreen.kt`, `PeripheralBatteryCard.kt`)
 Rendered as a `Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp))` with two equal-weight lanes (`Modifier.weight(1f)`):
 
 #### Left Lane — Compact Battery Bento Card (`PeripheralBatteryCard.kt`)
-- Fills the matched height of the right lane (`Modifier.fillMaxHeight()`) with crisp tonal styling (`22.dp` radius) and subtle severity tint border only when a device is `LOW` (`AmberPending`) or `CRITICAL` (`RoseError`).
-- **Header:** `"Power"` title + subtle refresh icon button (or spinning `CircularProgressIndicator` while refreshing) + small warning dot if `bluezHint.show`.
+- Fills the matched height of the right lane (`Modifier.fillMaxHeight()`) with `ucpGlassSurface(surfaceAlpha = 0.70f)` (`22.dp` radius) and subtle severity tint border when a device is `LOW` (`AmberPending`), `CRITICAL` (`RoseError`), or `!batteryState.available` (`RoseError`).
+- **Header:** `"Power"` title + subtle refresh icon button (or spinning `CircularProgressIndicator` while refreshing) + small `7.dp` amber dot if `bluezHint.show`.
 - **Body (Scannable Vertical Device List):**
-  - Displays up to **3 devices** inline (prioritizing critical/low or connected order), each as a compact row: category icon (`Laptop`, `Headphones`, `Mouse`, etc.) + 1-line truncated name + bold monospace percentage (`84%` + bolt icon if charging) + slim `3.dp` rounded colored progress bar beneath.
-  - If more than 3 devices exist, displays a subtle `"+N more"` footer cue.
-  - **Empty / Syncing / Unavailable States:** Clean compact status icon + muted copy (`"No battery devices"` / `"Syncing..."` / `"Unavailable · Tap retry"`) while keeping balanced visual height.
+  - Displays up to **3 devices** inline (prioritizing critical/low or connected order), each as a compact row: category icon (`Laptop`, `Headphones`, `Mouse`, etc.) + 1-line truncated name + bold monospace percentage (`84%` + bolt icon if charging) + slim `3.5.dp` rounded colored progress bar beneath.
+  - When `devices.isNotEmpty()`, renders a subtle footer row showing `"+N more"` (when > 3 devices) or `"Details"` with a trailing `ChevronRight`.
+  - **Empty / Syncing / Unavailable States:** Clean compact status icon + muted copy (`"No battery devices"` + optional `"Tap for Bluetooth hint"` when `bluezHint.show` / `"Syncing battery status..."` / `"Monitor unavailable"` + `"Tap to retry"`) while keeping balanced visual height.
 - **Tap Interaction → `BatteryDetailBottomSheet`:**
-  - Tapping the card or any device row opens a Material 3 `ModalBottomSheet` (`containerColor = UcpColors.SlateSurface`) showing:
+  - Tapping the card or any device row opens a Material 3 `ModalBottomSheet` (`containerColor = UcpColors.SlateSurface`) with an embedded `UcpScrollbarOverlay(scrollState)` showing:
     - Sheet header (`Power & Peripherals` + Refresh action).
-    - Full scrollable list of all devices (pre-highlighting the tapped device if applicable), including **Galaxy Buds / multi-component 3-column breakdown (`Left / Case / Right`)**, full battery bar, connection badge (`Bluetooth` / `Internal`), power state badge (`Charging` / `Discharging`), time remaining (`2h 15m left` / `45m to full`), battery health %, and relative update timestamp.
+    - Full scrollable list of all devices (pre-highlighting the tapped device if applicable), including **Galaxy Buds / multi-component 3-column breakdown (`Left / Right / Case`)**, full battery bar, connection badge (`Bluetooth` / `Internal`), power state badge (`Charging` / `Discharging`), time remaining (`2h 15m left` / `45m to full`), battery health %, and relative update timestamp.
     - `BlueZExperimentalHintBanner` inside the sheet whenever `batteryState.bluezHint.show` is true (keeping the main dashboard card clutter-free!).
 
 #### Right Lane — Stacked Display Card + Quick Actions Row
 `Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp))`:
 
 1. **Display Status Card (Top):**
-   - Full-width within right lane, clickable → `onOpenDisplay()`.
-   - Shows `DisplaySettings` / `Brightness6` squircle icon + `"Display"` label + trailing chevron.
+   - Full-width within right lane (`ucpGlassSurface(surfaceAlpha = 0.70f)`, amber tint/border when Night Light is active/enabled), clickable → `onOpenDisplay()`.
+   - Shows `Icons.Rounded.Brightness6` squircle icon + `"Display"` label + trailing chevron.
    - Live readout from `state.displayState`:
      - Prominent monospace brightness percentage (e.g., `75%` from `displayState.masterBrightness` or single controllable display) + slim `4.dp` brightness indicator bar.
-     - Compact subtitle/badge: display count/label (e.g., `"2 displays"` or `"Laptop"`) + warm amber **`Night`** pill when `nightLight.enabled || nightLight.active`.
+     - Compact subtitle/badge: display count/label (e.g., `"2 displays"` or `"Laptop display"`) + warm amber **`Night`** pill when `nightLight.enabled || nightLight.active`.
 2. **Quick Actions Row (Bottom, 2 Compact Side-by-Side Tiles):**
    - `Row(horizontalArrangement = Arrangement.spacedBy(10.dp))`:
    - **Tile A — Lock Screen:**
      - Tonal card (`18.dp` radius, height ~76–82dp) with `Icons.Rounded.Lock` icon (or `CircularProgressIndicator` while executing) + `"Lock"` label.
      - Executes `viewModel.lockScreen()` (dispatches `lock_screen` macro action, preserving existing protocol & banner feedback).
    - **Tile B — Mic Mute (with Graceful Fallback):**
-     - When `audioState.synced && audioState.micAvailable`: displays `Mic` / `MicOff` icon + `"Mic"` / `"Muted"` label, tinted `RoseError` when muted, `EmeraldConnected` with live active dot when `audioState.micInUse`, neutral tonal surface when idle. Tapping calls `viewModel.toggleMicMute()`.
+     - When `audioState.synced && audioState.micAvailable`: displays `Mic` / `MicOff` icon + `"Mic"` / `"Muted"` label, tinted `RoseError` when muted, `EmeraldConnected` with live emerald badge dot when `audioState.micInUse && !micMuted` (or `AmberPending` badge dot when `audioState.micInUse && micMuted`), neutral tonal surface when idle. Tapping calls `viewModel.toggleMicMute()`.
      - When mic is unavailable or not yet synced: gracefully shows an **`Audio`** shortcut tile (`Icons.Rounded.Tune` → `onOpenAudio()`) so the 2-tile row stays perfectly symmetrical without dead space.
 
 ### 4.5 Adaptive Media Card Redesign (`MediaControlCard.kt`)
@@ -156,6 +156,7 @@ Rendered as a `Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
   - Left: `"PINNED APPS"` (`labelSmall`, `TextMuted`) + subtle count when non-empty.
   - Right:
     - `Edit` / `Done` tonal pill button (shown only when `pinnedApps.isNotEmpty()`).
+    - **`Web`** tonal pill button (`Icons.Rounded.Language` + `"Web"` → `onOpenWebLinks()`), always visible for 1-tap access to `WebLinksScreen`.
     - **`All Apps`** tonal pill button (`Icons.Rounded.Apps` + `"All Apps"` → `onOpenApps()`), always visible for 1-tap access to the full Ubuntu launcher.
   - When `isEditDeckMode == true`, shows subtle inline hint `"Tap an app to unpin"` in `AccentSky` (`UbuntuCoral` alias).
 - **Compact 3-Column App Grid (Portrait) / 4-Column (Landscape):**
@@ -174,13 +175,13 @@ Rendered as a `Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
     - **Right Pane (`Modifier.weight(1.25f)`):** Fixed `PinnedAppsHeader` + scrollable `LazyVerticalGrid(columns = GridCells.Fixed(4))` wrapped with `UcpScrollbarOverlay(gridState)` for reorderable compact `Pinned Apps` (or empty prompt card).
 
 ### 4.8 ViewModel & Persistence Compatibility (`DashboardViewModel.kt`, `UcpDatabase.kt`)
-- **Zero Room DB Migration:** Keep `UcpDatabase` v2 and `DEFAULT_TILES` untouched so existing installations upgrade seamlessly.
+- **Zero Macro Tile Migration:** Kept `DEFAULT_TILES` untouched in `UcpDatabase` (subsequently bumped to `version = 3` via `MIGRATION_2_3` for the separate `web_links` table) so existing installations upgrade seamlessly.
 - **`DashboardUiState` Additions:**
-  - Derived property `val pinnedApps: ImmutableList<MacroTile>` (or computed from `macroTiles.filter { it.isPinnedApp }`) for the Pinned Apps grid.
-  - `val isBatterySheetVisible: Boolean = false` (or screen-local state paired with `selectedBatteryDeviceId` so tapping any device opens the sheet focused on that device and dismissing clears selection cleanly).
+  - Computed properties `val pinnedApps: List<MacroTile>` (`macroTiles.filter { it.isPinnedApp }`), `val hasPinnedApps: Boolean`, and `val isLockScreenExecuting: Boolean`.
+  - Battery bottom sheet visibility is held in screen-local `rememberSaveable` (`showBatterySheet`) paired with `selectedBatteryDeviceId` in `DashboardUiState` so tapping any device opens the sheet focused on that device and dismissing clears selection cleanly.
 - **`DashboardViewModel` Additions:**
   - `fun lockScreen()`: executes the `lock_screen` macro action (matching `"macro-lock-screen"` / `"lock_screen"`) using `executingTileId` guard & banner feedback, keeping full parity with the previous Lock Screen tile.
-  - `fun reorderPinnedApps(fromIndex: Int, toIndex: Int)`: reorders the pinned apps subset cleanly and persists the complete tile order via `macroRepository.reorderMacroTiles(orderedIds)` without disrupting hidden default tile positions.
+  - `fun reorderPinnedApps(fromPinnedIndex: Int, toPinnedIndex: Int)`: reorders the pinned apps subset cleanly and persists the complete tile order via `macroRepository.reorderMacroTiles(orderedIds)` (debounced `120 ms`) without disrupting hidden default tile positions.
 
 ---
 
@@ -211,23 +212,25 @@ Each overlay is placed inside the container's `Box` aligned to `Alignment.Center
     - Color: `UcpColors.TextMuted.copy(alpha = 0.55f)` during normal scroll → `UcpColors.AccentSky.copy(alpha = 0.90f)` (`UbuntuCoral` alias) while actively dragged.
 
 ### 5.3 Interactive Fast-Scroll Dragging & Conflict Guard
-- **Direct Thumb/Track Dragging:**
-  - Uses `pointerInput` on the trailing `16.dp` edge strip (enabled only when content overflows).
+- **Direct Thumb/Track Dragging & Tap-to-Jump:**
+  - Uses `pointerInput` on the trailing `16.dp` edge strip (enabled only when content overflows), supporting both vertical drag (`detectVerticalDragGestures`) and tap-to-jump (`detectTapGestures`).
   - **`ScrollState`:** Maps normalized vertical drag fraction `0f..1f` (`(y - thumbHalf) / trackTravel`) directly to `scrollState.scrollTo((fraction * maxValue).roundToInt())`.
-  - **`LazyListState` / `LazyGridState`:** Computes average item/row extent from `layoutInfo.visibleItemsInfo` + `totalItemsCount` (accounting for multi-column spans in `LazyGridState`) and calls `scrollToItem(targetIndex, targetOffset)` inside `rememberCoroutineScope()`.
-  - Optional subtle haptic tick (`HapticFeedbackType.TextHandleMove`) on drag start.
+  - **`LazyListState` / `LazyGridState`:** Computes average item/row extent from `layoutInfo.visibleItemsInfo` + `totalItemsCount` (accounting for multi-column spans in `LazyGridState`) for smooth thumb metric rendering (`computeLazyScrollbarMetrics`), and maps drag/tap fraction via `scrollFractionToLazyTargetIndex(fraction, totalItemsCount)` (`(fraction * (totalItemsCount - 1)).roundToInt()`) into `scrollToItem(targetIndex)` inside `rememberCoroutineScope()`.
+  - Subtle haptic tick (`HapticFeedbackType.TextHandleMove`) on drag start.
 - **Gesture Conflict Guard:**
-  - Because `DashboardScreen`, `DisplayScreen`, and `AudioScreen` contain horizontal sliders and `DashboardScreen` contains `ReorderableItem` long-press drag handles, the scrollbar overlay MUST sit strictly in the **outer `14–16.dp` trailing screen margin** (outside the `18.dp` horizontal card padding) and only attach vertical drag listeners when overflowing — guaranteeing horizontal slider drags and card taps/reorders are never intercepted.
+  - Because `DashboardScreen`, `DisplayScreen`, and `AudioScreen` contain horizontal sliders and `DashboardScreen` / `WebLinksScreen` contain `ReorderableItem` long-press drag handles, the scrollbar overlay MUST sit strictly in the **outer `14–16.dp` trailing screen margin** (outside the `18.dp` horizontal card padding) and only attach vertical drag listeners when overflowing — guaranteeing horizontal slider drags and card taps/reorders are never intercepted.
 
-### 5.4 Target Screen Rollout (All 5 Active Screens)
+### 5.4 Target Screen Rollout (All 6 Active Screens + Battery Sheet)
 Audited against existing scroll containers in `android/app/src/main/java/com/ucp/client/presentation/`:
 
 | Screen | Scroll Container(s) | Scrollbar Overload |
 |---|---|---|
-| `DashboardScreen` | Portrait `LazyVerticalGrid` (3-col) + Landscape left `verticalScroll` & right `LazyVerticalGrid` (4-col) | `LazyGridState` + `ScrollState` |
+| `DashboardScreen` | Portrait `LazyVerticalGrid` (3/4-col) + Landscape left `verticalScroll` & right `LazyVerticalGrid` (4-col) | `LazyGridState` + `ScrollState` |
+| `BatteryDetailBottomSheet` | Modal bottom sheet content `verticalScroll` (`PeripheralBatteryCard.kt`) | `ScrollState` |
 | `AppsScreen` | List mode `LazyColumn` + Grid mode `LazyVerticalGrid` | `LazyListState` + `LazyGridState` |
 | `DisplayScreen` | Portrait `verticalScroll` + Landscape left & right `verticalScroll` | `ScrollState` |
 | `AudioScreen` | Portrait `verticalScroll` + Landscape left & right `verticalScroll` | `ScrollState` |
+| `WebLinksScreen` | Reorderable `LazyVerticalGrid` (2-col portrait / 3-col landscape) | `LazyGridState` |
 | `PairingScreen` | `RaisedDevicePanel` internal `LazyColumn` (Nearby + Saved hosts) | `LazyListState` |
 
 ---
@@ -235,21 +238,23 @@ Audited against existing scroll containers in `android/app/src/main/java/com/ucp
 ## 6. File Impact Summary
 
 ### New Files
-- `android/app/src/main/java/com/ucp/client/presentation/common/UcpGlassVisuals.kt` — Reusable `Modifier.ucpGridBackdrop` (cached technical grid + soft-blue ambient glow) and `Modifier.ucpGlassSurface` (subtle frosted dark glassmorphism).
+- `android/app/src/main/java/com/ucp/client/presentation/common/UcpGlassVisuals.kt` — Reusable `Modifier.ucpAmbientBackdrop` (cached radial soft-blue ambient glow, zero grid lines) and `Modifier.ucpGlassSurface` (subtle frosted dark glassmorphism).
+- `android/app/src/main/java/com/ucp/client/presentation/common/UcpPillSlider.kt` — Unified `UcpTactilePillSlider` shared across Volume, Display Brightness, Night Light, Mic Gain, and App Mixer controls.
 - `android/app/src/main/java/com/ucp/client/presentation/common/UcpScrollbars.kt` — Unified auto-hide interactive scrollbar (`ScrollState`, `LazyListState`, `LazyGridState`) + pure math helpers.
 - `android/app/src/test/java/com/ucp/client/presentation/common/UcpScrollbarsTest.kt` — Pure JVM unit tests for thumb fraction/height/offset and drag-to-scroll mapping.
 
-### Modified Files
+### Modified / Adopting Files
 - `android/app/src/main/java/com/ucp/client/presentation/theme/Theme.kt` — Cool dark slate surfaces (`#0D1017` / `#151A24` / `#1D2433`) and Soft Periwinkle / Sky Blue primary accents (`AccentBlue #4F8CFF`, `AccentSky #82B6FF`).
-- `android/app/src/main/java/com/ucp/client/presentation/dashboard/DashboardScreen.kt` — `ucpGridBackdrop`, Unified Top Header, Portrait 3/4-col grid with full-span Bento modules + Pinned Apps, Landscape 2-pane layout (`maxWidth > maxHeight`), Display (glass) & Quick Action (simple tonal) Bento tiles, scrollbar integration.
-- `android/app/src/main/java/com/ucp/client/presentation/dashboard/VolumeControlCard.kt` — Subtle glass Bento card + custom thick tactile horizontal pill-slider.
-- `android/app/src/main/java/com/ucp/client/presentation/dashboard/PeripheralBatteryCard.kt` — Subtle glass compact Bento battery summary card + `BatteryDetailBottomSheet` (preserving existing helper functions & Galaxy Buds component grid).
+- `android/app/src/main/java/com/ucp/client/presentation/dashboard/DashboardScreen.kt` — `ucpAmbientBackdrop`, Unified Top Header, Portrait 3/4-col grid with full-span Bento modules + `PinnedAppsHeader` (`Edit`, `Web`, `All Apps`) + Pinned Apps, Landscape 2-pane layout (`maxWidth > maxHeight`), Display (glass) & Quick Action (simple tonal) Bento tiles, scrollbar integration.
+- `android/app/src/main/java/com/ucp/client/presentation/dashboard/VolumeControlCard.kt` — Subtle glass Bento card + `UcpTactilePillSlider`.
+- `android/app/src/main/java/com/ucp/client/presentation/dashboard/PeripheralBatteryCard.kt` — Subtle glass compact Bento battery summary card + `BatteryDetailBottomSheet` with `UcpScrollbarOverlay` (preserving existing helper functions & Galaxy Buds component grid).
 - `android/app/src/main/java/com/ucp/client/presentation/dashboard/MediaControlCard.kt` — Subtle glass active card (with right-aligned `PlayerSourceBadge` pill) + slim 1-line simple tonal idle bar.
 - `android/app/src/main/java/com/ucp/client/presentation/dashboard/DashboardViewModel.kt` — `pinnedApps` selector, `lockScreen()`, `reorderPinnedApps()`, `clearSelectedBatteryDevice()`.
-- `android/app/src/main/java/com/ucp/client/presentation/apps/AppsScreen.kt` — Apply `ucpGridBackdrop`, subtle glass `AppsSearchBar`, simple tonal app rows, and `UcpScrollbarOverlay` on `LazyColumn` & `LazyVerticalGrid`.
-- `android/app/src/main/java/com/ucp/client/presentation/display/DisplayScreen.kt` — Apply `ucpGridBackdrop`, selective `ucpGlassSurface` on brightness & Night Light cards, `maxWidth > maxHeight` Portrait guard, and `UcpScrollbarOverlay`.
-- `android/app/src/main/java/com/ucp/client/presentation/audio/AudioScreen.kt` — Apply `ucpGridBackdrop`, selective `ucpGlassSurface` on Output/Mic/Mixer cards, `maxWidth > maxHeight` Portrait guard, and `UcpScrollbarOverlay`.
-- `android/app/src/main/java/com/ucp/client/presentation/pairing/PairingScreen.kt` — Attach `UcpScrollbarOverlay` to `RaisedDevicePanel` `LazyColumn` (keeping existing Horizon Signal Stage backdrop without grid lines).
+- `android/app/src/main/java/com/ucp/client/presentation/apps/AppsScreen.kt` — Apply `ucpAmbientBackdrop`, subtle glass `AppsSearchBar`, simple tonal app rows, and `UcpScrollbarOverlay` on `LazyColumn` & `LazyVerticalGrid`.
+- `android/app/src/main/java/com/ucp/client/presentation/display/DisplayScreen.kt` — Apply `ucpAmbientBackdrop`, selective `ucpGlassSurface` on brightness & Night Light cards, `UcpTactilePillSlider`, `maxWidth > maxHeight` Portrait guard, and `UcpScrollbarOverlay`.
+- `android/app/src/main/java/com/ucp/client/presentation/audio/AudioScreen.kt` — Apply `ucpAmbientBackdrop`, selective `ucpGlassSurface` on Output/Mic/Mixer cards, `UcpTactilePillSlider`, `maxWidth > maxHeight` Portrait guard, and `UcpScrollbarOverlay`.
+- `android/app/src/main/java/com/ucp/client/presentation/web/WebLinksScreen.kt` — Apply `ucpAmbientBackdrop`, selective `ucpGlassSurface` on `ChromeProfileSwitcherCard` & `WebLinksSearchBar`, simple tonal `WebLinkCard` tiles & chips, `maxWidth > maxHeight` Portrait guard, and `UcpScrollbarOverlay`.
+- `android/app/src/main/java/com/ucp/client/presentation/pairing/PairingScreen.kt` — Attach `UcpScrollbarOverlay` to `RaisedDevicePanel` `LazyColumn` (keeping existing Horizon Signal Stage backdrop).
 
 ---
 
@@ -262,6 +267,6 @@ Audited against existing scroll containers in `android/app/src/main/java/com/ucp
 - **Visual & Interaction Checks:**
   - Portrait (`Compact`): verify Unified Top Header, thick pill Volume slider drag (no scroll conflict), balanced 2-col Staggered Bento (0 devices, 1–3 devices, 4+ devices, mic available vs unavailable), Battery Bottom Sheet (including Galaxy Buds L/R/Case + BlueZ hint), Adaptive Media idle ↔ playing animation with zero upward layout shift, and 3-col Pinned Apps drag-to-reorder & Edit unpin.
   - Landscape / Tablet (`Medium`/`Expanded`): verify 2-pane split with independent scrollbars on left & right panes.
-  - Scrollbar rollout: verify auto-hide (`1,200 ms`), zero rendering when non-overflowing, interactive fast-scroll thumb drag on `AppsScreen` / `DashboardScreen` / `DisplayScreen` / `AudioScreen` / `PairingScreen`, and zero interference with horizontal sliders or reorder drag handles.
+  - Scrollbar rollout: verify auto-hide (`1,200 ms`), zero rendering when non-overflowing, interactive fast-scroll thumb drag on `AppsScreen` / `DashboardScreen` / `DisplayScreen` / `AudioScreen` / `WebLinksScreen` / `PairingScreen` / `BatteryDetailBottomSheet`, and zero interference with horizontal sliders or reorder drag handles.
 - **Build & QA Gate:**
   - `cd android && ./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon`

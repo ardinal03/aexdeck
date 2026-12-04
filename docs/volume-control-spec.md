@@ -4,7 +4,7 @@
 Implement a volume control component using a slider that allows users to adjust system audio volume, monitor the current volume level, and toggle mute/unmute directly.
 
 ## 2. Volume Slider
-- Use a custom thick tactile horizontal pill-slider (`TactileVolumePillSlider`, `48.dp` height, `RoundedCornerShape(15.dp)`, Soft Periwinkle Blue gradient fill `AccentBlue → AccentSky`) with range `0–100`, supporting both horizontal drag and tap-to-set without conflicting with vertical screen scrolling.
+- Use the shared thick tactile horizontal pill-slider (`UcpTactilePillSlider` from `presentation/common/UcpPillSlider.kt`, `48.dp` height, `RoundedCornerShape(15.dp)`, Soft Periwinkle Blue gradient fill `AccentBlue → AccentSky`) with range `0–100`, supporting both horizontal drag and tap-to-set without conflicting with vertical screen scrolling.
 - Pair with a dedicated leading mute squircle button (`48.dp`) and embedded high-contrast monospace percentage / `MUTED` readout on the trailing edge of the pill.
 - Apply volume changes to the Ubuntu audio system in real time.
 - Display the current volume percentage.
@@ -21,12 +21,12 @@ Implement a volume control component using a slider that allows users to adjust 
 ## 4. Volume Icons
 Use icons based on the current volume level:
 
-| Volume Level | Icon | Description |
+| Volume Level | Icon (`Icons.AutoMirrored.Rounded.*`) | Description |
 |---|---|---|
-| 0 | Volume X | Muted |
-| 1–33 | Volume 1 | Low |
-| 34–66 | Volume 2 | Medium |
-| 67–100 | Volume 2 / High | High |
+| 0 (or muted) | `VolumeOff` | Muted |
+| 1–33 | `VolumeMute` | Low |
+| 34–66 | `VolumeDown` | Medium |
+| 67–100 | `VolumeUp` | High |
 
 The icon must update automatically whenever the volume level changes.
 
@@ -64,3 +64,5 @@ Treat `volume level` and `mute state` as separate internal system properties.
 Although volume `0` should automatically activate mute, do not assume that setting the volume to `0` and explicitly enabling system mute are always identical operations.
 
 Ensure the implementation remains compatible with Ubuntu's audio stack (PipeWire/PulseAudio).
+
+- **Wire & Sync Details (`internal/service/volume.go`, `DashboardViewModel.kt`):** Uses `volume_get`, `volume_set`, `volume_toggle_mute`, and `volume_set_mute` over `ucp-1`, with host-pushed `volume_state` driven by `pactl subscribe` (`sink`/`server`, `80 ms` debounce, `2 s` fast-path cache), Android drag pacing (`25 ms` dispatch interval, `220 ms` settle grace), and `50%` unmute fallback volume.

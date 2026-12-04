@@ -7,7 +7,7 @@ Implement an **Application Launcher** feature in Ubuntu Control Panel so users c
 Architecture:
 - **Ubuntu Host (Go):** Native XDG Desktop Entry & Icon controller (`AppsController`) that scans installed `.desktop` applications across standard system, user (`~/.local`, including JetBrains Toolbox), Snap, and Flatpak locations, reads GNOME Dock favorites via `gsettings`, resolves and rasterizes native application icons (PNG/SVG → `96×96` PNG via `gdk-pixbuf-2.0`), and launches allowlisted applications cleanly on GNOME Wayland via `gio launch` (with `gtk-launch` fallback) over `ucp-1`.
 - **Android Client (Jetpack Compose):** Uses a **Pinned Apps Deck + Dedicated Launcher** model (updated by `docs/dashboard-redesign-spec.md`):
-  1. Exposes a persistent **`All Apps`** header button in the Dashboard's `PINNED APPS` section (plus an empty-state prompt card when no apps are pinned) that opens the full-screen **`AppsScreen`** (styled with `ucpGridBackdrop`, subtle glass `AppsSearchBar`, simple tonal app cards, and `UcpScrollbarOverlay`).
+  1. Exposes a persistent **`All Apps`** header button in the Dashboard's `PINNED APPS` section (alongside `Edit`/`Done` and `Web`, plus an empty-state prompt card when no apps are pinned) that opens the full-screen **`AppsScreen`** (styled with `ucpAmbientBackdrop`, subtle glass `AppsSearchBar`, simple tonal app cards, and `UcpScrollbarOverlay`).
   2. Allows users to **Pin / Unpin** any discovered Ubuntu app onto the Dashboard's **Pinned Apps Deck** as a compact 1-tap launch tile (3 columns on compact phones, 4 columns on portrait tablets & landscape; persisted in Room, supporting long-press drag-to-reorder via `reorderPinnedApps()`, native cached Ubuntu icons, and `Edit`/`Done` quick unpinning).
 
 ---
@@ -46,17 +46,17 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
 ## 3. Scope
 
 ### Included in v1
-- **Hybrid Macro Deck Entry Point:** Replace `slot-custom` (`"Custom Macro / Coming soon"`) with an active **`Apps`** tile (`slot-apps`, default order: `Lock Screen`, `Display`, `Apps`).
+- **Dashboard Entry Point (`PinnedAppsHeader` + `PinnedAppsEmptyCard`):** Persistent **`All Apps`** shortcut pill in `PinnedAppsHeader` (and full-span empty-state prompt card when no apps are pinned) navigating directly to `AppsScreen` (`slot-custom` migrated to `slot-apps` in Room for backward compatibility).
 - **Full-Screen `AppsScreen`:** Dedicated screen (matching `DisplayScreen` navigation and `UcpColors` dark theme) with:
-  - Search bar (filters by app name, generic name, comment/keywords, and desktop ID).
+  - Search bar (filters by app `name`, `comment`, `desktopId`, and `category.displayLabel`).
   - Horizontal category filter chips: **`All`**, **`Favorites`**, **`Dev`**, **`Internet`**, **`System`**, **`Utilities`**.
   - Prioritized **Favorites** section / sorting at the top based on GNOME Dock favorites.
   - 1-tap app launch per item + inline **Pin / Unpin** toggle button.
   - Top-bar **Refresh** button (`apps_refresh`) to rescan newly installed/updated apps.
-- **Pinned App Tiles on Macro Deck:**
-  - Any app pinned from `AppsScreen` becomes a 1-tap launch tile in the Macro Deck grid.
-  - Persisted locally in Android Room DB (`macro_tiles`) with full drag-and-drop reorder support alongside built-in tiles.
-  - Optional **`Edit` / `Done`** toggle in the Macro Deck header (`DeckHeader`) to reveal quick-unpin (`✕`) badges on pinned app tiles without conflicting with long-press drag-to-reorder.
+- **Pinned App Tiles on Dashboard (`PINNED APPS` Deck):**
+  - Any app pinned from `AppsScreen` becomes a compact 1-tap launch tile (`CompactPinnedAppTile`) in the Dashboard's Pinned Apps grid.
+  - Persisted locally in Android Room DB (`macro_tiles`) with full drag-and-drop reorder support via `reorderPinnedApps()`.
+  - **`Edit` / `Done`** toggle in `PinnedAppsHeader` to reveal quick-unpin (`×`) badges on pinned app tiles without conflicting with long-press drag-to-reorder.
 - **Native Ubuntu Application Icons:**
   - Host resolves PNG/SVG icons from `.desktop` entries and rasterizes on demand to `96×96` PNG via `app_get_icon`.
   - Android caches PNG icons in memory + disk (`cacheDir/app_icons/<icon_id>.png`) so pinned Macro Deck tiles render immediately on launch, falling back cleanly to category-matched Material icons.
@@ -74,8 +74,8 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
 ## 4. UI & Navigation Design (Android Client)
 
 ### 4.1 Dashboard Pinned Apps Deck Integration (Updated by `docs/dashboard-redesign-spec.md`)
-- **Room Persistence (`UcpDatabase.DEFAULT_TILES` & `MIGRATION_1_2`):**
-  - Default built-in rows (`macro-lock-screen`, `slot-display`, `slot-apps`) remain stored in Room v2 (`MIGRATION_1_2`) for zero-migration backward compatibility, while `DashboardScreen` surfaces `Display` and `Lock Screen` inside the top Bento Control Center and filters the bottom deck exclusively to `state.pinnedApps` (`macroTiles.filter { it.isPinnedApp }`).
+- **Room Persistence (`UcpDatabase.DEFAULT_TILES`, `MIGRATION_1_2` & `MIGRATION_2_3`):**
+  - Default built-in rows (`macro-lock-screen`, `slot-display`, `slot-apps`) remain stored in Room (currently `version = 3` after `MIGRATION_2_3` added `web_links`) for backward compatibility, while `DashboardScreen` surfaces `Display` and `Lock Screen` inside the top Bento Control Center and filters the bottom deck exclusively to `state.pinnedApps` (`macroTiles.filter { it.isPinnedApp }`).
 - **Compact Pinned App Tiles (`CompactPinnedAppTile`, `action = "app_launch"`):**
   - Rendered in a **3-column grid** on compact phones and **4-column grid** on portrait tablets & landscape (`height = 98.dp`, `RoundedCornerShape(18.dp)`, simple tonal `UcpColors.SlateSurface` — no glass).
   - Centered vertical layout: `44.dp` `NativeAppIconBox` (cached native Ubuntu PNG icon or category fallback Material icon) + 1-line `labelMedium` app display name below.
@@ -84,14 +84,14 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
     - Edit mode: each tile shows a top-right `RoseError` `×` badge; tapping immediately unpins the app from Room with haptic feedback.
 - **Section Header (`PinnedAppsHeader`) & Empty State:**
   - Left: `PINNED APPS` label + subtle count pill when non-empty.
-  - Right: `Edit` / `Done` pill (when `pinnedApps.isNotEmpty()`) + persistent **`All Apps`** button (`Icons.Rounded.Apps` → `AppsScreen`).
+  - Right: `Edit` / `Done` pill (when `pinnedApps.isNotEmpty()`) + persistent **`Web`** button (`Icons.Rounded.Language` → `WebLinksScreen`) + persistent **`All Apps`** button (`Icons.Rounded.Apps` → `AppsScreen`).
   - When `isEditDeckMode == true`, displays `"Tap an app to unpin"` hint and disables drag-to-reorder; exits automatically if the last pinned app is removed or when navigating away.
   - When `pinnedApps.isEmpty()`, displays a full-span `PinnedAppsEmptyCard` prompting the user to open `All Apps`.
 
 ### 4.2 Navigation (`UcpNavHost`)
-- Add `@Serializable data object AppsRoute` alongside `DashboardRoute` and `DisplayRoute`.
-- Tapping the `Apps` tile on `DashboardScreen` calls `onOpenApps` → `navController.navigate(AppsRoute) { launchSingleTop = true }`.
-- Include `backStackEntry?.destination?.hasRoute<AppsRoute>() == true` in the disconnect auto-return check so losing connection while on `AppsScreen` returns cleanly to `PairingRoute`.
+- `@Serializable data object AppsRoute` alongside `PairingRoute`, `DashboardRoute`, `DisplayRoute`, `AudioRoute`, and `WebLinksRoute`.
+- Tapping the **`All Apps`** pill (or `PinnedAppsEmptyCard`) on `DashboardScreen` calls `onOpenApps` → `navController.navigate(AppsRoute) { launchSingleTop = true }`.
+- Included in the disconnect auto-return check (`ConnectionState.Disconnected || ConnectionState.Error` → `PairingRoute(manageMode = false)`).
 
 ### 4.3 Dedicated `AppsScreen`
 - **Top Bar:**
@@ -99,7 +99,7 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
   - Title: `"Apps"` (with subtle count subtitle, e.g., `30 installed` when loaded).
   - Trailing **Refresh** icon button (`Icons.Rounded.Refresh`, shows compact spinner while `isRefreshing`), triggering `apps_refresh`.
 - **Search Bar:**
-  - Full-width compact rounded input styled with subtle frosted glass (`ucpGlassSurface`, `14.dp` radius) over `ucpGridBackdrop`, with leading search icon, placeholder `"Search Ubuntu apps…"`, and trailing clear (`✕`) button when non-empty.
+  - Full-width compact rounded input styled with subtle frosted glass (`ucpGlassSurface`, `14.dp` radius) over `ucpAmbientBackdrop`, with leading search icon, placeholder `"Search Ubuntu apps…"`, and trailing clear (`✕`) button when non-empty.
 - **Category Filter Chips Row (`LazyRow`):**
   - Chips in fixed order: **`All`**, **`Favorites`**, **`Dev`**, **`Internet`**, **`System`**, **`Utilities`**.
   - Hide or show count optionally; if GNOME Favorites is empty, `Favorites` chip remains selectable and shows a helpful empty state (`"No GNOME Dock favorites found"`).
@@ -110,7 +110,7 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
     - Portrait (`Compact`): Vertical list (`LazyColumn`) of clean app rows/cards.
     - Landscape / Wide (`Medium` / `Expanded`): 2-column grid (`LazyVerticalGrid`) with centered max-width ergonomics consistent with `DashboardScreen`.
   - **When `selectedCategory == All` and `searchQuery.isBlank()` and favorites exist:**
-    - Render a **`GNOME FAVORITES`** section header with favorite apps in Dock order, followed by **`ALL APPLICATIONS`** sorted alphabetically (case-insensitive) excluding duplicates already listed in Favorites (or showing all with favorite star badge — preferred: show Favorites once at the top section, then remaining apps alphabetically under `OTHER APPLICATIONS` / `ALL APPLICATIONS` so there are no duplicate list keys).
+    - Render a **`GNOME FAVORITES`** section header with favorite apps in Dock order, followed by **`ALL APPLICATIONS`** sorted alphabetically (case-insensitive) excluding duplicates already listed in Favorites.
   - **When a specific category chip or search query is active:**
     - Render flat filtered results with favorites sorted first, then alphabetical by `name`.
   - **App Row / Card Anatomy:**
@@ -118,7 +118,7 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
     - Center: App `name` (1 line, bold `TextPrimary`), optional secondary line (`comment` if short, else category label; plus small star indicator if `isFavorite`).
     - Right:
       - **Pin / Unpin icon button** (`Icons.Rounded.PushPin` filled in `UbuntuOrange` when pinned, outlined/muted when unpinned, min `44.dp` touch target) — toggles pin in Room without triggering launch.
-    - Tapping the row body executes `app_launch` immediately, shows inline launch progress indicator on that item, and posts confirmation feedback (`"Launched <App Name>"`) in a compact bottom status bar / snackbar.
+    - Tapping the row body executes `app_launch` immediately, shows inline launch progress indicator on that item, and posts confirmation feedback (`"Launched <App Name>"`) via the auto-dismissing `UcpFloatingBannerHost`.
 - **Empty / Loading / Error States:**
   - Initial load: skeleton or centered progress indicator (`"Loading Ubuntu apps…"`).
   - Empty search match: `"No apps matching \"<query>\""` with `"Clear filter"` button.
@@ -187,7 +187,7 @@ Map the `;`-separated XDG `Categories` field into one of 4 normalized bucket key
 |---|---|---|
 | `dev` | `Dev` | `Development`, `IDE`, `Debugger`, `RevisionControl`, `WebDevelopment`, `Building`, `GUIDesigner`, `Profiling`, `TerminalEmulator` |
 | `internet` | `Internet` | `Network`, `WebBrowser`, `Email`, `Chat`, `InstantMessaging`, `VideoConference`, `RemoteAccess`, `P2P`, `FileTransfer`, `Telephony` |
-| `system` | `System` | `System`, `Settings`, `HardwareSettings`, `DesktopSettings`, `PackageManager`, `Security`, `Monitor`, `Filesystem`, `Core` *(excluding `FileManager`)* |
+| `system` | `System` | `System`, `Settings`, `HardwareSettings`, `DesktopSettings`, `PackageManager`, `Security`, `Monitor`, `Filesystem` *(excluding `FileManager`)* |
 | `utilities` | `Utilities` | `Utility`, `FileManager`, `Office`, `Graphics`, `AudioVideo`, `Audio`, `Video`, `Education`, `Science`, `Game`, `Accessibility`, `Calculator`, `Clock`, `TextEditor`, and default fallback for any uncategorized GUI app |
 
 *(Note: `TerminalEmulator` like GNOME Ptyxis is intentionally classified under `dev` so developers find Terminal right alongside Android Studio & JetBrains Toolbox, while `FileManager` (`Files`) falls cleanly into `utilities`.)*
@@ -201,13 +201,15 @@ Map the `;`-separated XDG `Categories` field into one of 4 normalized bucket key
      - Build theme search chain by following `Inherits=` from each theme's `index.theme` (cycle-protected, always ending with `hicolor`).
      - Search icon base directories in priority order:
        1. `~/.local/share/icons`
-       2. `/usr/share/icons`
-       3. `/var/lib/snapd/desktop/icons`
-       4. `~/.local/share/flatpak/exports/share/icons`
-       5. `/var/lib/flatpak/exports/share/icons`
-       6. `/usr/share/pixmaps` (direct `<name>.png` / `<name>.svg` / `<name>.xpm`)
-     - Within each theme, prefer crisp sizes near `96px`: `128x128`, `96x96`, `256x256`, `64x64`, `scalable` (`.svg`), `48x48`, `512x512`, `32x32` across `apps`, `categories`, `places`, `devices`, `status`, `mimetypes` subdirectories (skipping `-symbolic` variants unless no regular icon exists).
-     - Strip any accidental `.png`/`.svg`/`.xpm` suffix from theme icon names before lookup (common in third-party `.desktop` files).
+       2. `~/.icons`
+       3. `/usr/local/share/icons`
+       4. `/usr/share/icons`
+       5. `/var/lib/snapd/desktop/icons`
+       6. `~/.local/share/flatpak/exports/share/icons`
+       7. `/var/lib/flatpak/exports/share/icons`
+       8. `/usr/share/pixmaps` (direct `<name>.png` / `<name>.svg` / `<name>.xpm` fallback)
+     - Within each theme, prefer crisp sizes near `96px`: `128x128`, `96x96`, `48x48@2x`, `256x256`, `256x256@2x`, `64x64@2x`, `64x64`, `scalable` (`.svg`), `48x48`, `512x512`, `32x32` across both `<size>/<context>` and `<context>/<size>` layouts (`apps`, `categories`, `places`, `devices`, `status`, `mimetypes`).
+     - Strip any accidental `.png`/`.svg`/`.xpm`/`.ico` suffix from theme icon names before lookup (common in third-party `.desktop` files).
 2. **Content-Addressed `icon_id`:**
    - Compute `icon_id = sha256(absPath + "|" + strconv.FormatInt(info.ModTime().Unix(), 10) + "|" + strconv.FormatInt(info.Size(), 10))[:16]` (16 lowercase hex chars).
    - Store `iconSources[icon_id] = absPath` inside `AppsController`.
@@ -224,12 +226,12 @@ Map the `;`-separated XDG `Categories` field into one of 4 normalized bucket key
   - `app_launch` validates `desktop_id`:
     - Reject empty strings, path separators (`/`, `\`), or `..`.
     - Look up `desktop_id` in the host's current discovered catalog (performing a lazy scan if the catalog has not been populated yet).
-    - If not found, return `MacroCommandResponse{Success: false, Error: "application not found in host catalog"}`.
+    - If not found, return `MacroCommandResponse{Success: false, Error: fmt.Sprintf("application %q not found in host catalog", desktopID)}`.
 - **Execution Mechanism (Non-Blocking & Wayland-Safe):**
   - Primary: `exec.Command("gio", "launch", entry.DesktopFilePath)`.
   - Fallback (if `gio` is missing in `PATH`): `exec.Command("gtk-launch", strings.TrimSuffix(entry.DesktopID, ".desktop"))`.
   - Inherit current user session environment (`os.Environ()`, which already holds `WAYLAND_DISPLAY`, `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR` since UCP runs inside the user's desktop session).
-  - Detach stdio (`/dev/null` or bounded stderr buffer for immediate spawn errors), start process (`cmd.Start()`), and spawn a reaper goroutine (`go func() { _ = cmd.Wait() }()`) so `macro_resp` returns immediately (`< 100ms`) without zombie processes.
+  - Detach into a new session (`Setsid: true`) via `startDetachedCommandWithWait` (`gioLaunchWaitTimeout = 2s`), capturing immediate spawn/exit errors while spawning a reaper goroutine for long-lived processes so there are no zombie processes.
   - Enforce a short launch-rate debounce per `desktop_id` (`~500ms`) or client-side in-flight guard to avoid accidental double-tap double-launches.
 
 ---
@@ -316,7 +318,7 @@ All Application Launcher operations run over the existing authenticated `macro_c
 
 ## 7. Android Persistence, Caching & Concurrency Design
 
-### 7.1 Room Schema (`UcpDatabase` v1 → v2)
+### 7.1 Room Schema (`UcpDatabase` v1 → v2, currently v3)
 Extend `MacroTileEntity` with explicit metadata columns for pinned apps:
 ```kotlin
 @Entity(tableName = "macro_tiles")
@@ -332,18 +334,17 @@ data class MacroTileEntity(
   val iconId: String = "",
 )
 ```
-- **Non-destructive `MIGRATION_1_2`:**
+- **Non-destructive `MIGRATION_1_2`** (plus subsequent `MIGRATION_2_3` for `web_links`, both registered in `CoreModules.kt`):
   ```sql
   ALTER TABLE macro_tiles ADD COLUMN desktopId TEXT NOT NULL DEFAULT ''
   ALTER TABLE macro_tiles ADD COLUMN iconId TEXT NOT NULL DEFAULT ''
   ```
-- Register `.addMigrations(UcpDatabase.MIGRATION_1_2)` in `StorageModule.provideUcpDatabase` so existing `saved_hosts` and tile positions are preserved.
 - **Pinned App Tile Conventions:**
   - `id = "app:${app.desktopId}"`
   - `title = app.name`
   - `subtitle = app.category.displayLabel` (e.g., `"Dev"`, `"Internet"`, `"System"`, `"Utilities"`)
   - `action = "app_launch"`
-  - `iconKey = "app_${app.category}"` (drives fallback Material icon: `dev` → `Code`/`Terminal`, `internet` → `Language`, `system` → `Tune`/`Settings`, `utilities` → `Apps`)
+  - `iconKey = "app_${app.category}"` (drives fallback Material icon: `app_dev` → `Code`, `app_internet` → `Language`, `app_system` → `Settings`, `app_utilities` → `Apps`)
   - `position = max(existingPositions) + 1` (appended to end of Macro Deck)
   - `enabled = true`
   - `desktopId = app.desktopId`
@@ -353,11 +354,11 @@ data class MacroTileEntity(
 ### 7.2 Two-Tier Icon Cache & Socket Contention Prevention
 Because `UcpTlsClient.sendMacro` serializes frames over `ioMutex`, icon fetching must never starve interactive user commands (`app_launch`, `volume_set`, `media_play_pause`):
 
-1. **Tier 1 (Memory LRU):** `LinkedHashMap<String, ByteArray>` (cap `96` entries) inside `AppsRepositoryImpl`.
-2. **Tier 2 (Disk Cache):** `File(context.cacheDir, "app_icons/$iconId.png")` with simple LRU / max-file cap (`128` files, ~2 MB total). Because `icon_id` is content-hashed on path + mtime + size, disk entries never go stale; stale files are pruned when exceeding the cap.
+1. **Tier 1 (Memory LRU):** `LinkedHashMap<String, ByteArray>` (cap `96` entries) inside `AppsRepositoryImpl`, paired with a `96`-entry decoded `ImageBitmap` `LruCache` (`AppIconBitmapCache`) in `AppsScreen.kt`.
+2. **Tier 2 (Disk Cache):** `File(context.cacheDir, "app_icons/$iconId.png")` with simple LRU / max-file cap (`128` files, `128 KB` max file size). Because `icon_id` is content-hashed on path + mtime + size, disk entries never go stale; stale files are pruned when exceeding the cap.
 3. **Deduplicated, Cancellable Lazy Network Fetch:**
    - `AppsScreen` only requests `getAppIcon(iconId)` for items currently composed/visible (`LaunchedEffect(app.iconId)`), and `DashboardScreen` requests icons only for pinned app tiles whose PNG is not yet cached on disk/memory.
-   - Maintain an in-flight `Mutex` / deduplication map per `iconId` and limit concurrent network icon requests (`Semaphore(permits = 1)`) so at most 1 icon request waits on `UcpTlsClient.ioMutex` at any moment, keeping interactive commands (`app_launch`, volume, media) immediately responsive.
+   - Maintains an in-flight deduplication map (`synchronized(cacheLock)` + `HashMap<String, CompletableDeferred<ByteArray?>>`) and limits concurrent network icon requests (`Semaphore(permits = 1)`) so at most 1 icon request waits on `UcpTlsClient.ioMutex` at any moment, keeping interactive commands (`app_launch`, volume, media) immediately responsive.
    - Cancel pending `AppsScreen` icon-load coroutines automatically when leaving `AppsScreen` or when a search/filter hides those rows.
 
 ### 7.3 Domain & Presentation Layer Structure
@@ -372,6 +373,7 @@ Because `UcpTlsClient.sendMacro` serializes frames over `ioMutex`, icon fetching
   - `suspend fun launchApp(desktopId: String): MacroResult`
   - `suspend fun getAppIcon(iconId: String): ByteArray?`
   - `fun getCachedAppIconSync(iconId: String): ByteArray?` (fast memory hit for smooth Compose scrolling)
+  - `fun clearSessionCache()`
 - **MacroRepository Additions:**
   - `suspend fun pinAppTile(app: DesktopApp)`
   - `suspend fun unpinAppTile(desktopId: String)`
@@ -379,23 +381,23 @@ Because `UcpTlsClient.sendMacro` serializes frames over `ioMutex`, icon fetching
 - **Use Cases (`AppsUseCases.kt`):**
   - `GetAppsUseCase`, `RefreshAppsUseCase`, `LaunchAppUseCase`, `GetAppIconUseCase`, `PinAppTileUseCase`, `UnpinAppTileUseCase`.
 - **ViewModel & UI (`presentation/apps/`):**
-  - `AppsViewModel.kt`: holds `AppsUiState` (catalog, `searchQuery`, `selectedCategory`, `pinnedDesktopIds`, `launchingDesktopId`, `iconBytesById`, `isLoading`, `isRefreshing`, `errorMessage`, `statusMessage`).
-  - `AppsScreen.kt`: responsive Compose screen following `DisplayScreen.kt` visual language (`UcpColors`, `SlateSurface`, `UbuntuOrange` accents).
+  - `AppsViewModel.kt`: holds `AppsUiState` (catalog, `searchQuery`, `selectedCategory`, `pinnedDesktopIds`, `launchingDesktopId`, `iconBytesById`, `isLoading`, `isRefreshing`, `errorMessage`, `statusMessage`, `banner: InAppBanner?`).
+  - `AppsScreen.kt`: responsive Compose screen following `DisplayScreen.kt` visual language (`ucpAmbientBackdrop`, subtle glass `AppsSearchBar`, simple tonal `AppListItemCard`, `UcpScrollbarOverlay`, `UcpFloatingBannerHost`).
 
 ---
 
 ## 8. Edge Cases & Error Handling
 
 - **Uninstalled / Renamed Pinned App (e.g., JetBrains Toolbox ID Rotation):**
-  - If a pinned tile's `desktop_id` is no longer present on Ubuntu, `app_launch` fails cleanly with `"App not found on Ubuntu — open Apps to re-pin or unpin"` without crashing or disconnecting. The user can unpin it immediately via Macro Deck `Edit` mode.
+  - If a pinned tile's `desktop_id` is no longer present on Ubuntu, `app_launch` fails cleanly with `"App not found on Ubuntu — open Apps to re-pin or unpin"` without crashing or disconnecting. The user can unpin it immediately via Pinned Apps `Edit` mode.
 - **Malformed or Unreadable `.desktop` Files:**
   - Skip individual broken `.desktop` files gracefully with a debug log rather than failing the entire catalog scan.
 - **Missing or Corrupted Icon File / Unsupported Format:**
   - `gdk-pixbuf` load failures log once and return `macro_resp.success = false`; Android caches the negative result in memory for the current session to avoid retry loops and displays the category fallback Material icon cleanly.
 - **Locked Ubuntu Session:**
   - `gio launch` still succeeds (or queues window creation in GNOME Shell); return launch confirmation normally and avoid blocking `macro_resp`.
-- **Portrait Macro Deck Drag-to-Reorder Offset:**
-  - `PortraitDashboardGrid` keeps `headerItemCount = 5` unchanged (Telemetry, Battery, Volume, Media, DeckHeader). Pinned app tiles sit in `state.macroTiles` alongside built-in tiles, so drag-and-drop reorder indices remain exact.
+- **Portrait Pinned Apps Drag-to-Reorder Offset:**
+  - `PortraitDashboardContent` keeps `headerItemCount = 4` (`VolumeControlCard`, `SystemBentoBlock`, `MediaControlCard`, `PinnedAppsHeader`). Pinned app tiles sit exclusively in `state.pinnedApps`, and `reorderPinnedApps(fromPinnedIndex, toPinnedIndex)` maps indices cleanly back into full Room tile order without disturbing hidden built-in rows.
 - **Duplicate Pin Attempts:**
   - Because pinned tile primary key is `id = "app:${app.desktopId}"`, pinning an already-pinned app is idempotent (updates metadata without creating duplicates).
 - **Multiple Paired Hosts:**
@@ -418,16 +420,16 @@ Because `UcpTlsClient.sendMacro` serializes frames over `ioMutex`, icon fetching
 2. **Android Unit Tests (`./gradlew testDebugUnitTest`):**
    - `UcpProtocolTest`: JSON parsing for `AppsCatalogDto`, `AppIconDto`, `AppLaunchResultDto`, and serialization of `AppGetIconParamsDto` / `AppLaunchParamsDto`.
    - `AppsViewModelTest`: search filtering, category chips (`All`, `Favorites`, `Dev`, `Internet`, `System`, `Utilities`), favorites-first ordering, pin/unpin state toggle, and launch feedback.
-   - `MacroRepositoryTest` / Room migration logic: `slot-custom` → `slot-apps` upgrade, pin/unpin persistence, idempotency, and built-in tile deletion protection.
+   - `RepositoryImplsTest` / Room migration logic: `slot-custom` → `slot-apps` upgrade, pin/unpin persistence, idempotency, and built-in tile deletion protection.
 
 ### Manual End-to-End Verification (Target Ubuntu + Android Device)
 1. Rebuild & restart Ubuntu host (`./scripts/build.sh && ./scripts/restart.sh`) and install Android debug APK (`./gradlew assembleDebug`).
-2. Verify Dashboard Macro Deck displays `Lock Screen`, `Display`, and active **`Apps`** tile (preserving existing `saved_hosts` and custom tile order).
-3. Tap **`Apps`** → verify `AppsScreen` loads `30` usable GUI apps with **`GNOME FAVORITES`** (`Files`, `Android Studio`, `Telegram`, `Google Chrome`) prioritized at the top and native PNG/SVG icons rendered crisply (including Android Studio SVG and Telegram Snap PNG).
+2. Verify Dashboard `PinnedAppsHeader` displays **`All Apps`** (preserving existing `saved_hosts` and pinned tiles).
+3. Tap **`All Apps`** → verify `AppsScreen` loads usable GUI apps with **`GNOME FAVORITES`** prioritized at the top and native PNG/SVG icons rendered crisply (including Android Studio SVG and Telegram Snap PNG).
 4. Test search (`"studio"`, `"chrome"`, `"term"`) and category chips (`Favorites`, `Dev`, `Internet`, `System`, `Utilities`); verify CLI/terminal apps (`Vim`, `TeXInfo`), non-GNOME entries (`Input Method`, `IBus Preferences`), and UCP itself are excluded.
 5. Tap **Google Chrome**, **Android Studio**, and **Telegram** → verify each launches/focuses cleanly on GNOME Wayland with `< 200ms` UI feedback.
-6. Pin 2–3 apps from `AppsScreen`, navigate back to Dashboard → verify pinned tiles appear with native icons, support 1-tap launch, survive app restart via disk icon cache, and reorder cleanly via long-press drag in both Portrait and Landscape layouts.
-7. Tap **`Edit`** in Macro Deck header → verify quick-unpin (`✕`) removes a pinned app tile while keeping `Lock Screen`, `Display`, and `Apps` protected.
+6. Pin 2–3 apps from `AppsScreen`, navigate back to Dashboard → verify pinned tiles appear in `PINNED APPS` with native icons, support 1-tap launch, survive app restart via disk icon cache, and reorder cleanly via long-press drag in both Portrait and Landscape layouts.
+7. Tap **`Edit`** in `PinnedAppsHeader` → verify quick-unpin (`×`) removes a pinned app tile cleanly.
 
 ---
 
@@ -437,7 +439,7 @@ Because `UcpTlsClient.sendMacro` serializes frames over `ioMutex`, icon fetching
 - [x] Host resolves PNG and SVG icons (including active GNOME icon theme & `~/.local/share/icons`) and rasterizes them to `96×96` PNG via `gdk-pixbuf-2.0` on `app_get_icon`, with LRU caching and size capping.
 - [x] `app_launch` strictly enforces catalog `desktop_id` allowlisting and launches applications cleanly on GNOME Wayland via `gio launch` (fallback `gtk-launch`) without blocking `macro_resp`.
 - [x] `docs/android-server-protocol.md` is updated with `apps_list`, `apps_refresh`, `app_get_icon`, and `app_launch` contracts.
-- [x] Android Dashboard replaces `Custom Macro` with active `Apps` tile (`slot-apps`) via non-destructive Room `MIGRATION_1_2`, preserving `saved_hosts` and tile ordering.
+- [x] Android Dashboard migrates `slot-custom` → `slot-apps` via non-destructive Room `MIGRATION_1_2` (preserving `saved_hosts` and tile ordering) and opens `AppsScreen` via the persistent `All Apps` header pill & empty-state card.
 - [x] `AppsScreen` supports search, category chips (`All`, `Favorites`, `Dev`, `Internet`, `System`, `Utilities`), GNOME Favorites prioritization, 1-tap launch, refresh, and Pin/Unpin.
-- [x] Pinned apps appear on the Macro Deck with cached native icons (memory + disk) and fallback Material icons, support drag-and-drop reorder, and can be unpinned via `AppsScreen` or Macro Deck `Edit` mode.
+- [x] Pinned apps appear in the Dashboard `PINNED APPS` deck with cached native icons (memory + disk) and fallback Material icons, support drag-and-drop reorder, and can be unpinned via `AppsScreen` or `PinnedAppsHeader` `Edit` mode.
 - [x] Go unit tests (`go test ./...`), host build (`./scripts/build.sh`), and Android unit tests + APK build (`./gradlew testDebugUnitTest assembleDebug`) all pass.

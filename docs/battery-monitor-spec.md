@@ -5,7 +5,7 @@
 Implement a **Peripheral & Host Battery Monitor** feature in Ubuntu Control Panel to display real-time battery levels for connected peripherals (Bluetooth audio/input, wireless HID devices supported by the Linux kernel, game controllers) alongside the Ubuntu host laptop battery (`BAT0`).
 
 Architecture:
-- **Ubuntu Host (Go):** Native event-driven battery controller querying **UPower** (`org.freedesktop.UPower`) and **BlueZ** (`org.bluez`) over System D-Bus via `github.com/godbus/dbus/v5`, merging/deduplicating devices, detecting BlueZ `Experimental` battery reporting status, and pushing real-time `battery_state` updates over `ucp-1`.
+- **Ubuntu Host (Go):** Native event-driven battery controller querying **UPower** (`org.freedesktop.UPower`) and **BlueZ** (`org.bluez`) over System D-Bus via `github.com/godbus/dbus/v5`, plus native **Samsung Galaxy Buds RFCOMM SPP** telemetry (`internal/service/battery_galaxybuds.go`), merging/deduplicating devices, detecting BlueZ `Experimental` battery reporting status, and pushing real-time `battery_state` updates over `ucp-1`.
 - **Android Client (Jetpack Compose):** A compact **Live Battery Bento Card** (`PeripheralBatteryCard`, subtle frosted glass via `ucpGlassSurface`) placed in the **left lane of the 2-Column Staggered Bento block** below `VolumeControlCard` on `DashboardScreen`, showing up to 3 compact device rows with mini progress bars, color-coded low-battery indicators, and opening **`BatteryDetailBottomSheet` (`ModalBottomSheet`)** on tap for full device details, Galaxy Buds L/R/Case breakdown, and BlueZ hints (see `docs/dashboard-redesign-spec.md`).
 
 ---
@@ -41,7 +41,7 @@ Audited directly on the target Ubuntu host (`UPower 1.91.1`, `BlueZ 5.85`):
 - **Standard Linux Battery Sources:** All present battery-reporting devices from UPower (`org.freedesktop.UPower`) and BlueZ (`org.bluez.Battery1`), including Bluetooth headsets/earbuds/mice/keyboards, wireless HID peripherals supported by the Linux kernel, game controllers, UPS, and the host laptop battery (`BAT0`).
 - **Smart Deduplication:** Merge peripherals that appear in both UPower and BlueZ (matched by Bluetooth MAC address) into a single canonical device entry.
 - **Dashboard Bento Card & Detail Bottom Sheet:** Compact 1-column `Power` card in the 2-Column Staggered Bento block (Portrait and Landscape) displaying up to 3 devices with progress bars and manual Refresh button; tapping opens **`BatteryDetailBottomSheet`** with full device cards, connection/power badges, coarse/exact accuracy notes, time remaining, health/capacity, relative timestamps, and `BlueZExperimentalHintBanner`.
-- **Samsung Galaxy Buds Per-Component Breakdown:** Implemented (`internal/service/battery_galaxybuds.go` + `BatteryComponentsGrid` inside `BatteryDetailBottomSheet`) displaying individual `Left`, `Case`, and `Right` battery levels, charging state, and placement status.
+- **Samsung Galaxy Buds Per-Component Breakdown:** Implemented (`internal/service/battery_galaxybuds.go` + `BatteryComponentsGrid` inside `BatteryDetailBottomSheet`) displaying individual `Left`, `Right`, and `Case` battery levels, charging state, placement status, and last-known charging case retention (`stale: true`).
 - **Visual Low-Battery Highlighting:** Color-coded states inside the card and bottom sheet (`AmberPending` at `≤ 20%` or `warning_level = low`; `RoseError` at `≤ 10%` or `warning_level = critical/action`).
 - **BlueZ `Experimental` Actionable Hint:** Only display devices that report battery data; when ≥1 connected Bluetooth device lacks battery data and BlueZ `Experimental` is disabled, surface a subtle amber indicator dot on the Bento card and display the actionable hint banner inside `BatteryDetailBottomSheet`.
 - **Host Setup Helper Script:** Optional `scripts/setup-bluez-battery.sh` (mirroring `scripts/setup-ddcutil.sh`) to safely enable `Experimental = true` in `/etc/bluetooth/main.conf` and restart `bluetooth.service`, documented in this spec and `README.md`.
@@ -104,33 +104,39 @@ Styled with `Modifier.ucpGlassSurface(shape = RoundedCornerShape(22.dp))` matchi
 
 ### 4.3 `BatteryDetailBottomSheet` (`ModalBottomSheet`)
 Opens when tapping `PeripheralBatteryCard` or any inline device row, displaying a scrollable list (with `UcpScrollbarOverlay` wrapped in `Modifier.matchParentSize()`) of full device panels:
-- **Row 1:** Category icon squircle + full device name (`titleSmall`, `TextPrimary`) + Connection badge (`Internal` / `Bluetooth` / `Wireless HID` / `USB`) + Power state pill (`Charging` / `Discharging` / `Full` / `Unknown`) + bold monospace percentage.
-- **Row 2 (Progress Bar or Component Grid):** For multi-component devices (e.g., Samsung Galaxy Buds), renders `BatteryComponentsGrid` (`Left`, `Case`, `Right` tiles with individual bars & placement status); otherwise renders a `5.dp` rounded linear battery bar.
+- **Row 1:** Category icon squircle + full device name (`titleSmall`, `TextPrimary`) + Connection badge (`Internal` / `Bluetooth` / `Wireless HID` / `USB` / `Peripheral`) + Power state pill (`Charging` / `Discharging` / `Full` / `Empty` / `Plugged in` / `Unknown`) + bold monospace percentage.
+- **Row 2 (Progress Bar or Component Grid):** For multi-component devices (e.g., Samsung Galaxy Buds), renders `BatteryComponentsGrid` (`Left`, `Right`, `Case` tiles with individual bars & placement status); otherwise renders a `5.dp` rounded linear battery bar.
 - **Row 3 (Metadata Caption Row):**
   - Coarse note (only if `is_coarse == true`): e.g., `Approximate (Normal)`.
   - Time remaining (only if `time_to_empty_sec > 0` while discharging or `time_to_full_sec > 0` while charging): e.g., `3h 20m left` or `45m to full`.
   - Health / Capacity (only if `capacity_percent > 0`, primarily laptop battery): e.g., `Health 96%`.
   - Updated time (if `updated_at > 0`): relative caption e.g., `Updated just now` / `Updated 2m ago`.
-- **Auto-clear:** If the focused device disconnects (no longer in `devices`), `selectedBatteryDeviceId` clears automatically; dismissing the sheet calls `clearSelectedBatteryDevice()`.
+- **Auto-clear:** If the focused device disconnects (no longer in `devices`), `selectedBatteryDeviceId` clears automatically while keeping the sheet open; dismissing the sheet calls `clearSelectedBatteryDevice()`.
 
 ### 4.4 BlueZ `Experimental` Hint Banner
-Displayed as a subtle compact info row (`UcpColors.AmberPending.copy(alpha = 0.12f)` background, `1.dp` amber border, info icon) inside the card **only when** `bluez_hint.show == true`:
+Displayed **inside `BatteryDetailBottomSheet`** as a subtle compact info row (`UcpColors.AmberPending.copy(alpha = 0.12f)` background, `1.dp` amber border, info icon) **only when** `bluez_hint.show == true` (while `PeripheralBatteryCard` stays clean with a `7.dp` amber dot beside `"Power"`, plus `"Tap for Bluetooth hint"` when `devices.isEmpty()`):
 - Example copy (1 device): `"Galaxy Buds3 FE connected without battery info. Run scripts/setup-bluez-battery.sh on Ubuntu to enable BlueZ battery reporting."`
 - Example copy (≥2 devices): `"2 Bluetooth devices connected without battery info. Run scripts/setup-bluez-battery.sh on Ubuntu to enable BlueZ battery reporting."`
 
 ### 4.5 Empty & Unavailable States
-- **Unavailable (`available == false`):** Compact row with error tint + `"Battery monitor unavailable"` + `Retry` pill (triggers `battery_refresh`), mirroring `VolumeControlCard` / `MediaControlCard`.
-- **No battery devices (`available == true && devices.isEmpty()`):** Compact muted row `"No battery devices detected"` (plus BlueZ hint banner below if `bluez_hint.show == true`).
+- **On `PeripheralBatteryCard` (Bento card):**
+  - **Unavailable (`available == false`):** `"Monitor unavailable"` + `"Tap to retry"` (whole card clickable, triggers `battery_refresh`).
+  - **Initial syncing (`!synced && devices.isEmpty()`):** `"Syncing battery status..."`.
+  - **No battery devices (`available == true && devices.isEmpty()`):** `"No battery devices"` (plus `"Tap for Bluetooth hint"` when `bluez_hint.show == true`).
+- **Inside `BatteryDetailBottomSheet`:**
+  - **Unavailable (`available == false`):** `BatteryUnavailableRow` (`"Battery monitor unavailable"` + `"Retry"` pill triggering `battery_refresh`).
+  - **No battery devices (`available == true && devices.isEmpty()`):** `"No battery-powered devices detected on Ubuntu."` (plus `BlueZExperimentalHintBanner` below if `bluez_hint.show == true`).
 
 ---
 
 ## 5. Ubuntu Host Technical Architecture (Go)
 
 ### 5.1 Components
-- `internal/service/battery.go`: `BatteryController` holding thread-safe cached `transport.BatteryStatePayload`, debounce/diff broadcaster, and `GetState` / `Refresh` / `StartWatcher` lifecycle (matching `VolumeController`, `MediaController`, `DisplayController`).
+- `internal/service/battery.go`: `BatteryController` holding thread-safe cached `transport.BatteryStatePayload`, debounce/diff broadcaster, Galaxy Buds component overlay, and `GetState` / `Refresh` / `StartWatcher` lifecycle (matching `VolumeController`, `MediaController`, `DisplayController`).
 - `internal/service/battery_dbus.go`: `DBusBatteryBackend` implementing a `BatteryBackend` interface using `github.com/godbus/dbus/v5` (`dbus.SystemBus()`), making the controller unit-testable with fake backends.
+- `internal/service/battery_galaxybuds.go`: `GalaxyBudsBatteryMonitor` (`GalaxyBudsBatteryProvider`) wired via `SetGalaxyBudsProvider(...)` in `background.go`; opens Linux Bluetooth RFCOMM SPP sockets (UUIDs `2e73a4ad-332d-41fc-90e2-16bef06523f2` / `00001102-0000-1000-8000-00805f9b34fd`, fast-path channel `27` with `sdptool records` SDP fallback), decodes Samsung `0x60` (`STATUS_UPDATED`) and `0x61` (`EXTENDED_STATUS_UPDATED`) frames with CRC-16/XMODEM, preserves last-known charging case level (`stale: true`), and overlays `Left`/`Right`/`Case` `components` plus exact minimum-earbud headline percentage onto the matching Bluetooth device.
 - `internal/service/macro.go` & `internal/service/background.go`:
-  - Wire `batteryCtrl` into `Background`, `OnSessionStart` initial push (`transport.TypeBatteryState`), and allowlisted macro actions `battery_get` and `battery_refresh`.
+  - Wire `batteryCtrl` (with `GalaxyBudsBatteryMonitor`) into `Background`, `OnSessionStart` initial push (`transport.TypeBatteryState`), and allowlisted macro actions `battery_get` and `battery_refresh`.
 
 ### 5.2 Dual-Source Collection & Normalization
 
@@ -143,7 +149,7 @@ Displayed as a subtle compact info row (`UcpColors.AmberPending.copy(alpha = 0.1
    - Extract:
      - `NativePath`, `Vendor`, `Model`, `Serial`, `Type`, `PowerSupply`, `Percentage`, `BatteryLevel`, `State`, `WarningLevel`, `TimeToEmpty`, `TimeToFull`, `Capacity`, `UpdateTime`, `IconName`.
    - Derive `connection_type`:
-     - `PowerSupply == true && Type == 2` → `"internal"` (`is_host_battery = true`)
+     - `PowerSupply == true && (Type == 2 || Type == 0)` → `"internal"` (`is_host_battery = true`)
      - `NativePath` contains `/org/bluez/` or `dev_XX_XX_XX_XX_XX_XX` (or object path contains `_dev_XX_XX_XX_XX_XX_XX`) → `"bluetooth"` (extract normalized MAC `xx:xx:xx:xx:xx:xx`)
      - `NativePath` starts with `hidpp_`, `hid-`, or `usb` → `"wireless_hid"` (or `"usb"`)
      - Otherwise → `"unknown"`
@@ -151,7 +157,7 @@ Displayed as a subtle compact info row (`UcpColors.AmberPending.copy(alpha = 0.1
      - If `BatteryLevel` is in `{3, 4, 6, 7, 8}` → `is_coarse = true`, map to `"low"`, `"critical"`, `"normal"`, `"high"`, `"full"`.
      - If `BatteryLevel == 1` (`None`) or `0` (`Unknown`) → `is_coarse = false`.
    - Derive friendly `name`:
-     - If `is_host_battery` and (`Model` is empty or generic `"Primary"`): use `"Laptop"` (or `"<Vendor> Laptop"` / `"Laptop (BAT0)"` — clean `"Laptop"` preferred for pill compactness, with `"<Vendor> · BAT0"` optional if multiple internal batteries exist).
+     - If `is_host_battery` and (`Model` is empty or case-insensitively `"Primary"` or `"Battery"`): use `"Laptop"`; otherwise use `Model`.
      - Otherwise prefer `Model`, fallback to `Vendor + " " + kindLabel`, fallback to `NativePath`.
 
 #### Source B: BlueZ (`org.bluez`)
@@ -264,7 +270,39 @@ Add `battery_state` to session push message types alongside `volume_state`, `med
       "time_to_full_sec": 0,
       "capacity_percent": 0,
       "updated_at": 1796290320,
-      "source": "upower+bluez"
+      "source": "upower+bluez+galaxybuds",
+      "components": [
+        {
+          "id": "left",
+          "label": "Left",
+          "percentage": 85,
+          "available": true,
+          "charging": false,
+          "stale": false,
+          "placement": "wearing",
+          "updated_at": 1796290320
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "percentage": 80,
+          "available": true,
+          "charging": false,
+          "stale": false,
+          "placement": "wearing",
+          "updated_at": 1796290320
+        },
+        {
+          "id": "case",
+          "label": "Case",
+          "percentage": 64,
+          "available": true,
+          "charging": false,
+          "stale": true,
+          "placement": "",
+          "updated_at": 1796290100
+        }
+      ]
     }
   ],
   "bluez_hint": {
@@ -281,66 +319,67 @@ Add `battery_state` to session push message types alongside `volume_state`, `med
 - `percentage`: integer `0..100` (clamped)
 - `state`: `"charging"` | `"discharging"` | `"fully_charged"` | `"empty"` | `"pending_charge"` | `"pending_discharge"` | `"unknown"`
 - `warning_level`: `"none"` | `"low"` | `"critical"` | `"action"` | `"unknown"`
-- `source`: `"upower"` | `"bluez"` | `"upower+bluez"`
+- `source`: `"upower"` | `"bluez"` | `"galaxybuds"` | `"upower+bluez"` | `"upower+galaxybuds"` | `"bluez+galaxybuds"` | `"upower+bluez+galaxybuds"`
+- `components` (optional, `omitempty`): ordered `left`, `right`, `case` entries (`id`, `label`, `percentage`, `available`, `charging`, `stale`, `placement` ∈ `"disconnected"|"wearing"|"idle"|"in_open_case"|"in_closed_case"|"charging"|""`, `updated_at`).
 - `updated_at`: Unix epoch seconds (`0` if unavailable)
 
 ### 6.3 Allowlisted `macro_cmd` Actions (Client → Host)
 - `battery_get` — Returns cached/current `battery_state` JSON in `macro_resp.output` (fast, no forced `Device.Refresh()`).
-- `battery_refresh` — Re-checks BlueZ config + refreshes UPower/BlueZ state, broadcasts `battery_state`, and returns fresh JSON in `macro_resp.output`.
+- `battery_refresh` — Re-checks BlueZ config + refreshes UPower/BlueZ/Galaxy Buds state, broadcasts `battery_state`, and returns fresh JSON in `macro_resp.output`.
 
 ### 6.4 Session Start Sync
-In `internal/service/background.go` (`OnSessionStart`), push initial `battery_state` asynchronously alongside `volume_state`, `media_state`, and `display_state`.
+In `internal/service/background.go` (`OnSessionStart`), push initial `battery_state` asynchronously alongside `volume_state`, `media_state`, `display_state`, and `audio_state`.
 
 ---
 
 ## 7. Edge Cases & Error Handling
 
 - **UPower Running, BlueZ Stopped / No Bluetooth Hardware:** Do not mark `available = false`; degrade gracefully to UPower-only devices with `bluez_hint.show = false`.
-- **Desktop PC (No Laptop Battery):** Works cleanly — `devices` contains only external peripherals (or empty state `"No battery devices detected"`).
+- **Desktop PC (No Laptop Battery):** Works cleanly — `devices` contains only external peripherals (or empty state `"No battery devices"` on the Bento card / `"No battery-powered devices detected on Ubuntu."` inside the sheet).
 - **Duplicate UPower + BlueZ Entries:** Normalized MAC deduplication guarantees a Bluetooth mouse/headset never appears twice.
 - **Stale UPower Bluetooth Entry After Disconnect:** Cross-checking `org.bluez.Device1.Connected` suppresses disconnected devices immediately instead of waiting for UPower cleanup.
-- **Coarse Battery Peripherals (e.g., Logitech HID++ 3-level mouse):** Display `~70%` in pill and `"Approximate (Normal)"` in expanded detail so the user isn't misled into thinking it's exact 1% telemetry.
+- **Coarse Battery Peripherals (e.g., Logitech HID++ 3-level mouse):** Display `~70%` in the Bento row and `"Approximate (Normal)"` in `BatteryDetailBottomSheet` so the user isn't misled into thinking it's exact 1% telemetry.
 - **Rapid Connect/Disconnect Flapping:** `250ms` D-Bus debounce coalesces burst signals into a single clean push.
 - **`UpdateTime`-Only UPower Noise:** Diff comparator ignores `updated_at` so unchanged battery states don't flood the TLS link.
 - **System D-Bus Watcher Recovery:** If System D-Bus connection drops or `upowerd`/`bluetoothd` restarts, log and retry watcher connection with bounded backoff (consistent with `media_dbus.go` / `display_dbus.go`).
-- **Selected Device Disconnects While Detail Panel Is Open:** Android `DashboardViewModel` / UI automatically clears selection and collapses the detail panel cleanly.
+- **Selected Device Disconnects While Detail Sheet Is Open:** Android `DashboardViewModel` automatically clears `selectedBatteryDeviceId` cleanly while keeping `BatteryDetailBottomSheet` open showing the remaining devices.
 - **Backward Compatibility:** Old Android clients ignore unknown `battery_state` envelopes; new Android clients handle old hosts (where `battery_get` returns not-allowlisted) by showing the graceful unavailable state without affecting Volume, Media, Display, or Macros.
 
 ---
 
-## 8. Implementation & Verification Plan
+## 8. Implemented Architecture & Verification Summary
 
-### Files to Add / Update (Next Phase)
+### Implemented Files
 - **Ubuntu Host (Go):**
-  - `internal/transport/protocol.go` — Add `TypeBatteryState` and `BatteryStatePayload` structs.
-  - `internal/service/battery.go` & `internal/service/battery_dbus.go` — Controller + UPower/BlueZ D-Bus backend.
-  - `internal/service/battery_test.go` — Unit tests for deduplication, coarse mapping, MAC extraction, BlueZ `main.conf` parser, diff suppression, and disconnect filtering.
-  - `internal/service/macro.go` & `internal/service/background.go` — Wire `battery_get`, `battery_refresh`, initial push, and watcher startup.
+  - `internal/transport/protocol.go` — `TypeBatteryState`, `BatteryStatePayload`, `BatteryDevicePayload`, `BatteryComponentPayload`, and `BatteryBlueZHintPayload`.
+  - `internal/service/battery.go`, `internal/service/battery_dbus.go`, & `internal/service/battery_galaxybuds.go` — Controller + UPower/BlueZ D-Bus backend + Samsung Galaxy Buds RFCOMM SPP monitor.
+  - `internal/service/battery_test.go` & `internal/service/battery_galaxybuds_test.go` — Unit tests for deduplication, coarse mapping, MAC extraction, BlueZ `main.conf` parser, diff suppression, disconnect filtering, and Galaxy Buds RFCOMM frame decoding.
+  - `internal/service/macro.go` & `internal/service/background.go` — Wired `battery_get`, `battery_refresh`, initial push, and watcher startup.
   - `scripts/setup-bluez-battery.sh` — Optional idempotent BlueZ `Experimental = true` setup helper.
-  - `docs/android-server-protocol.md` & `README.md` — Document `battery_state`, `battery_get`, `battery_refresh`, and optional BlueZ setup.
+  - `docs/android-server-protocol.md` & `README.md` — Documented `battery_state`, `components`, `battery_get`, `battery_refresh`, and optional BlueZ setup.
 - **Android Client (Kotlin / Compose):**
-  - `data/protocol/UcpProtocol.kt` — `TYPE_BATTERY_STATE` + DTOs + parser tests in `UcpProtocolTest.kt`.
-  - `domain/model/Models.kt`, `domain/repository/Repositories.kt`, `domain/usecase/BatteryUseCases.kt` — Domain models, `BatteryRepository`, `RefreshBatteryUseCase`.
-  - `data/remote/UcpTlsClient.kt`, `data/remote/UcpHostApi.kt`, `data/repository/RepositoryImpls.kt`, `service/UcpConnectionService.kt`, `di/AppModule.kt` — Wire `batteryState: StateFlow<BatteryState>` and `battery_get`/`battery_refresh`.
-  - `presentation/dashboard/PeripheralBatteryCard.kt` — Compact horizontal pill strip, tap-to-expand inline detail panel, BlueZ hint banner, and empty/error states.
-  - `presentation/dashboard/DashboardScreen.kt` & `DashboardViewModel.kt` — Place card below `TelemetryBar`, update `headerItemCount = 5`, expose `refreshBattery` and `selectBatteryDevice`, and add tests in `DashboardViewModelTest.kt`.
+  - `data/protocol/UcpProtocol.kt` — `TYPE_BATTERY_STATE` + DTOs (including `BatteryComponentDto`) + parser tests in `UcpProtocolTest.kt`.
+  - `domain/model/Models.kt`, `domain/repository/Repositories.kt`, `domain/usecase/BatteryUseCases.kt` — Domain models, `BatteryRepository`, `GetBatteryStateUseCase`, `RefreshBatteryStateUseCase`.
+  - `data/remote/UcpTlsClient.kt`, `data/repository/RepositoryImpls.kt`, `di/AppModule.kt` — Wired `batteryState: StateFlow<BatteryState>` and `battery_get`/`battery_refresh`.
+  - `presentation/dashboard/PeripheralBatteryCard.kt` — Compact Bento battery summary card (up to 3 rows) + `BatteryDetailBottomSheet` (`ModalBottomSheet` with `UcpScrollbarOverlay`, `BatteryComponentsGrid`, and `BlueZExperimentalHintBanner`).
+  - `presentation/dashboard/DashboardScreen.kt` & `DashboardViewModel.kt` — Placed in the left lane of `SystemBentoBlock` (`headerItemCount = 4`), exposed `refreshBattery`, `selectBatteryDevice`, and `clearSelectedBatteryDevice`, covered by `DashboardViewModelTest.kt` and `PeripheralBatteryCardTest.kt`.
 
 ### Manual Verification Checklist (Ubuntu + Android)
-1. Laptop only (`BAT0` present, no BT connected): Card displays `Laptop` pill (`100%` + bolt/full indicator), tap expands detail with health & state.
-2. Connect Bluetooth headset (`Galaxy Buds3 FE` or `KiiP-Y6`) **before** enabling BlueZ Experimental: Verify BlueZ hint banner appears cleanly with device name.
-3. Run `sudo ./scripts/setup-bluez-battery.sh`, reconnect headset, tap Refresh: Verify hint disappears and headset pill appears with single deduplicated entry (no duplicate UPower + BlueZ pills).
-4. Disconnect Bluetooth headset: Verify pill disappears within ~1s and expanded detail panel auto-collapses if that device was selected.
-5. Verify Portrait (`Compact`) and Landscape/Wide layouts + drag-to-reorder Macro Deck tiles still reorder accurately with `headerItemCount = 5`.
+1. Laptop only (`BAT0` present, no BT connected): Bento card displays `Laptop` row (`100%` + bolt/full indicator), tapping opens `BatteryDetailBottomSheet` with health & state.
+2. Connect Bluetooth headset (`Galaxy Buds3 FE` or `KiiP-Y6`) **before** enabling BlueZ Experimental: Verify amber dot appears on the Bento card and `BlueZExperimentalHintBanner` appears inside `BatteryDetailBottomSheet` with the device name.
+3. Run `sudo ./scripts/setup-bluez-battery.sh`, reconnect headset, tap Refresh: Verify hint disappears and headset appears as a single deduplicated entry (with `Left`/`Right`/`Case` breakdown for Galaxy Buds).
+4. Disconnect Bluetooth headset: Verify entry disappears within ~1s and `selectedBatteryDeviceId` clears cleanly if that device was focused.
+5. Verify Portrait (`maxHeight >= maxWidth`) and Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`) layouts + Pinned Apps drag-to-reorder still reorder accurately with `headerItemCount = 4`.
 
 ---
 
 ## 9. Acceptance Criteria
 
-- [x] Ubuntu host discovers and merges UPower + BlueZ battery devices over System D-Bus with zero background polling and no duplicate Bluetooth entries.
+- [x] Ubuntu host discovers and merges UPower + BlueZ + Samsung Galaxy Buds RFCOMM battery devices with zero background polling and no duplicate Bluetooth entries.
 - [x] `battery_state` pushes automatically on session connect and on device add/remove/percentage/state changes (ignoring `updated_at`-only noise).
 - [x] `battery_get` and `battery_refresh` macro actions work cleanly over `ucp-1`.
-- [x] Android Dashboard displays `PeripheralBatteryCard` directly under `TelemetryBar` in both Portrait and Landscape/Wide layouts without breaking Macro Deck drag-to-reorder.
-- [x] Tapping a battery pill smoothly expands/collapses inline device details (`AnimatedVisibility`), and auto-collapses if that device disconnects.
+- [x] Android Dashboard displays `PeripheralBatteryCard` in the left lane of `SystemBentoBlock` in both Portrait and Landscape layouts without breaking Pinned Apps drag-to-reorder.
+- [x] Tapping the Bento card or any row opens `BatteryDetailBottomSheet` (`ModalBottomSheet`) with full device details & Galaxy Buds `Left`/`Right`/`Case` breakdown, and clears focus cleanly if the selected device disconnects.
 - [x] Low (`≤ 20%`) and critical (`≤ 10%`) batteries highlight visually (`AmberPending` / `RoseError`) without spamming Android notifications.
-- [x] BlueZ `Experimental` hint banner appears only when a connected Bluetooth device lacks battery reporting and `Experimental` is disabled, and clears once enabled via `scripts/setup-bluez-battery.sh`.
+- [x] BlueZ `Experimental` hint banner appears inside `BatteryDetailBottomSheet` (with subtle amber dot on the Bento card) only when a connected Bluetooth device lacks battery reporting and `Experimental` is disabled, and clears once enabled via `scripts/setup-bluez-battery.sh`.
 - [x] Go unit tests (`go test ./...`) and Android unit tests (`./gradlew testDebugUnitTest`) pass.

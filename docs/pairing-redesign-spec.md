@@ -24,26 +24,26 @@ Redesign `PairingScreen` (both initial pairing and `Manage Connection` mode) int
 ## 3. Target Layout & UX Design
 
 ### 3.1 Full-Bleed Atmospheric Backdrop & Top Bar (`PairingScreen.kt`)
-- Sleek dark `SlateBg` (`#0D1017`) backdrop with subtle radial ambient glow tinted by state (unified Soft Periwinkle / Sky Blue `AccentBlue`/`AccentSky` when scanning/ready, `EmeraldConnected` when connected, `RoseError` when offline). Intentionally keeps its clean Horizon Signal Stage backdrop **without** the technical grid lines used on connected screens.
+- Sleek dark `SlateBg` (`#0D1017`) backdrop with subtle radial ambient glow tinted by state (unified Soft Periwinkle / Sky Blue `AccentBlue`/`AccentSky` when scanning/ready, `EmeraldConnected` when connected, `RoseError` when offline). Intentionally keeps its own state-tinted Horizon Signal Stage backdrop rather than the static `ucpAmbientBackdrop` used on connected screens.
 - **Normal Mode:** Title `"Ubuntu Control"`, subtitle `"Connect to your Ubuntu PC on local Wi-Fi"`.
 - **`manageMode`:** Back arrow (`ArrowBack`), Title `"Manage Connection"`, subtitle `"Switch host or manage saved PCs"`.
 - **Trailing:** Optional `DEV` pill (clickable → opens `PairingSettingsSheet`) + `Settings` circle button.
 
 ### 3.2 Horizon Signal / Connection Link Stage (Upper Flexible Area)
 - Occupies remaining vertical space above the adaptive raised panel (`weight(1f)`), tappable to rescan when idle and online.
-- **Background Arcs & Pulse:** Concentric horizon arcs drawn in `Canvas`; 3 expanding pulse rings animate **only** while `state.isDiscovering == true` (zero idle recomposition/draw overhead).
+- **Background Arcs & Pulse:** 3 concentric horizon arcs (`155°..385°`, middle arc dashed) drawn via `Modifier.drawBehind`; 3 expanding pulse circles (`2,400 ms`, staggered `0/800/1600 ms`) animate **only** while `state.isDiscovering == true` (zero idle recomposition/draw overhead).
 - **Visual Focal Element:**
-  - **Connected State:** `Phone ↔ TLS Lock ↔ Ubuntu PC` bridge visual in emerald accents.
+  - **Connected State (when not actively rescanning):** `Phone ↔ TLS Lock ↔ Ubuntu PC` (`ConnectedBridgeVisual`) in emerald accents; during an active rescan while connected, `SignalHubOrb` is shown.
   - **Scanning / Ready / Offline:** Luminous circular `SignalHubOrb` (`Radar` / `WifiOff` icon) with gradient border.
-- **Status & Device Identity:** Crisp status headline, concise subtitle/hint, and monospace device/port badge (`"Pixel 8 · Prod :8443"` or `"Dev :18443"`). Automatically compacts on short split-screen heights.
+- **Status & Device Identity:** Crisp status headline, concise subtitle/hint, and monospace device/port badge (`"$deviceName · Prod :8443"` or `"$deviceName · Dev :18443"`, fallback `"This Device"`). Automatically compacts at `maxHeight < 180.dp` (hiding subtitle hint and shrinking `SignalHubOrb` from `66.dp` to `52.dp`).
 
 ### 3.3 Adaptive Raised Device Panel (Bottom Sheet-Style Panel)
 - Elevated `SlateSurface` container with `28.dp` top corners, subtle accent-tinted top hairline border fading cleanly toward the bottom, and handle indicator.
-- **Adaptive Height (`heightIn(max = 60% of viewport)` + `weight(1f, fill = false)`):** Shrinks tightly around content when 0–1 PC exists so there is no dead void inside the panel while the Horizon Stage breathes above; scrolls smoothly internally with `UcpScrollbarOverlay(listState)` (wrapped in `Modifier.matchParentSize()` so shrink-wrapping is preserved) when multiple hosts/saved PCs are present. On wide portrait tablets, inner panel content is centered with `widthIn(max = 640.dp)`.
+- **Adaptive Height (`heightIn(max = (maxHeight * 0.60f).coerceAtLeast(220.dp))` + `weight(1f, fill = isWideCard)`):** Shrinks tightly around content in portrait (`fill = false`) when 0–1 PC exists so there is no dead void inside the panel while the Horizon Stage breathes above (fills height in landscape `fill = true`); scrolls smoothly internally with `UcpScrollbarOverlay(listState)` (wrapped in `Modifier.matchParentSize()` so shrink-wrapping is preserved) when multiple hosts/saved PCs are present. On wide portrait tablets, inner panel content is centered with `widthIn(max = 640.dp)`.
 - **Panel Header:** Clean section count (`DISCOVERED NEARBY (N)` / `SAVED HOSTS (M)` / `NEARBY UBUNTU PCS`); rescan is triggered directly by tapping the Horizon Signal Stage.
 - **Host Cards (Uniform 1-Tap Compact Cards):**
-  1. **Discovered Nearby Hosts (`DiscoveredHostCard`):** All discovered hosts share one clean, uniform 1-tap card layout (connected host sorted first with emerald border glow) showing computer icon badge, host name, optional `Saved` pill, monospace `IP:port` + `mDNS`/`UDP` source pill, and trailing `Active` / `Connecting` / `Connect ›` indicator — no redundant `"Connect Now"` button.
-  2. **Saved Hosts (`SAVED HOSTS (M)`):** Offline saved hosts (deduplicated from nearby) with `History` badge, monospace `IP:port · OFFLINE / SAVED`, `Connect` tap action, and **`Forget` (`Icons.Rounded.DeleteOutline`)** button with confirmation `AlertDialog` calling `viewModel.forgetSavedHost(address, tcpPort)`.
+  1. **Discovered Nearby Hosts (`DiscoveredHostCard`):** All discovered hosts share one clean, uniform 1-tap card layout (connected host sorted first with emerald border glow) showing computer icon badge, host name, optional `Saved` pill, monospace `IP:port` + `mDNS`/`UDP` source pill, and trailing `Active` / `Connecting` / `Connect ›` indicator — no redundant `"Connect Now"` button. In `manageMode`, tapping the already-connected host navigates back without reconnecting.
+  2. **Saved Hosts (`SAVED HOSTS (M)`):** Saved hosts not currently in the nearby list (deduplicated from nearby) with `History` badge, monospace `IP:port · OFFLINE / SAVED` (or `IP:port · SAVED` with `Active`/`Connecting` trailing indicator if currently connected via manual IP), `Connect` tap action, and **`Forget` (`Icons.Rounded.DeleteOutline`)** button with confirmation `AlertDialog` calling `viewModel.forgetSavedHost(address, tcpPort)`.
   3. **Scanning & Empty States:** Compact inline scanning/guidance cards when both lists are empty.
 
 ### 3.4 Bottom Action Dock (Panel Footer)
@@ -68,7 +68,7 @@ Anchored cleanly inside the bottom of the raised panel (`navigationBarsPadding()
 ## 4. ViewModel & State Changes (`PairingViewModel.kt`)
 
 - Added `forgetSavedHost(address: String, tcpPort: Int)` calling `savedHostRepository.removeSavedHost(address, tcpPort)` on `viewModelScope`.
-- Preserved auto-scan, DataStore `devMode` ordering, `manageMode` auto-completion & `hasActivePairingFlow` guard, and IPv6-aware `connectManual()` validation.
+- Preserved auto-scan, DataStore `devMode` ordering, `manageMode` auto-completion & `hasActivePairingFlow` guard, and IPv6-aware `connectManual()` validation (`PairingUiState.lastMessage` remains populated in ViewModel state while `PairingScreen` derives live headlines/hints inside `HorizonSignalStage` and `EmptyHostsCard`).
 
 ---
 

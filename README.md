@@ -34,11 +34,15 @@ Ubuntu Control Panel pairs a lightweight, single-binary **Go desktop daemon** (w
   - **Pin / Unpin** any app directly onto your customizable, drag-and-drop Macro Deck with strict `desktop_id` allowlisting and Wayland-safe `gio launch`.
 
 - **🖥️ Multi-Monitor Display & GNOME Night Light**
-  - Controls built-in laptop panel brightness natively via **Mutter D-Bus** (`org.gnome.Mutter.DisplayConfig`) and external monitor hardware brightness via **DDC/CI (`ddcutil`)**.
+  - Controls built-in laptop panel brightness natively via **Mutter D-Bus** (`org.gnome.Mutter.DisplayConfig`, with `gsd_power`/`sysfs` fallbacks) and external monitor brightness via **DDC/CI (`ddcutil`)** with automatic **Mutter CRTC gamma software dimming (`mutter_gamma`)** fallback when DDC/CI is unavailable.
   - **Link / Sync All** master slider or per-monitor independent sliders, Quick Brightness Presets (`15%`, `40%`, `75%`, `100%`), and **GNOME Night Light** toggle (with immediate daytime activation/schedule restore) + Color Temperature slider (`1700K–6500K`).
 
+- **🌐 Web Links & Chrome Profile Launcher**
+  - Manage a persistent, drag-reorderable grid of favorite web links (pre-seeded with 8 presets in Room DB, searchable, with `All`, `Social`, `Video`, `Work`, `AI`, and `Other` category chips).
+  - Auto-discovers Google Chrome profiles from `~/.config/google-chrome/Local State` and opens strict `http://`/`https://` URLs directly in a chosen profile as **New Tab**, **New Window**, **Incognito**, or **App Window** (with `xdg-open` / `gio open` default-browser fallback).
+
 - **🎵 Native MPRIS Media Control**
-  - Instant Play/Pause, Next/Previous, and **±10s Seek** across Spotify, Chrome, Firefox, VLC, and any MPRIS2 player over Session D-Bus.
+  - Instant Play/Pause, Next/Previous, and **±10s Seek** (with rapid tap pooling, `SetPosition` preference, and transition grace holding) across Spotify, Chrome, Firefox, VLC, and any MPRIS2 player over Session D-Bus.
   - Multi-player switcher and live album artwork streaming (`media_get_artwork`).
 
 - **🔋 Host & Peripheral Battery Monitor (+ Galaxy Buds L/R/Case)**
@@ -52,9 +56,9 @@ Ubuntu Control Panel pairs a lightweight, single-binary **Go desktop daemon** (w
 ```mermaid
 flowchart LR
     subgraph Android["Android Client (Kotlin + Compose)"]
-        UI["Dashboard · Audio · Display · Apps"]
+        UI["Pairing · Dashboard · Audio · Display · Apps · Web"]
         VM["Hilt ViewModels + Room + Icon Cache"]
-        TLS["UcpTlsClient (TLS 1.2 + Ed25519)"]
+        TLS["UcpTlsClient (TLS 1.2+ + Ed25519)"]
         UI --> VM --> TLS
     end
 
@@ -62,7 +66,7 @@ flowchart LR
         CM["ConnManager + mDNS/UDP Discovery"]
         MAC["Allowlisted Macro & State Engine"]
         DBUS["D-Bus (Mutter · MPRIS · UPower · BlueZ)"]
-        PW["PipeWire / pactl + DDC/CI + XDG/gio"]
+        PW["PipeWire / pactl + DDC/CI + XDG/gio + Chrome"]
         BT["Galaxy Buds RFCOMM SPP"]
         CM --> MAC
         MAC --> DBUS
@@ -83,8 +87,10 @@ Install the build/runtime dependencies on Ubuntu (22.04 / 24.04 / 26.04+):
 ```bash
 sudo apt update
 sudo apt install -y golang-go pkg-config libgtk-3-dev libayatana-appindicator3-dev \
-  libgdk-pixbuf-2.0-dev librsvg2-common avahi-daemon pulseaudio-utils
+  libgdk-pixbuf-2.0-dev librsvg2-common libglib2.0-bin avahi-daemon pulseaudio-utils
 ```
+
+> **Note:** Building from source requires **Go 1.24+** (`go.mod`). If your Ubuntu release's `golang-go` package is older than 1.24, install Go 1.24+ directly from [go.dev](https://go.dev/dl/).
 
 Optional hardware enhancements:
 - **External Monitor Brightness (DDC/CI):**
@@ -111,13 +117,13 @@ go test ./...
 # Or restart background dev instance
 ./scripts/restart.sh
 
-# Build Debian package -> dist/ubuntu-control-panel_<ver>_amd64.deb
+# Build Debian package -> dist/ubuntu-control-panel_<ver>_<arch>.deb
 ./scripts/package.sh
 ```
 
 ### 3. Build the Android Client
 
-Requires Android SDK + JDK 21 (configured in `android/local.properties`):
+Requires Android SDK (API 35, configured via `sdk.dir` in `android/local.properties`) + JDK 21:
 
 ```bash
 cd android
@@ -142,7 +148,7 @@ ubuntu-control-panel/
 │   ├── desktop/                # GTK3 Known Devices UI, pairing dialog, AppIndicator tray
 │   ├── discovery/              # mDNS (_ubuntu-control._tcp) + UDP fallback & wake
 │   ├── identity/               # Ed25519 host keypair & trusted device store
-│   ├── service/                # Volume, Audio Studio, Media, Display, Battery, Galaxy Buds, Apps
+│   ├── service/                # Volume, Audio Studio, Media, Display, Battery, Galaxy Buds, Apps, Web Links
 │   ├── singleinstance/         # Per-session Unix socket lock
 │   └── transport/              # ucp-1 4-byte length-prefixed JSON over TLS
 ├── android/                    # Kotlin + Jetpack Compose + Hilt + Room Android client
@@ -165,6 +171,11 @@ ubuntu-control-panel/
 | [docs/display-control-spec.md](docs/display-control-spec.md) | Multi-monitor brightness (Mutter + DDC/CI), presets, and GNOME Night Light |
 | [docs/battery-monitor-spec.md](docs/battery-monitor-spec.md) | Host & Bluetooth peripheral battery monitor (UPower, BlueZ, Galaxy Buds RFCOMM) |
 | [docs/app-launcher-spec.md](docs/app-launcher-spec.md) | Hybrid Application Launcher, XDG `.desktop` discovery, native SVG/PNG icons, Macro Deck pinning |
+| [docs/web-links-spec.md](docs/web-links-spec.md) | Web Links & Chrome Profile Launcher (`web_profiles_get`, `web_open_url`, `WebLinksScreen`) |
+| [docs/dashboard-redesign-spec.md](docs/dashboard-redesign-spec.md) | Bento Dashboard architecture, glass visual system, tactile pill sliders, and unified scrollbars |
+| [docs/pairing-redesign-spec.md](docs/pairing-redesign-spec.md) | Pairing screen Horizon Signal Stage, inline host discovery cards, and saved host management |
+| [docs/autodismiss-notification-spec.md](docs/autodismiss-notification-spec.md) | Floating auto-dismiss in-app banner notification system (`InAppBannerController` & swipe-to-dismiss) |
+| [docs/debt.md](docs/debt.md) | Technical debt tracker, security hardening status, and remaining manual verification items |
 
 ---
 

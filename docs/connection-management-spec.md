@@ -2,7 +2,7 @@
 
 **Design Principle:** *One Device Identity, Network Discovery, One Connection Manager.*
 
-Manages local, transport-agnostic connections between Ubuntu Control Panel and Android (Huawei) clients for executing allowlisted macros. Local network (Wi-Fi/LAN) only — no cloud, internet relay, or Bluetooth.
+Manages local, transport-agnostic connections between Ubuntu Control Panel and Android (including Huawei) clients for executing allowlisted macros. Local network (Wi-Fi/LAN) only — no cloud, internet relay, or Bluetooth control transport.
 
 ## Core Architecture
 
@@ -21,21 +21,21 @@ Identities are shared across transports; switching transport must not require re
 ## Connection Flows
 
 - **First Pairing (no PIN, no QR):** Discover → Client sends signed `handshake_req` → Host sends challenge (`challenge_req`) to prove private-key ownership → Host shows approval dialog → User approves → Host stores public key as trusted → Session active.
-- **Subsequent Connect (Inbound or Outbound):** Discover / use latest endpoint → Select available transport → Mutual Ed25519 handshake + challenge → Auto-approve trusted device without prompt.
+- **Subsequent Connect (Inbound or Outbound):** Discover / use latest endpoint (or host-initiated signed UDP `connect_req` wake to `last_ip` + ARP neighbors + LAN broadcast + `/24` sweep so Android opens an inbound TLS session) → Select available transport → Mutual Ed25519 handshake + challenge → Auto-approve trusted device without prompt.
 - **Recovery:** Detect drop → Attempt alternate transport / rediscovery → Re-authenticate and reconnect → Mark `Offline` if all paths fail.
 - **Remove Device:** Revoke trust in store, terminate active/pending connections, reject old credentials, require fresh pairing.
 
 ## Minimal UI Requirements (`internal/desktop`)
 
 - **Host Status:** `Running` | `Waiting for Connection` | `Active Connections: N`.
-- **Known Devices table:** `Device Name`, `Device ID`, `Status` (`Connected`/`Offline`), `Active Transport`.
+- **Known Devices table:** `Device Name`, `Device ID` (12-char truncated hex), `Status` (`Connected`/`Connecting...`/`Offline`), `Active Transport`.
 - **Device actions:** `Refresh`, `Connect`, `Disconnect`, `Remove Device`.
-- **Incoming Pairing dialog:** Approve / Reject prompt showing device name and ID.
+- **Incoming Pairing dialog:** `Approve Device` / `Reject` prompt showing device name and ID.
 
 ## Security & Scope Exclusions
 
 - **Security:** All connections encrypted (TLS ≥1.2) with mutual cryptographic auth; restrictive file permissions (`0600`) for keys/stores; macros rejected from unauthenticated sessions; removed devices immediately lose access.
-- **Excluded:** Android client UI, macro editor/creation UI, system monitoring dashboards, cloud sync, remote internet access, multi-user management, advanced network config, Bluetooth.
+- **Excluded (from this transport/connection spec):** Android UI design details (covered in separate specs), macro editor/creation UI, cloud sync, remote internet access, multi-user management, advanced network config, Bluetooth control transport *(Bluetooth peripheral battery telemetry via BlueZ/RFCOMM is separate from host↔client control transport)*.
 
 ## Acceptance Criteria (`[x]` done, `[~]` partial/unverified, `[ ]` todo)
 
@@ -43,9 +43,9 @@ Identities are shared across transports; switching transport must not require re
 - [x] PIN/QR-free first pairing with user approval dialog
 - [x] Known Devices UI (`Name`, `ID`, `Status`, `Transport`) + `Refresh`, `Connect`, `Disconnect`, `Remove Device`
 - [x] mDNS announcer + browser and UDP fallback responder + requester
-- [x] Inbound trusted reconnect + outbound `ConnectDevice` with endpoint persistence & 3-attempt reconnect
+- [x] Inbound trusted reconnect + outbound `ConnectDevice` with endpoint persistence, signed UDP wake (`TestConnectDeviceViaUDPWake`), & 3-attempt reconnect
 - [x] Transport-agnostic macro dispatch restricted to authenticated sessions
-- [x] Mutual auth & TLS trust *(TLS ≥1.2 confidentiality + pinned Ed25519 mutual handshake verified over TLS in `TestOutboundConnectOverTLS`)*
+- [x] Mutual auth & TLS trust *(TLS ≥1.2 confidentiality + pinned Ed25519 mutual handshake verified over TLS in `TestOutboundConnectOverTLS` and `TestLoopbackTLSMutualAuthAndMacroE2E`)*
 - [~] Dynamic IP & MAC randomization *(identity decoupled; real cross-device dynamic-IP reconnect untested)*
 - [x] Wi-Fi vs LAN transport priority & failover *(outbound `Wi-Fi > LAN` priority + automatic Wi-Fi → LAN reconnect failover; inbound listener classifies `wifi` vs `lan` via Linux network interface)*
-- [ ] End-to-end Huawei Android ↔ Ubuntu integration verification
+- [ ] End-to-end Android (including Huawei) ↔ Ubuntu integration verification

@@ -34,7 +34,7 @@ Create a compact media player interface with the following elements:
 - Place `MediaControlCard` below the 2-Column Staggered Bento block with full width (`fillMaxWidth()`), so idle ↔ active height changes never shift Volume or Bento controls above.
 - In Portrait (`maxHeight >= maxWidth`, phones & portrait tablets), use unified vertical scrolling (Volume → 2-Col Staggered Bento → Media Control → Pinned Apps); in Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`), place inside the scrollable left pane.
 - Row 1 lays out `[Album Artwork (58.dp)]` + `[Title / Artist (weight 1f)]` + `[PlayerSourceBadge pill aligned on the right (widthIn(max = 112.dp))]`.
-- Remove the obsolete `"Media Deck (Coming soon)"` placeholder tile from the Macro Deck.
+- Obsolete `"Media Deck (Coming soon)"` placeholder tile (`slot-media`) is removed automatically from Room storage on startup.
 - Keep album artwork compact with animated crossfade and retained painter during transitions.
 - Make Play/Pause the primary control (`AccentBlue → AccentSky` circular button).
 - Use subtle icons and consistent spacing matching the Soft Blue dark glass `UcpColors` theme.
@@ -74,13 +74,13 @@ Default interval:
 Behavior:
 - Rewind must not seek below zero.
 - Forward must not exceed the media duration.
-- Prefer MPRIS `SetPosition(trackId, targetPos)` when a valid track ID & position are present (preventing browser seek offset clamping), falling back to `Seek(offset)`.
+- Over `ucp-1`, Android always sends `media_seek_relative` (`{"offset_us": <signed_int64>}`); on the host, prefer MPRIS `SetPosition(trackId, targetPos)` when a valid track ID (`/`-prefixed valid D-Bus object path) & position are present (preventing browser seek offset clamping), falling back to `Seek(offset)`.
 - Hide both controls when `CanSeek = false`.
 - **Tap Pooling (Trailing Debounce — 380ms):**
-  - Rapid consecutive taps accumulate into a single relative offset (e.g., 3x `+10s` → single `Seek(+30s)` after 380ms of inactivity) to avoid repeated player rebuffering.
+  - Rapid consecutive taps accumulate into a single relative offset (e.g., 3x `+10s` → single `media_seek_relative(+30s)` after `380 ms` of inactivity) to avoid repeated player rebuffering.
   - Opposite-direction taps within the window apply net algebra (e.g., `+30s` then `-10s` → `+20s`; netting to `0s` cancels the seek with zero commands sent).
   - Pending unsent seeks are cancelled automatically on `Next`, `Previous`, player switch, track change, or disconnect.
-  - Display immediate zero-layout-shift feedback (`+30s` / `-20s`) as a scrim overlay on the album artwork thumbnail.
+  - Display immediate zero-layout-shift feedback (`+30s` / `-20s`) as a scrim overlay on the album artwork thumbnail (held for `280 ms` after dispatch).
 
 ## 6. Media Information
 
@@ -94,8 +94,8 @@ Requirements:
 - Update metadata automatically when the active track changes.
 - Deliver album artwork using a **Hybrid + Cache Hash** strategy:
   - Ubuntu host resolves local `file://` and `data:` artwork, resizes to a compact thumbnail (~160px JPEG, or small WebP pass-through), caches by `artwork_id` hash, and serves bytes on demand via `media_get_artwork`.
-  - Remote `https://` artwork URLs are passed to Android Coil directly, with host fetch fallback via `media_get_artwork` if needed.
-- Use application icons or a default media icon when artwork is unavailable.
+  - Remote `https://` and `http://` artwork URLs are passed to Android Coil directly (`artwork_inline = false`), with host HTTP fetch fallback (`4s` timeout, `5 MiB` cap) via `media_get_artwork` if Coil fails.
+- Render `DefaultArtworkFallback` (`Icons.Rounded.MusicNote`) when artwork is unavailable.
 - Gracefully handle missing metadata.
 - Support YouTube media sessions exposed by compatible browsers.
 
@@ -118,7 +118,7 @@ When multiple media sessions are available:
 - Prioritize the currently playing session.
 - If no session is playing, select the most recently active available session.
 - Keep the selected session consistent until another session becomes the active playback source.
-- Always display a compact `PlayerSourceBadge` pill on the right of Row 1 (`widthIn(max = 112.dp)`) showing playback status dot and active player name; when more than one player is active, show count + dropdown chevron (`Player · N ▾`) allowing manual selection via `media_select_player`.
+- Always display a compact `PlayerSourceBadge` pill on the right of Row 1 (`widthIn(max = 112.dp)`) showing playback status dot and active player name; when more than one player is active, show count + dropdown chevron (`Player · N ▾`) allowing manual selection via `media_select_player` (pinning the manually selected player—even while paused—until another player newly transitions to `Playing` or the selected player disappears).
 - Never send commands to multiple players simultaneously.
 - Handle player termination gracefully.
 - Automatically select another available session when the current session disappears.
@@ -137,16 +137,16 @@ Listen for:
 Requirements:
 - Reflect external playback changes automatically.
 - Avoid redundant D-Bus commands and avoid periodic polling.
+- **Transition Grace Holding (`1,400 ms`):** `MediaController` (`internal/service/media.go`) holds the previous stable snapshot for up to `1,400 ms` during track crossfades / `Next` / `Previous` transitions whenever a player (e.g. Chromium/YouTube) transiently reports `Stopped`, empty `Title`, or briefly drops `CanSeek`, scheduling a single grace re-sync timer (`remaining + 25 ms`) instead of flickering to idle.
 
 ## 10. Empty State
 
 When no compatible media player is active:
 
-- Collapse into a compact single-row card that smoothly expands when a media session appears.
+- Collapse into a compact single-row **non-glass simple tonal `SlateSurface` bar** (`18.dp` radius, `"No media playing"` + `"Idle"` pill) that smoothly expands (`animateContentSize()`) into the frosted glass `ucpGlassSurface` active card (`22.dp` radius, matching `VolumeControlCard`) when a media session appears.
 - Display a default media icon.
 - Show "No media playing".
 - Hide playback controls and hide the seek bar.
-- Maintain the component's visual consistency with `VolumeControlCard`.
 
 ## 11. Error Handling
 
@@ -191,25 +191,18 @@ Never allow media control failures to crash Ubuntu Control Panel.
 - [x] UI remains minimal, compact, and responsive.
 - [x] No application crash when a media session becomes unavailable.
 
-## 14. Implementation Priority
+## 14. Implementation Status
 
-### Phase 1 — Core Playback
-- MPRIS integration.
-- Media session detection.
-- Metadata display.
-- Previous, Play/Pause, and Next.
+### Phase 1 — Core Playback *(Completed)*
+- [x] MPRIS integration (`internal/service/media.go`, `media_dbus.go`).
+- [x] Media session detection and metadata display.
+- [x] Previous, Play/Pause, and Next controls.
 
-### Phase 2 — Seek Functionality
-- Playback position tracking.
-- Duration display.
-- Interactive seek bar.
-- Rewind and Forward 10 seconds.
-- Capability-based control availability.
+### Phase 2 — Seek Functionality *(Completed — Seek Bar Deferred)*
+- [x] Rewind and Forward 10 seconds with `380 ms` tap pooling, `SetPosition` preference, and `280 ms` seek overlay badge.
+- [x] Capability-based control availability (`CanSeek`, `CanGoNext`, `CanGoPrevious`).
+- [ ] ~~Playback position tracking, duration display, and interactive seek bar~~ *(Intentionally deferred per §2 & §4)*.
 
-### Phase 3 — Session Management
-- Multiple media player handling.
-- Automatic active-session selection.
-- Dynamic session switching.
-- Error handling and synchronization improvements.
-
-Implement incrementally while preserving the independence of Media Player Control and Volume Control.
+### Phase 3 — Session Management *(Completed)*
+- [x] Multiple media player handling, automatic active-session selection, and manual `media_select_player` switching.
+- [x] D-Bus signal synchronization, `1,400 ms` transition grace holding, and error handling while preserving independence from Volume Control.

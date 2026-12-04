@@ -5,14 +5,14 @@
 - **Channel:** TLS ≥1.2 over TCP on configured HTTPS port (`8443` prod / `18443` dev).
 - **Trust model:** Self-signed TLS provides transport confidentiality; peer identity is pinned and cryptographically enforced via mutual `ucp-1` Ed25519 handshake + challenge (clients/dialers may skip X.509 CA verification only when enforcing `ucp-1` Ed25519 verification).
 - **Framing:** 4-byte big-endian uint32 length prefix + UTF-8 JSON `Message` bytes (max 10 MiB).
-- **mDNS service:** `_ubuntu-control._tcp.local` (TXT includes `host_id=<sha256-ed25519-pub>`).
+- **mDNS service:** `_ubuntu-control._tcp.local` (instance name `"Ubuntu Control Panel"` in prod / `"Ubuntu Control Panel Development"` in dev; TXT records: `status=running`, `host_id=<sha256-ed25519-pub>`, `protocol=ucp-1`, `version=1.0`).
 - **UDP fallback & host-initiated wake:** Port `8444` (prod) / `18444` (dev).
   - Discovery request (Client → Host): `{"type":"discover_req"}`
   - Discovery response (Host → Client): `{"type":"discover_resp","service":"ubuntu-control-panel","host_id":"<hex>","host_name":"Ubuntu Control Panel","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"ucp-1"}`
-  - Signed connect wake (Host → Client, unicast to `last_ip` + LAN broadcast):
+  - Signed connect wake (Host → Client, unicast to `last_ip` + Linux ARP neighbors + IPv4 LAN broadcast + periodic local `/24` unicast sweep on retry every `1500ms`):
     `{"type":"connect_req","protocol_version":"ucp-1","host_id":"<hex>","host_name":"Ubuntu Control Panel","host_ip":"192.168.1.10","target_device_id":"<hex>","tcp_port":8443,"timestamp":0,"signature":"<b64>"}`
     - Canonical string signed by host Ed25519 private key (`\n`-separated): `ucp-1\nconnect_req\n<host_id>\n<target_device_id>\n<tcp_port>\n<timestamp>\n<host_ip>` (bound to the actual outgoing interface IPv4 address).
-    - Clients verify `target_device_id`, `host_ip == UDP source IP`, `±30s` timestamp window, replay deduplication, and `signature` against their pinned host public key before opening a standard outbound TLS `ucp-1` connection to `host_ip:tcp_port` (strictly pinning `expectedHostId == host_id`).
+    - Clients verify `target_device_id`, `host_ip == UDP source IP`, `±30s` timestamp window, replay deduplication (`120s` TTL / max `64` entries), and `signature` against their pinned host public key before opening a standard outbound TLS `ucp-1` connection to `host_ip:tcp_port` (strictly pinning `expectedHostId == host_id`).
 
 ## Envelope
 
@@ -62,37 +62,44 @@ ucp-1
 ```
 Unanswered `pending_approval` requests expire after **2m** (host sends `status: "error"` and closes the connection).
 
+**Handshake & Session Bounds / Timeouts:**
+- Host enforces a `10s` deadline on inbound/outbound handshake & challenge phases (cleared before `pending_approval` wait or session promotion), max `16` concurrent unauthenticated handshakes, and max `16` pending pairing approvals.
+- Android client enforces `5s` TCP connect, `15s` handshake read, `130s` `pending_approval` wait, and `20s` command/ping timeouts.
+
 ## Session Messages (Authenticated Only)
 
-- **Heartbeat:** `ping` ↔ `pong` (empty or `{}` payload).
+- **Heartbeat:** `ping` ↔ `pong` (client omits `payload`; host responds `{"type":"pong","payload":null}`).
 - **`macro_cmd` (Client → Host):**
-  `{"macro_id":"<id>","action":"<allowlisted_action>","params":{...}}` (`params` optional).
+  `{"macro_id":"<non-blank-id>","action":"<allowlisted_action>","params":{...}}` (`params` optional; host enforces a `15s` execution timeout).
   - System actions: `lock_screen`.
   - Volume actions: `volume_get`, `volume_set` (`{"volume":0..100}`), `volume_toggle_mute`, `volume_set_mute` (`{"muted":bool}`).
   - Media actions:
     - `media_get` — returns current `media_state` JSON in `output`.
     - `media_play_pause` — toggles Play/Pause on the selected MPRIS session.
     - `media_next` / `media_previous` — skips track when supported.
-    - `media_seek_relative` (`{"offset_us": -10000000 | 10000000}`) — relative seek clamped safely to `[0, duration_us]` when duration is known.
+    - `media_seek_relative` (`{"offset_us": <signed_int64_microseconds>}`) — relative seek (Android pools rapid ±10s taps into multi-step offsets such as `±20000000`); host prefers MPRIS `SetPosition(trackID, targetPos)` when valid `Position` and `mpris:trackid` exist (clamped safely to `[0, duration_us]`), falling back to `Seek(offset)`.
     - `media_select_player` (`{"player_id":"org.mpris.MediaPlayer2.<name>"}`) — switches active target session when multiple players exist.
-    - `media_get_artwork` (`{"artwork_id":"<hex>"}`) — fetches cached/resolved thumbnail (`{"artwork_id":"<hex>","mime_type":"image/jpeg","data_base64":"..."}`).
+    - `media_get_artwork` (`{"artwork_id":"<hex>"}`) — fetches cached/resolved thumbnail (`{"artwork_id":"<hex>","mime_type":"image/jpeg|image/webp","data_base64":"..."}`).
   - Display actions:
     - `display_get` — returns current cached `display_state` JSON in `output`.
-    - `display_refresh` — re-reads monitors, built-in backlight, external DDC/CI brightness, and Night Light state; broadcasts and returns fresh `display_state`.
+    - `display_refresh` — re-reads monitors, built-in backlight, external DDC/CI (or `mutter_gamma` software dimming fallback) brightness, and Night Light state; broadcasts and returns fresh `display_state`.
     - `display_set_brightness` (`{"display_id":"builtin:eDP-1","brightness":70}` or `{"target":"all","brightness":40}`) — sets brightness (`0..100`) for one display or all controllable displays; broadcasts and returns updated `display_state`.
     - `display_set_night_light` (`{"enabled":true,"temperature":2700}`) — toggles GNOME Night Light (with immediate daytime activation/restore) and/or sets color temperature (`1700..6500`); broadcasts and returns updated `display_state`.
   - Battery actions:
     - `battery_get` — returns current cached `battery_state` JSON in `output`.
-    - `battery_refresh` — re-checks BlueZ `Experimental` config, performs best-effort UPower refresh, re-reads UPower + BlueZ battery state, broadcasts and returns fresh `battery_state`.
+    - `battery_refresh` — re-checks BlueZ `Experimental` config, performs best-effort UPower refresh, re-reads UPower + BlueZ + Samsung Galaxy Buds RFCOMM battery state, broadcasts and returns fresh `battery_state`.
   - Application Launcher actions:
     - `apps_list` — returns cached (60s TTL) usable GUI `.desktop` catalog JSON (`{"available":true,"updated_at":0,"apps":[{"desktop_id":"google-chrome.desktop","name":"Google Chrome","comment":"...","category":"dev|internet|system|utilities","is_favorite":true,"favorite_order":0,"icon_id":"<16-hex>","source":"local|snap|flatpak|system"}]}`) in `output`.
     - `apps_refresh` — forces full XDG `.desktop` rescan (excluding `NoDisplay`, `Hidden`, `Terminal=true`, `ConsoleOnly`, non-GNOME `OnlyShowIn`/`NotShowIn`, missing `TryExec`/`Exec` binaries, and self-entry), re-reads GNOME favorites, rebuilds icon index, and returns fresh catalog JSON.
-    - `app_get_icon` (`{"icon_id":"<16-hex>"}`) — resolves and rasterizes the native PNG/SVG icon to `96×96` PNG (`{"icon_id":"<16-hex>","mime_type":"image/png","data_base64":"..."}`, cached in host LRU).
+    - `app_get_icon` (`{"icon_id":"<16-hex>"}`) — resolves and rasterizes the native PNG/SVG icon to `96×96` PNG (falling back to `64×64` if > `64 KiB`; host LRU cap `128`; `{"icon_id":"<16-hex>","mime_type":"image/png","data_base64":"..."}`).
     - `app_launch` (`{"desktop_id":"google-chrome.desktop"}`) — strictly validates `desktop_id` against the host's discovered `.desktop` allowlist, launches via `gio launch` (fallback `gtk-launch`), and returns `{"desktop_id":"...","name":"...","launched":true}`.
+  - Web Links & Chrome Profile actions:
+    - `web_profiles_get` — reads Google Chrome profiles from `~/.config/google-chrome/Local State` and returns `{"chrome_available":true,"default_browser_fallback":true,"profiles":[{"profile_dir":"Default","name":"Personal","gaia_name":"Display Name","user_name":"user@example.com","is_last_used":true}]}` in `output`.
+    - `web_open_url` (`{"url":"https://...","profile_dir":"Default","open_mode":"new_tab|new_window|incognito|app"}`) — validates `http://`/`https://` URL (max `2048` chars, no whitespace/control chars), `open_mode` (default `"new_tab"`), and `profile_dir` (empty, `Default`/`Profile N`, or listed in Chrome `Local State`), launches detached via `google-chrome` (or falls back to `xdg-open` / `gio open`), and returns `{"opened":true,"browser":"google-chrome|xdg-open|gio","profile_dir":"Default","open_mode":"new_tab"}` in `output`.
   - Audio Studio & Mic actions:
     - `audio_get` / `audio_refresh` — returns cached or freshly queried `audio_state` JSON in `output`.
-    - `audio_set_default_sink` (`{"sink_name":"...","move_streams":true}`) — switches default PipeWire/PulseAudio output and optionally moves active playback streams.
-    - `audio_set_default_source` (`{"source_name":"...","move_streams":true}`) — switches default microphone and optionally moves active recording streams.
+    - `audio_set_default_sink` (`{"sink_name":"...","move_streams":true}`) — switches default PipeWire/PulseAudio output and optionally moves active playback streams (`move_streams` optional, defaults to `true`).
+    - `audio_set_default_source` (`{"source_name":"...","move_streams":true}`) — switches default microphone and optionally moves active recording streams (`move_streams` optional, defaults to `true`).
     - `audio_set_mic_volume` (`{"volume":0..100}`) — sets default microphone gain (auto-mutes at `0`, unmutes `> 0`).
     - `audio_toggle_mic_mute` / `audio_set_mic_mute` (`{"muted":bool}`) — toggles or sets default microphone mute state.
     - `audio_set_app_volume` (`{"stream_id":1382,"volume":0..100}`) & `audio_set_app_mute` (`{"stream_id":1382,"muted":bool}`) — controls per-app playback stream volume and mute.
@@ -128,7 +135,7 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
   }
   ```
 - **`display_state` (Host → Client push):**
-  Sent on session start and GNOME/Mutter D-Bus events (`PropertiesChanged` on `org.gnome.Mutter.DisplayConfig` / `org.gnome.SettingsDaemon.Color`, `MonitorsChanged`):
+  Sent on session start and GNOME/Mutter D-Bus events (`PropertiesChanged` on `org.gnome.Mutter.DisplayConfig`, `org.gnome.SettingsDaemon.Power`, `org.gnome.SettingsDaemon.Color`; `MonitorsChanged`):
   ```json
   {
     "available": true,
@@ -154,8 +161,9 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     }
   }
   ```
+  `backend` values: `"mutter"`, `"gsd_power"`, `"sysfs"`, `"ddcutil"`, `"mutter_gamma"` (CRTC gamma software dimming fallback). `unavailable_reason` values: `""`, `"ddcutil_missing"`, `"i2c_permission_denied"`, `"ddc_unsupported"`, `"ddc_error"`, `"backlight_unavailable"`.
 - **`battery_state` (Host → Client push):**
-  Sent on session start and System D-Bus UPower/BlueZ events (`DeviceAdded`, `DeviceRemoved`, `InterfacesAdded`, `InterfacesRemoved`, `PropertiesChanged`):
+  Sent on session start, System D-Bus UPower/BlueZ events (`DeviceAdded`, `DeviceRemoved`, `InterfacesAdded`, `InterfacesRemoved`, `PropertiesChanged`), and Samsung Galaxy Buds RFCOMM SPP telemetry updates (`0x60`/`0x61`):
   ```json
   {
     "available": true,
@@ -175,7 +183,19 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
         "time_to_full_sec": 0,
         "capacity_percent": 100,
         "updated_at": 1796290314,
-        "source": "upower"
+        "source": "upower",
+        "components": [
+          {
+            "id": "left",
+            "label": "Left",
+            "percentage": 85,
+            "available": true,
+            "charging": false,
+            "stale": false,
+            "placement": "wearing",
+            "updated_at": 1796290314
+          }
+        ]
       }
     ],
     "bluez_hint": {
@@ -185,8 +205,9 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     }
   }
   ```
+  `components` (`omitempty`) is populated for multi-part earbuds (ordered `left`, `right`, `case`; `placement` ∈ `"disconnected"|"wearing"|"idle"|"in_open_case"|"in_closed_case"|"charging"|""`). `source` values: `"upower"`, `"bluez"`, `"galaxybuds"`, `"upower+bluez"`, `"upower+galaxybuds"`, `"bluez+galaxybuds"`, `"upower+bluez+galaxybuds"`.
 - **`audio_state` (Host → Client push):**
-  Sent on session start and PipeWire/PulseAudio `pactl subscribe` events (`sink`, `source`, `sink-input`, `source-output`, `server`):
+  Sent on session start and PipeWire/PulseAudio `pactl subscribe` events (`sink`, `source`, `sink-input`, `source-output`, `server`, `card`):
   ```json
   {
     "available": true,
