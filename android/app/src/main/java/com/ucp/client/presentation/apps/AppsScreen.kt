@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -53,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -69,6 +72,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.ucpAmbientBackdrop
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UcpColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,9 +99,14 @@ fun AppsScreen(
   val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
   val haptics = LocalHapticFeedback.current
 
-  Scaffold(
-    containerColor = UcpColors.SlateBg,
-    topBar = {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .ucpAmbientBackdrop(),
+  ) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      topBar = {
       AppsTopBar(
         appCount = state.catalog.apps.size,
         synced = state.catalog.synced,
@@ -111,15 +122,15 @@ fun AppsScreen(
         .padding(innerPadding),
     ) {
       Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(horizontal = 18.dp),
+        modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        AppsSearchBar(
-          query = state.searchQuery,
-          onQueryChange = viewModel::onSearchQueryChange,
-        )
+        Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+          AppsSearchBar(
+            query = state.searchQuery,
+            onQueryChange = viewModel::onSearchQueryChange,
+          )
+        }
 
         CategoryFilterStrip(
           selectedCategory = state.selectedCategory,
@@ -129,20 +140,26 @@ fun AppsScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           when {
             state.isLoading && state.catalog.apps.isEmpty() -> {
-              AppsLoadingState()
+              Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+                AppsLoadingState()
+              }
             }
             state.errorMessage.isNotBlank() && state.catalog.apps.isEmpty() -> {
-              AppsErrorState(
-                message = state.errorMessage,
-                onRetry = viewModel::refresh,
-              )
+              Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+                AppsErrorState(
+                  message = state.errorMessage,
+                  onRetry = viewModel::refresh,
+                )
+              }
             }
             state.filteredApps.isEmpty() -> {
-              AppsEmptyState(
-                query = state.searchQuery,
-                selectedCategory = state.selectedCategory,
-                onClearFilters = viewModel::clearFilters,
-              )
+              Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+                AppsEmptyState(
+                  query = state.searchQuery,
+                  selectedCategory = state.selectedCategory,
+                  onClearFilters = viewModel::clearFilters,
+                )
+              }
             }
             isWideLayout -> {
               AppsGridContent(
@@ -184,6 +201,7 @@ fun AppsScreen(
           .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
       )
     }
+  }
   }
 }
 
@@ -268,9 +286,10 @@ private fun AppsSearchBar(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(14.dp))
+      .ucpGlassSurface(
+        shape = RoundedCornerShape(14.dp),
+        surfaceAlpha = 0.72f,
+      )
       .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -327,7 +346,7 @@ private fun CategoryFilterStrip(
 ) {
   LazyRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
-    contentPadding = PaddingValues(vertical = 2.dp),
+    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp),
   ) {
     items(AppCategory.entries, key = { it.wireKey }) { category ->
       val selected = category == selectedCategory
@@ -374,34 +393,50 @@ private fun AppsListContent(
   onLaunch: (DesktopApp) -> Unit,
   onTogglePin: (DesktopApp) -> Unit,
 ) {
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-    contentPadding = PaddingValues(bottom = 18.dp),
-  ) {
-    if (state.showGroupedSections) {
-      item(key = "header-favorites") {
-        AppsSectionHeader(title = "GNOME FAVORITES")
-      }
-      items(state.favoriteSectionApps, key = { "fav:${it.desktopId}" }) { app ->
-        AppListItemCard(
-          app = app,
-          iconBytes = state.iconBytesById[app.iconId],
-          isPinned = app.desktopId in state.pinnedDesktopIds,
-          isLaunching = state.launchingDesktopId == app.desktopId,
-          onEnsureIcon = onEnsureIcon,
-          onLaunch = { onLaunch(app) },
-          onTogglePin = { onTogglePin(app) },
-        )
-      }
-      if (state.otherSectionApps.isNotEmpty()) {
-        item(key = "header-all") {
-          AppsSectionHeader(
-            title = "ALL APPLICATIONS",
-            modifier = Modifier.padding(top = 6.dp),
+  val listState = rememberLazyListState()
+  Box(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.fillMaxSize(),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp),
+    ) {
+      if (state.showGroupedSections) {
+        item(key = "header-favorites") {
+          AppsSectionHeader(title = "GNOME FAVORITES")
+        }
+        items(state.favoriteSectionApps, key = { "fav:${it.desktopId}" }) { app ->
+          AppListItemCard(
+            app = app,
+            iconBytes = state.iconBytesById[app.iconId],
+            isPinned = app.desktopId in state.pinnedDesktopIds,
+            isLaunching = state.launchingDesktopId == app.desktopId,
+            onEnsureIcon = onEnsureIcon,
+            onLaunch = { onLaunch(app) },
+            onTogglePin = { onTogglePin(app) },
           )
         }
-        items(state.otherSectionApps, key = { "app:${it.desktopId}" }) { app ->
+        if (state.otherSectionApps.isNotEmpty()) {
+          item(key = "header-all") {
+            AppsSectionHeader(
+              title = "ALL APPLICATIONS",
+              modifier = Modifier.padding(top = 6.dp),
+            )
+          }
+          items(state.otherSectionApps, key = { "app:${it.desktopId}" }) { app ->
+            AppListItemCard(
+              app = app,
+              iconBytes = state.iconBytesById[app.iconId],
+              isPinned = app.desktopId in state.pinnedDesktopIds,
+              isLaunching = state.launchingDesktopId == app.desktopId,
+              onEnsureIcon = onEnsureIcon,
+              onLaunch = { onLaunch(app) },
+              onTogglePin = { onTogglePin(app) },
+            )
+          }
+        }
+      } else {
+        items(state.filteredApps, key = { "filtered:${it.desktopId}" }) { app ->
           AppListItemCard(
             app = app,
             iconBytes = state.iconBytesById[app.iconId],
@@ -413,19 +448,12 @@ private fun AppsListContent(
           )
         }
       }
-    } else {
-      items(state.filteredApps, key = { "filtered:${it.desktopId}" }) { app ->
-        AppListItemCard(
-          app = app,
-          iconBytes = state.iconBytesById[app.iconId],
-          isPinned = app.desktopId in state.pinnedDesktopIds,
-          isLaunching = state.launchingDesktopId == app.desktopId,
-          onEnsureIcon = onEnsureIcon,
-          onLaunch = { onLaunch(app) },
-          onTogglePin = { onTogglePin(app) },
-        )
-      }
     }
+
+    UcpScrollbarOverlay(
+      listState = listState,
+      modifier = Modifier.align(Alignment.CenterEnd),
+    )
   }
 }
 
@@ -436,36 +464,52 @@ private fun AppsGridContent(
   onLaunch: (DesktopApp) -> Unit,
   onTogglePin: (DesktopApp) -> Unit,
 ) {
-  LazyVerticalGrid(
-    columns = GridCells.Fixed(2),
-    modifier = Modifier.fillMaxSize(),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-    contentPadding = PaddingValues(bottom = 18.dp),
-  ) {
-    if (state.showGroupedSections) {
-      item(key = "header-favorites", span = { GridItemSpan(maxLineSpan) }) {
-        AppsSectionHeader(title = "GNOME FAVORITES")
-      }
-      gridItems(state.favoriteSectionApps, key = { "fav:${it.desktopId}" }) { app ->
-        AppListItemCard(
-          app = app,
-          iconBytes = state.iconBytesById[app.iconId],
-          isPinned = app.desktopId in state.pinnedDesktopIds,
-          isLaunching = state.launchingDesktopId == app.desktopId,
-          onEnsureIcon = onEnsureIcon,
-          onLaunch = { onLaunch(app) },
-          onTogglePin = { onTogglePin(app) },
-        )
-      }
-      if (state.otherSectionApps.isNotEmpty()) {
-        item(key = "header-all", span = { GridItemSpan(maxLineSpan) }) {
-          AppsSectionHeader(
-            title = "ALL APPLICATIONS",
-            modifier = Modifier.padding(top = 6.dp),
+  val gridState = rememberLazyGridState()
+  Box(modifier = Modifier.fillMaxSize()) {
+    LazyVerticalGrid(
+      columns = GridCells.Fixed(2),
+      state = gridState,
+      modifier = Modifier.fillMaxSize(),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp),
+    ) {
+      if (state.showGroupedSections) {
+        item(key = "header-favorites", span = { GridItemSpan(maxLineSpan) }) {
+          AppsSectionHeader(title = "GNOME FAVORITES")
+        }
+        gridItems(state.favoriteSectionApps, key = { "fav:${it.desktopId}" }) { app ->
+          AppListItemCard(
+            app = app,
+            iconBytes = state.iconBytesById[app.iconId],
+            isPinned = app.desktopId in state.pinnedDesktopIds,
+            isLaunching = state.launchingDesktopId == app.desktopId,
+            onEnsureIcon = onEnsureIcon,
+            onLaunch = { onLaunch(app) },
+            onTogglePin = { onTogglePin(app) },
           )
         }
-        gridItems(state.otherSectionApps, key = { "app:${it.desktopId}" }) { app ->
+        if (state.otherSectionApps.isNotEmpty()) {
+          item(key = "header-all", span = { GridItemSpan(maxLineSpan) }) {
+            AppsSectionHeader(
+              title = "ALL APPLICATIONS",
+              modifier = Modifier.padding(top = 6.dp),
+            )
+          }
+          gridItems(state.otherSectionApps, key = { "app:${it.desktopId}" }) { app ->
+            AppListItemCard(
+              app = app,
+              iconBytes = state.iconBytesById[app.iconId],
+              isPinned = app.desktopId in state.pinnedDesktopIds,
+              isLaunching = state.launchingDesktopId == app.desktopId,
+              onEnsureIcon = onEnsureIcon,
+              onLaunch = { onLaunch(app) },
+              onTogglePin = { onTogglePin(app) },
+            )
+          }
+        }
+      } else {
+        gridItems(state.filteredApps, key = { "filtered:${it.desktopId}" }) { app ->
           AppListItemCard(
             app = app,
             iconBytes = state.iconBytesById[app.iconId],
@@ -477,19 +521,12 @@ private fun AppsGridContent(
           )
         }
       }
-    } else {
-      gridItems(state.filteredApps, key = { "filtered:${it.desktopId}" }) { app ->
-        AppListItemCard(
-          app = app,
-          iconBytes = state.iconBytesById[app.iconId],
-          isPinned = app.desktopId in state.pinnedDesktopIds,
-          isLaunching = state.launchingDesktopId == app.desktopId,
-          onEnsureIcon = onEnsureIcon,
-          onLaunch = { onLaunch(app) },
-          onTogglePin = { onTogglePin(app) },
-        )
-      }
     }
+
+    UcpScrollbarOverlay(
+      gridState = gridState,
+      modifier = Modifier.align(Alignment.CenterEnd),
+    )
   }
 }
 

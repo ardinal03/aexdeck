@@ -13,18 +13,21 @@ import androidx.compose.ui.unit.sp
 import com.ucp.client.R
 
 object UcpColors {
-  val SlateBg = Color(0xFF0F1115)
-  val SlateSurface = Color(0xFF171A21)
-  val SlateSurfaceHigh = Color(0xFF1F242E)
-  val SlateBorder = Color(0xFF2A303D)
-  val UbuntuOrange = Color(0xFFE95420)
-  val UbuntuCoral = Color(0xFFFF6B35)
+  val SlateBg = Color(0xFF0D1017)
+  val SlateSurface = Color(0xFF151A24)
+  val SlateSurfaceHigh = Color(0xFF1D2433)
+  val SlateBorder = Color(0xFF283142)
+  // Soft Periwinkle / Sky Blue primary accents (alias names kept for cross-module stability)
+  val AccentBlue = Color(0xFF4F8CFF)
+  val AccentSky = Color(0xFF82B6FF)
+  val UbuntuOrange = AccentBlue
+  val UbuntuCoral = AccentSky
   val EmeraldConnected = Color(0xFF10B981)
   val AmberPending = Color(0xFFF59E0B)
   val RoseError = Color(0xFFEF4444)
-  val TextPrimary = Color(0xFFF3F4F6)
-  val TextSecondary = Color(0xFF9CA3AF)
-  val TextMuted = Color(0xFF6B7280)
+  val TextPrimary = Color(0xFFF3F5F9)
+  val TextSecondary = Color(0xFF9AA5B8)
+  val TextMuted = Color(0xFF6B768A)
 }
 
 val UbuntuFontFamily = FontFamily(
@@ -41,12 +44,12 @@ val UbuntuMonoFontFamily = FontFamily(
 )
 
 private val UcpDarkColorScheme = darkColorScheme(
-  primary = UcpColors.UbuntuOrange,
+  primary = UcpColors.AccentBlue,
   onPrimary = Color.White,
-  primaryContainer = Color(0xFF3A1D14),
-  onPrimaryContainer = UcpColors.UbuntuCoral,
-  secondary = UcpColors.UbuntuCoral,
-  onSecondary = Color.White,
+  primaryContainer = Color(0xFF172742),
+  onPrimaryContainer = UcpColors.AccentSky,
+  secondary = UcpColors.AccentSky,
+  onSecondary = Color(0xFF09162B),
   secondaryContainer = UcpColors.SlateSurfaceHigh,
   onSecondaryContainer = UcpColors.TextPrimary,
   tertiary = UcpColors.EmeraldConnected,
@@ -58,7 +61,7 @@ private val UcpDarkColorScheme = darkColorScheme(
   surfaceVariant = UcpColors.SlateSurfaceHigh,
   onSurfaceVariant = UcpColors.TextSecondary,
   outline = UcpColors.SlateBorder,
-  outlineVariant = Color(0xFF222733),
+  outlineVariant = Color(0xFF202838),
   error = UcpColors.RoseError,
   onError = Color.White,
   errorContainer = Color(0xFF3B1519),

@@ -6,7 +6,7 @@ Implement a **Peripheral & Host Battery Monitor** feature in Ubuntu Control Pane
 
 Architecture:
 - **Ubuntu Host (Go):** Native event-driven battery controller querying **UPower** (`org.freedesktop.UPower`) and **BlueZ** (`org.bluez`) over System D-Bus via `github.com/godbus/dbus/v5`, merging/deduplicating devices, detecting BlueZ `Experimental` battery reporting status, and pushing real-time `battery_state` updates over `ucp-1`.
-- **Android Client (Jetpack Compose):** A compact **Live Battery Card** (`PeripheralBatteryCard`) placed directly below `TelemetryBar` (above `VolumeControlCard` and `MediaControlCard`) on `DashboardScreen`, featuring a horizontal scrollable battery pill strip, color-coded low-battery indicators, and tap-to-expand inline device details.
+- **Android Client (Jetpack Compose):** A compact **Live Battery Bento Card** (`PeripheralBatteryCard`, subtle frosted glass via `ucpGlassSurface`) placed in the **left lane of the 2-Column Staggered Bento block** below `VolumeControlCard` on `DashboardScreen`, showing up to 3 compact device rows with mini progress bars, color-coded low-battery indicators, and opening **`BatteryDetailBottomSheet` (`ModalBottomSheet`)** on tap for full device details, Galaxy Buds L/R/Case breakdown, and BlueZ hints (see `docs/dashboard-redesign-spec.md`).
 
 ---
 
@@ -40,51 +40,47 @@ Audited directly on the target Ubuntu host (`UPower 1.91.1`, `BlueZ 5.85`):
 ### Included in v1
 - **Standard Linux Battery Sources:** All present battery-reporting devices from UPower (`org.freedesktop.UPower`) and BlueZ (`org.bluez.Battery1`), including Bluetooth headsets/earbuds/mice/keyboards, wireless HID peripherals supported by the Linux kernel, game controllers, UPS, and the host laptop battery (`BAT0`).
 - **Smart Deduplication:** Merge peripherals that appear in both UPower and BlueZ (matched by Bluetooth MAC address) into a single canonical device entry.
-- **Dashboard Live Card:** Compact horizontal scrollable pill strip directly below `TelemetryBar` (Portrait and Landscape/Wide layouts), with manual Refresh button.
-- **Tap-to-Expand Inline Details:** Smooth `AnimatedVisibility` detail panel inside the card showing full name, connection type, power state, coarse/exact accuracy note, time remaining (when reported), battery health/capacity (when reported), and last update timestamp.
-- **Visual Low-Battery Highlighting:** Color-coded states inside the card (`AmberPending` at `≤ 20%` or `warning_level = low`; `RoseError` at `≤ 10%` or `warning_level = critical/action`).
-- **BlueZ `Experimental` Actionable Hint:** Only display devices that report battery data; when ≥1 connected Bluetooth device lacks battery data and BlueZ `Experimental` is disabled, show a concise inline hint banner inside the card.
+- **Dashboard Bento Card & Detail Bottom Sheet:** Compact 1-column `Power` card in the 2-Column Staggered Bento block (Portrait and Landscape) displaying up to 3 devices with progress bars and manual Refresh button; tapping opens **`BatteryDetailBottomSheet`** with full device cards, connection/power badges, coarse/exact accuracy notes, time remaining, health/capacity, relative timestamps, and `BlueZExperimentalHintBanner`.
+- **Samsung Galaxy Buds Per-Component Breakdown:** Implemented (`internal/service/battery_galaxybuds.go` + `BatteryComponentsGrid` inside `BatteryDetailBottomSheet`) displaying individual `Left`, `Case`, and `Right` battery levels, charging state, and placement status.
+- **Visual Low-Battery Highlighting:** Color-coded states inside the card and bottom sheet (`AmberPending` at `≤ 20%` or `warning_level = low`; `RoseError` at `≤ 10%` or `warning_level = critical/action`).
+- **BlueZ `Experimental` Actionable Hint:** Only display devices that report battery data; when ≥1 connected Bluetooth device lacks battery data and BlueZ `Experimental` is disabled, surface a subtle amber indicator dot on the Bento card and display the actionable hint banner inside `BatteryDetailBottomSheet`.
 - **Host Setup Helper Script:** Optional `scripts/setup-bluez-battery.sh` (mirroring `scripts/setup-ddcutil.sh`) to safely enable `Experimental = true` in `/etc/bluetooth/main.conf` and restart `bluetooth.service`, documented in this spec and `README.md`.
 
 ### Explicitly Out of Scope (Deferred)
 - Proprietary 2.4GHz USB dongle battery polling via raw `/dev/hidraw*` (e.g., AJAZZ, Areson, custom vendor protocols) or third-party daemons (`solaar`, `openrazer`, `rivalcfg`).
-- Vendor-specific per-earbud/case RFCOMM protocols (e.g., Samsung Galaxy Buds L/R/Case split via `GalaxyBudsClient` protocol).
 - Android system notifications / push alerts for low peripheral battery.
-- Dedicated full-screen Battery route or Macro Deck tile (promoted directly to a Dashboard Live Card, consistent with `VolumeControlCard` and `MediaControlCard`).
+- Dedicated full-screen Battery route (promoted directly to a Dashboard Bento Card + `BatteryDetailBottomSheet`).
 - Showing non-battery-reporting USB/Bluetooth devices with `"N/A"` pills.
 
 ---
 
 ## 4. UI & Interaction Design (Android)
 
-### 4.1 Dashboard Placement
-- Place `PeripheralBatteryCard` directly **below `TelemetryBar`** and **above `VolumeControlCard` & `MediaControlCard`**:
-  - **Portrait (`Compact`) in `PortraitDashboardGrid`:** Item order becomes `TelemetryBar` → `PeripheralBatteryCard` → `VolumeControlCard` → `MediaControlCard` → `DeckHeader` → Macro Grid.
-    - **Implementation note:** Update `headerItemCount` in `PortraitDashboardGrid` (`DashboardScreen.kt`) from `4` to `5` so drag-and-drop tile reordering indices remain accurate.
-  - **Landscape / Wide (`DashboardScreen`):** Placed inside the scrollable left column immediately under `TelemetryBar`.
+### 4.1 Dashboard Placement (Updated by `docs/dashboard-redesign-spec.md`)
+- Place `PeripheralBatteryCard` in the **left lane of the 2-Column Staggered Bento block** directly below `VolumeControlCard` (paired with `DisplayBentoCard` + `QuickActionsBentoRow` in the right lane):
+  - **Portrait (`maxHeight >= maxWidth`, phones & portrait tablets):** Unified vertical flow is `VolumeControlCard` → `SystemBentoBlock` (`PeripheralBatteryCard` | `Display` + `Lock`/`Mic`) → `MediaControlCard` → `PinnedAppsHeader` → `Pinned Apps` grid (`headerItemCount = 4`).
+  - **Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`):** Placed in the left pane's `SystemBentoBlock` directly under `VolumeControlCard`.
 
-### 4.2 Card Anatomy (`PeripheralBatteryCard`)
-Styled consistently with `VolumeControlCard` and `MediaControlCard` (`RoundedCornerShape(22.dp)`, `UcpColors.SlateSurface`, `1.dp` border, `animateContentSize()`):
+### 4.2 Card Anatomy (`PeripheralBatteryCard` & `BatteryDetailBottomSheet`)
+Styled with `Modifier.ucpGlassSurface(shape = RoundedCornerShape(22.dp))` matching the primary Dashboard Bento cards:
 
-- **Card Border Color:**
-  - `!batteryState.available` → `UcpColors.RoseError.copy(alpha = 0.4f)`
-  - Any device critical (`≤ 10%` or `critical`/`action`) → `UcpColors.RoseError.copy(alpha = 0.45f)`
-  - Any device low (`≤ 20%` or `low`) → `UcpColors.AmberPending.copy(alpha = 0.45f)`
-  - Normal → `UcpColors.SlateBorder`
+- **Card Border Highlight:**
+  - `!batteryState.available` → `UcpColors.RoseError`
+  - Any device critical (`≤ 10%` or `critical`/`action`) → `UcpColors.RoseError`
+  - Any device low (`≤ 20%` or `low`) → `UcpColors.AmberPending`
+  - Normal → subtle specular glass rim (`White 16% → AccentSky 9% → White 4%`)
 
 - **Header Row (Compact, single line):**
-  - Left: Label `"POWER & PERIPHERALS"` (or `"BATTERIES"`, `labelSmall` / `titleSmall`) + subtle count badge (e.g., `2 devices` when ≥1 device present).
-  - Right: Compact **Refresh** icon button (`Icons.Rounded.Refresh`, triggers `battery_refresh`, brief spinning/disabled state while refreshing).
+  - Left: Label `"Power"` (`titleSmall`, `FontWeight.SemiBold`) + subtle `7.dp` `AmberPending` dot when `bluezHint.show` is true.
+  - Right: Compact `28.dp` **Refresh** squircle button (`Icons.Rounded.Refresh`, triggers `battery_refresh`, spinning `CircularProgressIndicator` while refreshing).
 
-- **Horizontal Pill Strip (`LazyRow`, `horizontalArrangement = spacedBy(8.dp)`):**
-  - Each device renders as a compact tappable pill (`RoundedCornerShape(14.dp)`, `UcpColors.SlateBg` or `SlateSurfaceHigh` when selected, `1.dp` border):
-    - **Left:** Device category icon (`18.dp`, tinted by battery health/charging color).
-    - **Middle:** Short device name (`maxLines = 1`, `TextOverflow.Ellipsis`, `widthIn(max = 104.dp)`).
-    - **Right:** Percentage text in `UbuntuMonoFontFamily` (e.g., `85%`, or `~70%` when `isCoarse == true`) + tiny bolt icon (`Icons.Rounded.Bolt`, `13.dp`) when `state == charging` (or check/plug accent when `fully_charged`).
-  - **Selected state:** Tapping a pill highlights its border with `UcpColors.UbuntuOrange` and expands the inline detail panel below the strip. Tapping the active pill again collapses it.
+- **Compact Vertical Device Rows (up to 3 inline):**
+  - Displays up to 3 devices stacked cleanly; each row shows category icon (`15.dp`, severity tint), 1-line truncated device name, monospace percentage (`UbuntuMonoFontFamily`, bold, + `Bolt` icon when charging), and a `3.5.dp` rounded colored progress bar below.
+  - Footer shows `"+N more ›"` when >3 devices exist, or `"Details ›"`.
+  - Tapping the card or any device row opens **`BatteryDetailBottomSheet`** (pre-highlighting the tapped device with `AccentBlue` focus border).
   - **Stable Ordering:**
     1. Host laptop battery (`is_host_battery == true`, e.g., `BAT0`) pinned first so slot 0 never jumps.
-    2. External peripherals sorted alphabetically by display `name` (case-insensitive, `id` tie-breaker) so pills do not jump positions during minor percentage updates.
+    2. External peripherals sorted alphabetically by display `name` (case-insensitive, `id` tie-breaker).
 
 - **Device Category Icon Mapping:**
   - `laptop` / `computer` → `Icons.Rounded.Laptop`
@@ -106,16 +102,16 @@ Styled consistently with `VolumeControlCard` and `MediaControlCard` (`RoundedCor
   - **Low (`percentage <= 20` or `warning_level == "low"`):** `UcpColors.AmberPending` (`#F59E0B`)
   - **Normal (`> 20%`):** `UcpColors.TextPrimary` (text) & `UcpColors.EmeraldConnected` (icon/accent)
 
-### 4.3 Tap-to-Expand Inline Detail Panel (`AnimatedVisibility`)
-Expands smoothly inside the bottom of `PeripheralBatteryCard` when a pill is selected:
-- **Row 1:** Full device name (`titleSmall`, `TextPrimary`) + Connection badge (`Internal` / `Bluetooth` / `Wireless HID` / `USB`) + Power state pill (`Charging` / `Discharging` / `Full` / `Unknown`).
-- **Row 2 (Progress Bar):** Thin rounded linear battery bar (`4.dp` height) filled to `percentage / 100f` using the status color.
-- **Row 3 (Metadata Chips / Caption Row):**
+### 4.3 `BatteryDetailBottomSheet` (`ModalBottomSheet`)
+Opens when tapping `PeripheralBatteryCard` or any inline device row, displaying a scrollable list (with `UcpScrollbarOverlay` wrapped in `Modifier.matchParentSize()`) of full device panels:
+- **Row 1:** Category icon squircle + full device name (`titleSmall`, `TextPrimary`) + Connection badge (`Internal` / `Bluetooth` / `Wireless HID` / `USB`) + Power state pill (`Charging` / `Discharging` / `Full` / `Unknown`) + bold monospace percentage.
+- **Row 2 (Progress Bar or Component Grid):** For multi-component devices (e.g., Samsung Galaxy Buds), renders `BatteryComponentsGrid` (`Left`, `Case`, `Right` tiles with individual bars & placement status); otherwise renders a `5.dp` rounded linear battery bar.
+- **Row 3 (Metadata Caption Row):**
   - Coarse note (only if `is_coarse == true`): e.g., `Approximate (Normal)`.
   - Time remaining (only if `time_to_empty_sec > 0` while discharging or `time_to_full_sec > 0` while charging): e.g., `3h 20m left` or `45m to full`.
   - Health / Capacity (only if `capacity_percent > 0`, primarily laptop battery): e.g., `Health 96%`.
   - Updated time (if `updated_at > 0`): relative caption e.g., `Updated just now` / `Updated 2m ago`.
-- **Auto-collapse:** If the currently selected device disconnects (no longer in `devices`), automatically clear `selectedBatteryDeviceId` so the detail panel closes cleanly.
+- **Auto-clear:** If the focused device disconnects (no longer in `devices`), `selectedBatteryDeviceId` clears automatically; dismissing the sheet calls `clearSelectedBatteryDevice()`.
 
 ### 4.4 BlueZ `Experimental` Hint Banner
 Displayed as a subtle compact info row (`UcpColors.AmberPending.copy(alpha = 0.12f)` background, `1.dp` amber border, info icon) inside the card **only when** `bluez_hint.show == true`:

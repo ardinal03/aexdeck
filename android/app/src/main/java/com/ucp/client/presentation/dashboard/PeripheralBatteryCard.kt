@@ -1,7 +1,6 @@
 package com.ucp.client.presentation.dashboard
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,20 +12,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HeadsetMic
@@ -41,11 +42,13 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tablet
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,28 +64,12 @@ import com.ucp.client.domain.model.BatteryDevice
 import com.ucp.client.domain.model.BatteryPowerState
 import com.ucp.client.domain.model.BatterySeverity
 import com.ucp.client.domain.model.BatteryState
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
-import kotlin.collections.List
-import kotlin.collections.filter
-import kotlin.collections.first
-import kotlin.collections.firstOrNull
-import kotlin.collections.isEmpty
-import kotlin.collections.isNotEmpty
-import kotlin.collections.joinToString
-import kotlin.collections.map
-import kotlin.collections.mutableListOf
-import kotlin.collections.plusAssign
-import kotlin.sequences.firstOrNull
-import kotlin.sequences.joinToString
-import kotlin.text.category
-import kotlin.text.firstOrNull
-import kotlin.text.isEmpty
-import kotlin.text.isNotEmpty
-import kotlin.text.lowercase
-import kotlin.text.replaceFirstChar
-import kotlin.text.trim
-import kotlin.text.uppercase
+
+private const val MAX_INLINE_BATTERY_DEVICES = 3
 
 fun batteryIconForCategory(category: String): ImageVector = when (category.trim().lowercase()) {
   "laptop", "computer" -> Icons.Rounded.Laptop
@@ -189,35 +176,41 @@ fun buildBatteryDetailMetaParts(
 @Composable
 fun PeripheralBatteryCard(
   batteryState: BatteryState,
-  selectedDeviceId: String?,
   isRefreshing: Boolean,
-  onSelectDevice: (String) -> Unit,
+  onOpenDetails: (String?) -> Unit,
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val haptics = LocalHapticFeedback.current
-  val selectedDevice = remember(batteryState.devices, selectedDeviceId) {
-    batteryState.devices.firstOrNull { it.id == selectedDeviceId }
-  }
-
+  val cardShape = RoundedCornerShape(22.dp)
   val cardBorderColor = when {
-    !batteryState.available -> UcpColors.RoseError.copy(alpha = 0.4f)
-    batteryState.hasCriticalDevice -> UcpColors.RoseError.copy(alpha = 0.45f)
-    batteryState.hasLowDevice -> UcpColors.AmberPending.copy(alpha = 0.45f)
-    else -> UcpColors.SlateBorder
+    !batteryState.available -> UcpColors.RoseError
+    batteryState.hasCriticalDevice -> UcpColors.RoseError
+    batteryState.hasLowDevice -> UcpColors.AmberPending
+    else -> null
   }
+  val hasInspectableContent = batteryState.devices.isNotEmpty() || batteryState.bluezHint.show
 
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(22.dp))
-      .background(UcpColors.SlateSurface)
-      .border(width = 1.dp, color = cardBorderColor, shape = RoundedCornerShape(22.dp))
-      .animateContentSize()
-      .padding(horizontal = 16.dp, vertical = 14.dp),
+      .ucpGlassSurface(
+        shape = cardShape,
+        borderColor = cardBorderColor,
+        surfaceAlpha = 0.70f,
+      )
+      .clickable(enabled = hasInspectableContent || !batteryState.available) {
+        if (!batteryState.available) {
+          onRefresh()
+        } else {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onOpenDetails(null)
+        }
+      }
+      .padding(horizontal = 14.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // Header Row
+    // Compact Header
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -225,35 +218,28 @@ fun PeripheralBatteryCard(
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Text(
-          text = "POWER & PERIPHERALS",
-          style = MaterialTheme.typography.labelSmall,
-          color = UcpColors.TextMuted,
+          text = "Power",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
         )
-        if (batteryState.available && batteryState.devices.isNotEmpty()) {
-          val countText = if (batteryState.devices.size == 1) "1 device" else "${batteryState.devices.size} devices"
-          Text(
-            text = countText,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = UbuntuMonoFontFamily,
-            color = UcpColors.TextSecondary,
+        if (batteryState.available && batteryState.bluezHint.show) {
+          Box(
             modifier = Modifier
-              .clip(RoundedCornerShape(50))
-              .background(UcpColors.SlateBg)
-              .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(50))
-              .padding(horizontal = 7.dp, vertical = 2.dp),
+              .size(7.dp)
+              .clip(CircleShape)
+              .background(UcpColors.AmberPending),
           )
         }
       }
 
       Box(
         modifier = Modifier
-          .size(30.dp)
+          .size(28.dp)
           .clip(RoundedCornerShape(9.dp))
-          .background(UcpColors.SlateBg)
-          .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(9.dp))
+          .background(UcpColors.SlateBg.copy(alpha = 0.72f))
           .clickable(enabled = !isRefreshing) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onRefresh()
@@ -262,7 +248,7 @@ fun PeripheralBatteryCard(
       ) {
         if (isRefreshing) {
           CircularProgressIndicator(
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(13.dp),
             color = UcpColors.UbuntuCoral,
             strokeWidth = 1.8.dp,
           )
@@ -271,132 +257,343 @@ fun PeripheralBatteryCard(
             imageVector = Icons.Rounded.Refresh,
             contentDescription = "Refresh battery levels",
             tint = UcpColors.TextSecondary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
           )
         }
       }
     }
 
+    // Compact Bento Body
     when {
       !batteryState.available -> {
-        BatteryUnavailableRow(onRetry = onRefresh)
-      }
-      !batteryState.synced && batteryState.devices.isEmpty() -> {
-        Text(
-          text = "Syncing battery status...",
-          style = MaterialTheme.typography.bodySmall,
-          color = UcpColors.TextMuted,
-        )
-      }
-      batteryState.devices.isEmpty() -> {
-        Text(
-          text = "No battery devices detected",
-          style = MaterialTheme.typography.bodySmall,
-          color = UcpColors.TextMuted,
-        )
-      }
-      else -> {
-        LazyRow(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+          modifier = Modifier.weight(1f, fill = true),
+          verticalArrangement = Arrangement.Center,
+          horizontalAlignment = Alignment.Start,
         ) {
-          items(batteryState.devices, key = { it.id }) { device ->
-            BatteryDevicePill(
-              device = device,
-              isSelected = device.id == selectedDeviceId,
-              onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onSelectDevice(device.id)
-              },
+          Icon(
+            imageVector = Icons.Rounded.BatteryAlert,
+            contentDescription = null,
+            tint = UcpColors.RoseError,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = "Monitor unavailable",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = UcpColors.TextPrimary,
+          )
+          Text(
+            text = "Tap to retry",
+            style = MaterialTheme.typography.labelSmall,
+            color = UcpColors.UbuntuCoral,
+          )
+        }
+      }
+
+      !batteryState.synced && batteryState.devices.isEmpty() -> {
+        Column(
+          modifier = Modifier.weight(1f, fill = true),
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Text(
+            text = "Syncing battery status...",
+            style = MaterialTheme.typography.bodySmall,
+            color = UcpColors.TextMuted,
+          )
+        }
+      }
+
+      batteryState.devices.isEmpty() -> {
+        Column(
+          modifier = Modifier.weight(1f, fill = true),
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.BatteryStd,
+            contentDescription = null,
+            tint = UcpColors.TextMuted,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = "No battery devices",
+            style = MaterialTheme.typography.bodySmall,
+            color = UcpColors.TextSecondary,
+          )
+          if (batteryState.bluezHint.show) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = "Tap for Bluetooth hint",
+              style = MaterialTheme.typography.labelSmall,
+              color = UcpColors.AmberPending,
             )
           }
         }
       }
-    }
 
-    AnimatedVisibility(
-      visible = selectedDevice != null,
-      enter = expandVertically() + fadeIn(),
-      exit = shrinkVertically() + fadeOut(),
-    ) {
-      selectedDevice?.let { device ->
-        BatteryDeviceDetailPanel(device = device)
+      else -> {
+        val visibleDevices = batteryState.devices.take(MAX_INLINE_BATTERY_DEVICES)
+        val remainingCount = (batteryState.devices.size - visibleDevices.size).coerceAtLeast(0)
+
+        Column(
+          modifier = Modifier.weight(1f, fill = true),
+          verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+          visibleDevices.forEach { device ->
+            CompactBatteryDeviceRow(
+              device = device,
+              onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpenDetails(device.id)
+              },
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = if (remainingCount > 0) "+$remainingCount more" else "Details",
+            style = MaterialTheme.typography.labelSmall,
+            color = UcpColors.TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "Inspect battery details",
+            tint = UcpColors.TextMuted,
+            modifier = Modifier.size(14.dp),
+          )
+        }
       }
-    }
-
-    AnimatedVisibility(
-      visible = batteryState.available && batteryState.bluezHint.show,
-      enter = expandVertically() + fadeIn(),
-      exit = shrinkVertically() + fadeOut(),
-    ) {
-      BlueZExperimentalHintBanner(missingDevices = batteryState.bluezHint.missingDevices)
     }
   }
 }
 
 @Composable
-private fun BatteryDevicePill(
+private fun CompactBatteryDeviceRow(
   device: BatteryDevice,
-  isSelected: Boolean,
   onClick: () -> Unit,
 ) {
   val accentColor = batteryAccentColor(device.severity)
   val percentColor = batteryPercentTextColor(device.severity)
-  val borderColor = when {
-    isSelected -> UcpColors.UbuntuOrange
-    device.severity == BatterySeverity.CRITICAL -> UcpColors.RoseError.copy(alpha = 0.55f)
-    device.severity == BatterySeverity.LOW -> UcpColors.AmberPending.copy(alpha = 0.55f)
-    else -> UcpColors.SlateBorder
-  }
-  val bgColor = if (isSelected) UcpColors.SlateSurfaceHigh else UcpColors.SlateBg
+  val progressFraction = (device.percentage.coerceIn(0, 100) / 100f)
 
-  Row(
+  Column(
     modifier = Modifier
-      .clip(RoundedCornerShape(14.dp))
-      .background(bgColor)
-      .border(
-        width = if (isSelected) 1.4.dp else 1.dp,
-        color = borderColor,
-        shape = RoundedCornerShape(14.dp),
-      )
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(10.dp))
       .clickable(onClick = onClick)
-      .padding(horizontal = 11.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
+      .padding(vertical = 2.dp),
+    verticalArrangement = Arrangement.spacedBy(5.dp),
   ) {
-    Icon(
-      imageVector = batteryIconForCategory(device.category),
-      contentDescription = device.name,
-      tint = accentColor,
-      modifier = Modifier.size(17.dp),
-    )
-
-    Text(
-      text = device.name,
-      style = MaterialTheme.typography.labelMedium,
-      color = UcpColors.TextPrimary,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.widthIn(max = 104.dp),
-    )
-
     Row(
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(2.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      Text(
-        text = device.formattedPercentage,
-        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-        fontFamily = UbuntuMonoFontFamily,
-        color = percentColor,
+      Icon(
+        imageVector = batteryIconForCategory(device.category),
+        contentDescription = device.name,
+        tint = accentColor,
+        modifier = Modifier.size(15.dp),
       )
-      if (device.isCharging) {
-        Icon(
-          imageVector = Icons.Rounded.Bolt,
-          contentDescription = "Charging",
-          tint = UcpColors.EmeraldConnected,
-          modifier = Modifier.size(14.dp),
+
+      Text(
+        text = device.name,
+        style = MaterialTheme.typography.labelMedium,
+        color = UcpColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+      ) {
+        Text(
+          text = device.formattedPercentage,
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+          fontFamily = UbuntuMonoFontFamily,
+          color = percentColor,
+          maxLines = 1,
         )
+        if (device.isCharging) {
+          Icon(
+            imageVector = Icons.Rounded.Bolt,
+            contentDescription = "Charging",
+            tint = UcpColors.EmeraldConnected,
+            modifier = Modifier.size(12.dp),
+          )
+        }
+      }
+    }
+
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(3.5.dp)
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.85f)),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth(fraction = progressFraction.coerceAtLeast(0.03f))
+          .fillMaxHeight()
+          .clip(CircleShape)
+          .background(accentColor),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BatteryDetailBottomSheet(
+  batteryState: BatteryState,
+  focusedDeviceId: String?,
+  isRefreshing: Boolean,
+  onRefresh: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val haptics = LocalHapticFeedback.current
+  val scrollState = rememberScrollState()
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = UcpColors.SlateSurface,
+    scrimColor = Color.Black.copy(alpha = 0.62f),
+    dragHandle = {
+      Box(
+        modifier = Modifier
+          .padding(top = 12.dp, bottom = 6.dp)
+          .size(width = 36.dp, height = 4.dp)
+          .clip(CircleShape)
+          .background(UcpColors.SlateBorder),
+      )
+    },
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(bottom = 18.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      // Sheet Header
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Power & Peripherals",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = UcpColors.TextPrimary,
+          )
+          if (batteryState.available && batteryState.devices.isNotEmpty()) {
+            val countText = if (batteryState.devices.size == 1) "1 device" else "${batteryState.devices.size} devices"
+            Text(
+              text = countText,
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = UbuntuMonoFontFamily,
+              color = UcpColors.TextSecondary,
+              modifier = Modifier
+                .clip(CircleShape)
+                .background(UcpColors.SlateBg)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(UcpColors.SlateBg)
+            .clickable(enabled = !isRefreshing) {
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onRefresh()
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          if (isRefreshing) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(13.dp),
+              color = UcpColors.UbuntuCoral,
+              strokeWidth = 1.8.dp,
+            )
+          } else {
+            Icon(
+              imageVector = Icons.Rounded.Refresh,
+              contentDescription = "Refresh battery levels",
+              tint = UcpColors.TextSecondary,
+              modifier = Modifier.size(15.dp),
+            )
+          }
+          Text(
+            text = if (isRefreshing) "Refreshing" else "Refresh",
+            style = MaterialTheme.typography.labelMedium,
+            color = UcpColors.TextPrimary,
+          )
+        }
+      }
+
+      Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 20.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          if (!batteryState.available) {
+            BatteryUnavailableRow(onRetry = onRefresh)
+          } else if (batteryState.devices.isEmpty()) {
+            Text(
+              text = "No battery-powered devices detected on Ubuntu.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = UcpColors.TextSecondary,
+            )
+          } else {
+            batteryState.devices.forEach { device ->
+              BatteryDeviceDetailPanel(
+                device = device,
+                isFocused = device.id == focusedDeviceId,
+              )
+            }
+          }
+
+          AnimatedVisibility(
+            visible = batteryState.available && batteryState.bluezHint.show,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+          ) {
+            BlueZExperimentalHintBanner(missingDevices = batteryState.bluezHint.missingDevices)
+          }
+        }
+
+        Box(modifier = Modifier.matchParentSize()) {
+          UcpScrollbarOverlay(
+            scrollState = scrollState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+          )
+        }
       }
     }
   }
@@ -405,51 +602,94 @@ private fun BatteryDevicePill(
 @Composable
 private fun BatteryDeviceDetailPanel(
   device: BatteryDevice,
+  isFocused: Boolean,
 ) {
   val accentColor = batteryAccentColor(device.severity)
+  val percentColor = batteryPercentTextColor(device.severity)
   val metaParts = buildBatteryDetailMetaParts(device)
   val progressFraction = (device.percentage.coerceIn(0, 100) / 100f)
+  val borderColor = when {
+    isFocused -> UcpColors.UbuntuOrange.copy(alpha = 0.55f)
+    device.severity == BatterySeverity.CRITICAL -> UcpColors.RoseError.copy(alpha = 0.45f)
+    device.severity == BatterySeverity.LOW -> UcpColors.AmberPending.copy(alpha = 0.45f)
+    else -> Color.White.copy(alpha = 0.06f)
+  }
 
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .background(UcpColors.SlateBg)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(14.dp))
-      .padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+      .clip(RoundedCornerShape(16.dp))
+      .background(UcpColors.SlateBg.copy(alpha = 0.82f))
+      .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(9.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text(
-        text = device.name,
-        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-        color = UcpColors.TextPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
-      )
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(accentColor.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = batteryIconForCategory(device.category),
+          contentDescription = device.name,
+          tint = accentColor,
+          modifier = Modifier.size(18.dp),
+        )
+      }
 
-      DetailBadge(
-        text = device.connectionLabel,
-        textColor = UcpColors.TextSecondary,
-        borderColor = UcpColors.SlateBorder,
-      )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = device.name,
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          DetailBadge(
+            text = device.connectionLabel,
+            textColor = UcpColors.TextSecondary,
+            bgColor = UcpColors.SlateSurface,
+          )
+          DetailBadge(
+            text = device.powerState.displayLabel(),
+            textColor = accentColor,
+            bgColor = accentColor.copy(alpha = 0.14f),
+          )
+        }
+      }
 
-      DetailBadge(
-        text = device.powerState.displayLabel(),
-        textColor = accentColor,
-        borderColor = accentColor.copy(alpha = 0.45f),
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = device.formattedPercentage,
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          fontFamily = UbuntuMonoFontFamily,
+          color = percentColor,
+        )
+        if (device.isCharging) {
+          Icon(
+            imageVector = Icons.Rounded.Bolt,
+            contentDescription = "Charging",
+            tint = UcpColors.EmeraldConnected,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
     }
 
     if (device.components.isNotEmpty()) {
       BatteryComponentsGrid(components = device.components)
     } else {
-      // Compact rounded battery progress track
       Box(
         modifier = Modifier
           .fillMaxWidth()
@@ -513,20 +753,20 @@ private fun BatteryComponentTile(
     else -> batteryPercentTextColor(component.severity)
   }
   val borderColor = when {
-    !component.available -> UcpColors.SlateBorder.copy(alpha = 0.7f)
-    component.severity == BatterySeverity.CRITICAL -> UcpColors.RoseError.copy(alpha = 0.5f)
-    component.severity == BatterySeverity.LOW -> UcpColors.AmberPending.copy(alpha = 0.5f)
-    else -> UcpColors.SlateBorder
+    !component.available -> Color.White.copy(alpha = 0.05f)
+    component.severity == BatterySeverity.CRITICAL -> UcpColors.RoseError.copy(alpha = 0.45f)
+    component.severity == BatterySeverity.LOW -> UcpColors.AmberPending.copy(alpha = 0.45f)
+    else -> Color.White.copy(alpha = 0.06f)
   }
   val statusLabel = formatBatteryComponentStatus(component)
   val progressFraction = if (component.available) (component.percentage.coerceIn(0, 100) / 100f) else 0f
 
   Column(
     modifier = modifier
-      .clip(RoundedCornerShape(10.dp))
+      .clip(RoundedCornerShape(12.dp))
       .background(UcpColors.SlateSurface)
-      .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-      .padding(horizontal = 9.dp, vertical = 7.dp),
+      .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+      .padding(horizontal = 10.dp, vertical = 8.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp),
   ) {
     Row(
@@ -593,7 +833,7 @@ private fun BatteryComponentTile(
 private fun DetailBadge(
   text: String,
   textColor: Color,
-  borderColor: Color,
+  bgColor: Color,
 ) {
   Text(
     text = text,
@@ -601,10 +841,9 @@ private fun DetailBadge(
     color = textColor,
     maxLines = 1,
     modifier = Modifier
-      .clip(RoundedCornerShape(50))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, borderColor, RoundedCornerShape(50))
-      .padding(horizontal = 8.dp, vertical = 3.dp),
+      .clip(CircleShape)
+      .background(bgColor)
+      .padding(horizontal = 7.dp, vertical = 2.dp),
   )
 }
 
@@ -615,10 +854,10 @@ private fun BlueZExperimentalHintBanner(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(14.dp))
       .background(UcpColors.AmberPending.copy(alpha = 0.12f))
-      .border(1.dp, UcpColors.AmberPending.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-      .padding(horizontal = 10.dp, vertical = 8.dp),
+      .border(1.dp, UcpColors.AmberPending.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+      .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.Top,
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
@@ -643,7 +882,11 @@ private fun BatteryUnavailableRow(
   onRetry: () -> Unit,
 ) {
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .background(UcpColors.SlateBg)
+      .padding(horizontal = 14.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
@@ -671,8 +914,7 @@ private fun BatteryUnavailableRow(
       color = UcpColors.UbuntuCoral,
       modifier = Modifier
         .clip(RoundedCornerShape(10.dp))
-        .background(UcpColors.UbuntuOrange.copy(alpha = 0.14f))
-        .border(1.dp, UcpColors.UbuntuOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        .background(UcpColors.UbuntuOrange.copy(alpha = 0.16f))
         .clickable(onClick = onRetry)
         .padding(horizontal = 10.dp, vertical = 5.dp),
     )

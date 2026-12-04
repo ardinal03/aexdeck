@@ -6,9 +6,9 @@ Implement an **Application Launcher** feature in Ubuntu Control Panel so users c
 
 Architecture:
 - **Ubuntu Host (Go):** Native XDG Desktop Entry & Icon controller (`AppsController`) that scans installed `.desktop` applications across standard system, user (`~/.local`, including JetBrains Toolbox), Snap, and Flatpak locations, reads GNOME Dock favorites via `gsettings`, resolves and rasterizes native application icons (PNG/SVG → `96×96` PNG via `gdk-pixbuf-2.0`), and launches allowlisted applications cleanly on GNOME Wayland via `gio launch` (with `gtk-launch` fallback) over `ucp-1`.
-- **Android Client (Jetpack Compose):** Uses a **Hybrid Macro Deck** model:
-  1. Replaces the disabled `Custom Macro` placeholder tile (`slot-custom`) with an active **`Apps`** tile (`slot-apps`) that opens a dedicated full-screen **`AppsScreen`** (consistent with `DisplayScreen`).
-  2. Allows users to **Pin / Unpin** any discovered Ubuntu app onto the **Macro Deck** as a 1-tap launch tile (persisted in Room, supporting drag-and-drop reorder and native cached Ubuntu icons), plus an optional **`Edit`** button in the Macro Deck header for quick unpinning directly from the Dashboard.
+- **Android Client (Jetpack Compose):** Uses a **Pinned Apps Deck + Dedicated Launcher** model (updated by `docs/dashboard-redesign-spec.md`):
+  1. Exposes a persistent **`All Apps`** header button in the Dashboard's `PINNED APPS` section (plus an empty-state prompt card when no apps are pinned) that opens the full-screen **`AppsScreen`** (styled with `ucpGridBackdrop`, subtle glass `AppsSearchBar`, simple tonal app cards, and `UcpScrollbarOverlay`).
+  2. Allows users to **Pin / Unpin** any discovered Ubuntu app onto the Dashboard's **Pinned Apps Deck** as a compact 1-tap launch tile (3 columns on compact phones, 4 columns on portrait tablets & landscape; persisted in Room, supporting long-press drag-to-reorder via `reorderPinnedApps()`, native cached Ubuntu icons, and `Edit`/`Done` quick unpinning).
 
 ---
 
@@ -73,33 +73,20 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
 
 ## 4. UI & Navigation Design (Android Client)
 
-### 4.1 Dashboard Macro Deck Integration
-- **Default Tiles (`UcpDatabase.DEFAULT_TILES`):**
-  1. `macro-lock-screen` — **Lock Screen** (`action = "lock_screen"`, `iconKey = "lock"`, position `0`)
-  2. `slot-display` — **Display** (`action = "open_display"`, `iconKey = "display"`, position `1`)
-  3. `slot-apps` — **Apps** (`action = "open_apps"`, `iconKey = "apps"`, `subtitle = "Launch Ubuntu apps"`, position `2`, enabled `true`)
-- **Upgrade Migration for Existing Installs:**
-  - In `MacroRepositoryImpl.ensureDefaultTiles()`, if `slot-custom` exists, migrate it in-place to `slot-apps` (preserving its `position`) or insert `slot-apps` if absent.
-  - Add Room schema `version = 2` with an explicit non-destructive `MIGRATION_1_2` so existing `saved_hosts` and tile ordering are never wiped.
-- **Dynamic `Apps` Tile Subtitle:**
-  - When catalog is loaded: e.g., `30 apps` (or `4 favorites · 30 apps` when favorites exist).
-  - Before first catalog load: `Launch Ubuntu apps`.
-- **Pinned App Tiles (`action = "app_launch"`):**
-  - Styled consistently with active `MacroKeyTile` cards (`aspectRatio(1.08f)`, rounded `22.dp`, gradient surface).
-  - Icon container (`44.dp`, rounded `14.dp`): renders the cached native Ubuntu PNG icon (`32.dp`, centered with `ContentScale.Fit`) when available, or the category fallback Material icon while loading/unavailable.
-  - Title: app display name (single line, ellipsis).
-  - Subtitle: category label (e.g., `Dev`, `Internet`, `Utilities`).
+### 4.1 Dashboard Pinned Apps Deck Integration (Updated by `docs/dashboard-redesign-spec.md`)
+- **Room Persistence (`UcpDatabase.DEFAULT_TILES` & `MIGRATION_1_2`):**
+  - Default built-in rows (`macro-lock-screen`, `slot-display`, `slot-apps`) remain stored in Room v2 (`MIGRATION_1_2`) for zero-migration backward compatibility, while `DashboardScreen` surfaces `Display` and `Lock Screen` inside the top Bento Control Center and filters the bottom deck exclusively to `state.pinnedApps` (`macroTiles.filter { it.isPinnedApp }`).
+- **Compact Pinned App Tiles (`CompactPinnedAppTile`, `action = "app_launch"`):**
+  - Rendered in a **3-column grid** on compact phones and **4-column grid** on portrait tablets & landscape (`height = 98.dp`, `RoundedCornerShape(18.dp)`, simple tonal `UcpColors.SlateSurface` — no glass).
+  - Centered vertical layout: `44.dp` `NativeAppIconBox` (cached native Ubuntu PNG icon or category fallback Material icon) + 1-line `labelMedium` app display name below.
   - Tap behavior:
-    - Normal mode: dispatches `app_launch` with `{"desktop_id": tile.desktopId}`, shows brief spinner (`isExecuting`) on the tile, and updates `StatusFooterPill` (e.g., `"Launched Google Chrome"` or concise error message).
-    - Edit mode: tapping the tile (or its corner `✕` badge) immediately unpins the app tile from Room with haptic feedback.
-- **Macro Deck Header (`DeckHeader`):**
-  - Left: `MACRO DECK` label.
-  - Right:
-    - When **no pinned app tiles** exist: keep existing `"Hold to reorder"` hint.
-    - When **≥ 1 pinned app tile** exists: show `"Hold to reorder"` + compact **`Edit`** pill button (`Done` while active).
-  - In **Edit Mode**:
-    - Pinned app tiles show a top-right `RoseError` remove badge (`Icons.Rounded.Close`) instead of the drag grip; built-in tiles (`Lock Screen`, `Display`, `Apps`) remain protected (dimmed slightly or showing lock/built-in state, not removable).
-    - Drag-to-reorder is disabled while Edit Mode is active to prevent gesture conflicts, and Edit Mode automatically exits if the last pinned app is removed or when navigating away.
+    - Normal mode: dispatches `app_launch` with `{"desktop_id": tile.desktopId}`, shows inline spinner (`isExecuting`), and displays an auto-dismissing `UcpFloatingBannerHost` confirmation (`"Launched Google Chrome"`). Long-press drags to reorder via `reorderPinnedApps()` without disrupting hidden built-in Room rows.
+    - Edit mode: each tile shows a top-right `RoseError` `×` badge; tapping immediately unpins the app from Room with haptic feedback.
+- **Section Header (`PinnedAppsHeader`) & Empty State:**
+  - Left: `PINNED APPS` label + subtle count pill when non-empty.
+  - Right: `Edit` / `Done` pill (when `pinnedApps.isNotEmpty()`) + persistent **`All Apps`** button (`Icons.Rounded.Apps` → `AppsScreen`).
+  - When `isEditDeckMode == true`, displays `"Tap an app to unpin"` hint and disables drag-to-reorder; exits automatically if the last pinned app is removed or when navigating away.
+  - When `pinnedApps.isEmpty()`, displays a full-span `PinnedAppsEmptyCard` prompting the user to open `All Apps`.
 
 ### 4.2 Navigation (`UcpNavHost`)
 - Add `@Serializable data object AppsRoute` alongside `DashboardRoute` and `DisplayRoute`.
@@ -112,12 +99,13 @@ Audited directly on the target Ubuntu desktop (`SESSION=wayland`, `DESKTOP=ubunt
   - Title: `"Apps"` (with subtle count subtitle, e.g., `30 installed` when loaded).
   - Trailing **Refresh** icon button (`Icons.Rounded.Refresh`, shows compact spinner while `isRefreshing`), triggering `apps_refresh`.
 - **Search Bar:**
-  - Full-width compact rounded input (`UcpColors.SlateSurface` + `SlateBorder`) with leading search icon, placeholder `"Search Ubuntu apps…"`, and trailing clear (`✕`) button when non-empty.
+  - Full-width compact rounded input styled with subtle frosted glass (`ucpGlassSurface`, `14.dp` radius) over `ucpGridBackdrop`, with leading search icon, placeholder `"Search Ubuntu apps…"`, and trailing clear (`✕`) button when non-empty.
 - **Category Filter Chips Row (`LazyRow`):**
   - Chips in fixed order: **`All`**, **`Favorites`**, **`Dev`**, **`Internet`**, **`System`**, **`Utilities`**.
   - Hide or show count optionally; if GNOME Favorites is empty, `Favorites` chip remains selectable and shows a helpful empty state (`"No GNOME Dock favorites found"`).
-  - Selected chip highlighted with `UcpColors.UbuntuOrange` border/fill tint (matching `DisplayScreen` preset chips).
+  - Selected chip highlighted with Soft Blue `UcpColors.AccentBlue` (`UbuntuOrange` alias) border/fill tint.
 - **App List / Grid Content:**
+  - `AppListItemCard` uses clean simple tonal surfaces (`SlateSurface`) for dense-list readability, with `UcpScrollbarOverlay` attached to both `LazyColumn` (compact portrait) and `LazyVerticalGrid` (wide layouts).
   - **Responsive Layout:**
     - Portrait (`Compact`): Vertical list (`LazyColumn`) of clean app rows/cards.
     - Landscape / Wide (`Medium` / `Expanded`): 2-column grid (`LazyVerticalGrid`) with centered max-width ergonomics consistent with `DashboardScreen`.

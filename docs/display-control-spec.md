@@ -6,7 +6,7 @@ Implement a **Display Control** feature in Ubuntu Control Panel to manage screen
 
 Architecture:
 - **Ubuntu Host (Go):** Native display & brightness controller combining GNOME/Mutter D-Bus (`org.gnome.Mutter.DisplayConfig`, `org.gnome.SettingsDaemon.Color` + `gsettings`) for built-in displays, monitor discovery/hotplug, and Night Light, paired with hardware DDC/CI via `ddcutil` for external monitors, broadcasting real-time `display_state` updates over `ucp-1`.
-- **Android Client (Jetpack Compose):** Converts the existing `Display` placeholder tile (`slot-display`) in the Macro Deck into an active, live-status entry point that navigates to a dedicated `DisplayScreen` (matching the existing dark `UcpColors` theme).
+- **Android Client (Jetpack Compose):** Surfaces live display brightness & Night Light status directly in the **`DisplayBentoCard`** (right lane of the Dashboard's 2-Column Staggered Bento block; see `docs/dashboard-redesign-spec.md`), navigating to a dedicated `DisplayScreen` styled with `ucpGridBackdrop`, selective `ucpGlassSurface`, Soft Blue `UcpColors`, and `UcpScrollbarOverlay`.
 
 ## 2. Scope
 
@@ -15,7 +15,7 @@ Architecture:
 - **Link / Sync Toggle:** Available when 2 or more displays are connected (Link ON → single uniform Master slider; Link OFF → per-display individual sliders).
 - **Quick Brightness Presets:** Built-in 1-tap presets (`Night 15%`, `Dim 40%`, `Normal 75%`, `Max 100%`).
 - **GNOME Night Light:** Toggle ON/OFF with immediate daytime activation plus a Color Temperature slider (`1700K–6500K`) when enabled.
-- **Live Dashboard Tile Summary:** Dynamic subtitle on the `Display` Macro Deck tile reflecting connected display count, current brightness summary, and Night Light status.
+- **Live Dashboard Bento Summary:** `DisplayBentoCard` on `DashboardScreen` displays live brightness percentage, slim progress bar, display count/label, and an amber `Night` badge when Night Light is active.
 
 ### Explicitly Out of Scope (Deferred)
 - Turn Off / Blank Display (`PowerSaveMode`) — covered sufficiently by `Lock Screen` for v1.
@@ -26,13 +26,13 @@ Architecture:
 
 ## 3. UI & Navigation Design
 
-### 3.1 Dashboard Entry Point (Macro Deck Tile)
-- Replace the disabled `slot-display` (`"Display / Coming soon"`) placeholder tile with an active, enabled tile styled consistently with `Lock Screen` (retaining drag-to-reorder support in the Macro Deck).
-- Tapping the `Display` tile navigates to the dedicated `DisplayScreen` via `UcpNavHost` (rather than executing a one-shot action).
-- **Dynamic Subtitle:**
-  - Connected, 1 display: e.g. `Laptop · 70%` (or `Laptop · 70% · Night` when Night Light is active).
-  - Connected, ≥2 displays: e.g. `2 displays · 60%` (shows common value if equal, or average/range summary, plus Night Light indicator when active).
-  - Unavailable / syncing: `Display controls` or `Unavailable`.
+### 3.1 Dashboard Entry Point (`DisplayBentoCard` — Updated by `docs/dashboard-redesign-spec.md`)
+- Elevated from the former `slot-display` Macro Deck tile into a dedicated subtle-glass **Display Bento Card** in the right lane of `SystemBentoBlock` (above the `Lock` / `Mic` quick actions; Room `slot-display` row remains intact for zero-migration compatibility).
+- Tapping `DisplayBentoCard` navigates to `DisplayScreen` via `UcpNavHost`.
+- **Live Readout:**
+  - Prominent monospace brightness percentage (`75%` or `--` if unavailable) + slim `4.dp` brightness indicator bar.
+  - Compact amber **`Night`** pill badge when `nightLight.enabled || nightLight.active`.
+  - Concise subtitle (`"2 displays"`, `"Laptop display"`, `"External"`, `"Night Light"`, or `"Unavailable"`).
 
 ### 3.2 Dedicated `DisplayScreen`
 - **Top Bar:** Back button to Dashboard, `"Display"` title, and a **Refresh** icon button (triggers `display_refresh`, including re-reading external DDC/CI brightness).
@@ -46,9 +46,10 @@ Architecture:
 - **GNOME Night Light Section:**
   - Dedicated card below Brightness with title `"Night Light"`, live status subtitle (e.g., `Off` or `Active · 2700K`), and an ON/OFF switch.
   - Smoothly expands (`AnimatedVisibility`) to reveal a **Color Temperature** slider (`1700K` Warm ↔ `6500K` Neutral) when Night Light is enabled.
-- **Responsive Layout:**
-  - Portrait (`Compact`): Single scrollable vertical column.
-  - Landscape / Wide: Balanced 2-column or centered constrained-width layout consistent with `DashboardScreen` spacing and `UcpColors`.
+- **Visual Language & Responsive Layout:**
+  - Uses `Modifier.ucpGridBackdrop()` with selective `ucpGlassSurface` on brightness slider cards and `NightLightCard`, while Quick Preset chips use simple tonal surfaces; attaches `UcpScrollbarOverlay(scrollState)` to every scroll container.
+  - Portrait (`maxHeight >= maxWidth`, phones & portrait tablets): Single scrollable vertical column.
+  - Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`): Balanced 2-column split (Left: Presets + Brightness; Right: Night Light) with independent scrollbars.
 
 ## 4. Brightness Control Behavior
 

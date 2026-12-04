@@ -5,8 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -37,8 +39,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -65,6 +66,10 @@ import com.ucp.client.domain.model.AudioSink
 import com.ucp.client.domain.model.AudioSource
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.UcpTactilePillSlider
+import com.ucp.client.presentation.common.ucpAmbientBackdrop
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlin.math.roundToInt
@@ -90,11 +95,15 @@ fun AudioScreen(
   viewModel: AudioViewModel = hiltViewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
-  val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
 
-  Scaffold(
-    containerColor = UcpColors.SlateBg,
-    topBar = {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .ucpAmbientBackdrop(),
+  ) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      topBar = {
       AudioTopBar(
         audioState = state.audioState,
         isRefreshing = state.isRefreshing,
@@ -103,24 +112,90 @@ fun AudioScreen(
       )
     },
   ) { innerPadding ->
-    Box(
+    BoxWithConstraints(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      val contentModifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 18.dp)
+      val isSideBySideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
+        maxWidth > maxHeight
 
-      if (isWideLayout) {
+      if (isSideBySideLayout) {
+        val leftScrollState = rememberScrollState()
+        val rightScrollState = rememberScrollState()
         Row(
-          modifier = contentModifier.padding(bottom = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(18.dp),
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Column(
+          Box(
             modifier = Modifier
               .weight(1f)
-              .verticalScroll(rememberScrollState()),
+              .fillMaxHeight(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(leftScrollState)
+                .padding(start = 18.dp, end = 16.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              OutputDevicesSection(
+                sinks = state.audioState.sinks,
+                switchingSinkName = state.switchingSinkName,
+                onSelectSink = viewModel::selectOutputSink,
+              )
+              MicrophoneSection(
+                audioState = state.audioState,
+                switchingSourceName = state.switchingSourceName,
+                onToggleMicMute = viewModel::toggleMicMute,
+                onMicVolumeChange = viewModel::onMicVolumeChange,
+                onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
+                onSelectSource = viewModel::selectInputSource,
+              )
+            }
+            UcpScrollbarOverlay(
+              scrollState = leftScrollState,
+              modifier = Modifier.align(Alignment.CenterEnd),
+            )
+          }
+
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxHeight(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rightScrollState)
+                .padding(start = 6.dp, end = 18.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              AppMixerSection(
+                streams = state.audioState.appStreams,
+                sinks = state.audioState.sinks,
+                onAppVolumeChange = viewModel::onAppVolumeChange,
+                onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
+                onToggleAppMute = viewModel::toggleAppMute,
+                onMoveAppToSink = viewModel::moveAppToSink,
+              )
+            }
+            UcpScrollbarOverlay(
+              scrollState = rightScrollState,
+              modifier = Modifier.align(Alignment.CenterEnd),
+            )
+          }
+        }
+      } else {
+        val portraitScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxSize()) {
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(portraitScrollState)
+              .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
             OutputDevicesSection(
@@ -136,14 +211,6 @@ fun AudioScreen(
               onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
               onSelectSource = viewModel::selectInputSource,
             )
-          }
-
-          Column(
-            modifier = Modifier
-              .weight(1f)
-              .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
             AppMixerSection(
               streams = state.audioState.appStreams,
               sinks = state.audioState.sinks,
@@ -153,34 +220,9 @@ fun AudioScreen(
               onMoveAppToSink = viewModel::moveAppToSink,
             )
           }
-        }
-      } else {
-        Column(
-          modifier = contentModifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 18.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-          OutputDevicesSection(
-            sinks = state.audioState.sinks,
-            switchingSinkName = state.switchingSinkName,
-            onSelectSink = viewModel::selectOutputSink,
-          )
-          MicrophoneSection(
-            audioState = state.audioState,
-            switchingSourceName = state.switchingSourceName,
-            onToggleMicMute = viewModel::toggleMicMute,
-            onMicVolumeChange = viewModel::onMicVolumeChange,
-            onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
-            onSelectSource = viewModel::selectInputSource,
-          )
-          AppMixerSection(
-            streams = state.audioState.appStreams,
-            sinks = state.audioState.sinks,
-            onAppVolumeChange = viewModel::onAppVolumeChange,
-            onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
-            onToggleAppMute = viewModel::toggleAppMute,
-            onMoveAppToSink = viewModel::moveAppToSink,
+          UcpScrollbarOverlay(
+            scrollState = portraitScrollState,
+            modifier = Modifier.align(Alignment.CenterEnd),
           )
         }
       }
@@ -193,6 +235,7 @@ fun AudioScreen(
           .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
       )
     }
+  }
   }
 }
 
@@ -283,9 +326,10 @@ private fun OutputDevicesSection(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(20.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(20.dp))
+      .ucpGlassSurface(
+        shape = RoundedCornerShape(20.dp),
+        surfaceAlpha = 0.72f,
+      )
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
@@ -409,16 +453,14 @@ private fun MicrophoneSection(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(20.dp))
-      .background(UcpColors.SlateSurface)
-      .border(
-        width = 1.dp,
-        color = when {
-          audioState.micInUse && !isMuted -> UcpColors.EmeraldConnected.copy(alpha = 0.55f)
-          isMuted -> UcpColors.RoseError.copy(alpha = 0.4f)
-          else -> UcpColors.SlateBorder
-        },
+      .ucpGlassSurface(
         shape = RoundedCornerShape(20.dp),
+        borderColor = when {
+          audioState.micInUse && !isMuted -> UcpColors.EmeraldConnected
+          isMuted -> UcpColors.RoseError
+          else -> null
+        },
+        surfaceAlpha = 0.72f,
       )
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -456,29 +498,6 @@ private fun MicrophoneSection(
           }
         }
       }
-
-      if (audioState.micAvailable) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.SlateBg)
-            .border(
-              1.dp,
-              if (isMuted) UcpColors.RoseError.copy(alpha = 0.5f) else UcpColors.SlateBorder,
-              RoundedCornerShape(10.dp),
-            )
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        ) {
-          Text(
-            text = if (isMuted) "MUTED" else "$level%",
-            style = MaterialTheme.typography.labelMedium.copy(
-              fontFamily = UbuntuMonoFontFamily,
-              fontWeight = FontWeight.Bold,
-            ),
-            color = if (isMuted) UcpColors.RoseError else UcpColors.TextPrimary,
-          )
-        }
-      }
     }
 
     if (!audioState.micAvailable) {
@@ -491,18 +510,13 @@ private fun MicrophoneSection(
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.UbuntuOrange.copy(alpha = 0.16f))
-            .border(
-              1.dp,
-              if (isMuted) UcpColors.RoseError.copy(alpha = 0.55f) else UcpColors.UbuntuOrange.copy(alpha = 0.5f),
-              CircleShape,
-            )
+            .size(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.16f))
             .clickable {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
               isDragging = false
@@ -513,30 +527,29 @@ private fun MicrophoneSection(
           Icon(
             imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
             contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
-            tint = if (isMuted) UcpColors.RoseError else UcpColors.UbuntuCoral,
+            tint = if (isMuted) UcpColors.RoseError else UcpColors.AccentSky,
             modifier = Modifier.size(21.dp),
           )
         }
 
-        Slider(
+        UcpTactilePillSlider(
           value = sliderPos,
+          valueRange = 0f..100f,
+          valueLabel = if (isMuted) "MUTED" else "$level%",
+          isMuted = isMuted,
+          height = 46.dp,
+          cornerRadius = 14.dp,
+          onDragStateChanged = { isDragging = it },
           onValueChange = { next ->
-            isDragging = true
             sliderPos = next
             onMicVolumeChange(next.roundToInt().coerceIn(0, 100))
           },
-          onValueChangeFinished = {
-            val finalLevel = sliderPos.roundToInt().coerceIn(0, 100)
+          onValueChangeFinished = { raw ->
+            val finalLevel = raw.roundToInt().coerceIn(0, 100)
             sliderPos = finalLevel.toFloat()
             onMicVolumeFinished(finalLevel)
             isDragging = false
           },
-          valueRange = 0f..100f,
-          colors = SliderDefaults.colors(
-            thumbColor = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuCoral,
-            activeTrackColor = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuOrange,
-            inactiveTrackColor = UcpColors.SlateBg,
-          ),
           modifier = Modifier.weight(1f),
         )
       }
@@ -615,9 +628,10 @@ private fun AppMixerSection(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(20.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(20.dp))
+      .ucpGlassSurface(
+        shape = RoundedCornerShape(20.dp),
+        surfaceAlpha = 0.72f,
+      )
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -739,15 +753,6 @@ private fun AppStreamCard(
           )
         }
       }
-
-      Text(
-        text = if (isMuted) "MUTED" else "$effective%",
-        style = MaterialTheme.typography.labelMedium.copy(
-          fontFamily = UbuntuMonoFontFamily,
-          fontWeight = FontWeight.Bold,
-        ),
-        color = if (isMuted) UcpColors.RoseError else UcpColors.UbuntuCoral,
-      )
     }
 
     Row(
@@ -757,14 +762,9 @@ private fun AppStreamCard(
     ) {
       Box(
         modifier = Modifier
-          .size(36.dp)
-          .clip(CircleShape)
-          .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.SlateSurface)
-          .border(
-            1.dp,
-            if (isMuted) UcpColors.RoseError.copy(alpha = 0.5f) else UcpColors.SlateBorder,
-            CircleShape,
-          )
+          .size(40.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.14f))
           .clickable {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             isDragging = false
@@ -775,30 +775,30 @@ private fun AppStreamCard(
         Icon(
           imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
           contentDescription = if (isMuted) "Unmute ${stream.appName}" else "Mute ${stream.appName}",
-          tint = if (isMuted) UcpColors.RoseError else UcpColors.UbuntuCoral,
+          tint = if (isMuted) UcpColors.RoseError else UcpColors.AccentSky,
           modifier = Modifier.size(18.dp),
         )
       }
 
-      Slider(
+      UcpTactilePillSlider(
         value = sliderPos,
+        valueRange = 0f..100f,
+        valueLabel = if (isMuted) "MUTED" else "$effective%",
+        isMuted = isMuted,
+        height = 40.dp,
+        cornerRadius = 12.dp,
+        trackColor = UcpColors.SlateSurface.copy(alpha = 0.92f),
+        onDragStateChanged = { isDragging = it },
         onValueChange = { next ->
-          isDragging = true
           sliderPos = next
           onVolumeChange(next.roundToInt().coerceIn(0, 100))
         },
-        onValueChangeFinished = {
-          val finalLevel = sliderPos.roundToInt().coerceIn(0, 100)
+        onValueChangeFinished = { raw ->
+          val finalLevel = raw.roundToInt().coerceIn(0, 100)
           sliderPos = finalLevel.toFloat()
           onVolumeFinished(finalLevel)
           isDragging = false
         },
-        valueRange = 0f..100f,
-        colors = SliderDefaults.colors(
-          thumbColor = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuCoral,
-          activeTrackColor = if (isMuted) UcpColors.TextMuted else UcpColors.UbuntuOrange,
-          inactiveTrackColor = UcpColors.SlateSurface,
-        ),
         modifier = Modifier.weight(1f),
       )
     }

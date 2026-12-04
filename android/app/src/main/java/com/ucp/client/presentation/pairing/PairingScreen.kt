@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -96,6 +97,7 @@ import com.google.accompanist.permissions.rememberPermissionState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.SavedHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlinx.coroutines.delay
@@ -956,65 +958,78 @@ private fun RaisedDevicePanel(
       ),
     )
 
-    LazyColumn(
+    val hostListState = rememberLazyListState()
+    Box(
       modifier = innerWidthModifier
         .weight(1f, fill = isWideCard),
-      contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      if (sortedNearbyHosts.isNotEmpty()) {
-        items(
-          items = sortedNearbyHosts,
-          key = { "nearby:${hostKey(it.address, it.tcpPort)}" },
-        ) { host ->
-          val key = hostKey(host.address, host.tcpPort)
-          DiscoveredHostCard(
-            host = host,
-            isConnected = key == connectedHostKey,
-            isConnecting = key == connectingHostKey,
-            isSaved = key in savedKeys,
-            onClick = { onHostClick(host) },
-          )
-        }
-      }
-
-      if (savedOnlyHosts.isNotEmpty()) {
+      LazyColumn(
+        state = hostListState,
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         if (sortedNearbyHosts.isNotEmpty()) {
-          item(key = "hdr_saved") {
-            Text(
-              text = "SAVED HOSTS (${savedOnlyHosts.size})",
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.9.sp,
-              ),
-              color = UcpColors.TextMuted,
-              modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+          items(
+            items = sortedNearbyHosts,
+            key = { "nearby:${hostKey(it.address, it.tcpPort)}" },
+          ) { host ->
+            val key = hostKey(host.address, host.tcpPort)
+            DiscoveredHostCard(
+              host = host,
+              isConnected = key == connectedHostKey,
+              isConnecting = key == connectingHostKey,
+              isSaved = key in savedKeys,
+              onClick = { onHostClick(host) },
             )
           }
         }
-        items(
-          items = savedOnlyHosts,
-          key = { "saved:${hostKey(it.address, it.tcpPort)}" },
-        ) { saved ->
-          val key = hostKey(saved.address, saved.tcpPort)
-          SavedHostCard(
-            savedHost = saved,
-            isConnected = key == connectedHostKey,
-            isConnecting = key == connectingHostKey,
-            onClick = { onHostClick(saved.toDiscoveredHost()) },
-            onForgetClick = { onForgetSavedHost(saved) },
-          )
+
+        if (savedOnlyHosts.isNotEmpty()) {
+          if (sortedNearbyHosts.isNotEmpty()) {
+            item(key = "hdr_saved") {
+              Text(
+                text = "SAVED HOSTS (${savedOnlyHosts.size})",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.9.sp,
+                ),
+                color = UcpColors.TextMuted,
+                modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+              )
+            }
+          }
+          items(
+            items = savedOnlyHosts,
+            key = { "saved:${hostKey(it.address, it.tcpPort)}" },
+          ) { saved ->
+            val key = hostKey(saved.address, saved.tcpPort)
+            SavedHostCard(
+              savedHost = saved,
+              isConnected = key == connectedHostKey,
+              isConnecting = key == connectingHostKey,
+              onClick = { onHostClick(saved.toDiscoveredHost()) },
+              onForgetClick = { onForgetSavedHost(saved) },
+            )
+          }
+        }
+
+        if (sortedNearbyHosts.isEmpty() && savedOnlyHosts.isEmpty()) {
+          item(key = "empty_state") {
+            if (state.isDiscovering) {
+              ScanningPlaceholderCard(udpDiscoveryPort = state.udpDiscoveryPort)
+            } else {
+              EmptyHostsCard(isLocalNetworkAvailable = state.isLocalNetworkAvailable)
+            }
+          }
         }
       }
 
-      if (sortedNearbyHosts.isEmpty() && savedOnlyHosts.isEmpty()) {
-        item(key = "empty_state") {
-          if (state.isDiscovering) {
-            ScanningPlaceholderCard(udpDiscoveryPort = state.udpDiscoveryPort)
-          } else {
-            EmptyHostsCard(isLocalNetworkAvailable = state.isLocalNetworkAvailable)
-          }
-        }
+      Box(modifier = Modifier.matchParentSize()) {
+        UcpScrollbarOverlay(
+          listState = hostListState,
+          modifier = Modifier.align(Alignment.CenterEnd),
+        )
       }
     }
 

@@ -936,4 +936,123 @@ class DashboardViewModelTest {
     assertNotEquals(stateA, stateC)
     assertNotEquals(stateA, stateReTriggered)
   }
+
+  @Test
+  fun lockScreenDispatchesLockMacroAndUpdatesBanner() = runTest(testDispatcher) {
+    coEvery { macroRepo.sendMacro(any(), any()) } returns MacroResult(success = true)
+    tilesFlow.value = listOf(
+      MacroTile("macro-lock-screen", "Lock Screen", "Instant Ubuntu lock", "lock_screen", "lock", 0, true),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.lockScreen()
+    runCurrent()
+    coVerify(exactly = 1) { macroRepo.sendMacro("macro-lock-screen", "lock_screen") }
+    assertEquals("Lock Screen executed", vm.uiState.value.lastMessage)
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+  }
+
+  @Test
+  fun reorderPinnedAppsPersistsOrderWhilePreservingNonPinnedTiles() = runTest(testDispatcher) {
+    val chrome = MacroTile(
+      id = "app:chrome.desktop",
+      title = "Chrome",
+      subtitle = "Internet",
+      action = "app_launch",
+      iconKey = "app_internet",
+      position = 1,
+      enabled = true,
+      desktopId = "chrome.desktop",
+    )
+    val vscode = MacroTile(
+      id = "app:code.desktop",
+      title = "VS Code",
+      subtitle = "Dev",
+      action = "app_launch",
+      iconKey = "app_dev",
+      position = 3,
+      enabled = true,
+      desktopId = "code.desktop",
+    )
+    val terminal = MacroTile(
+      id = "app:terminal.desktop",
+      title = "Terminal",
+      subtitle = "System",
+      action = "app_launch",
+      iconKey = "app_system",
+      position = 4,
+      enabled = true,
+      desktopId = "terminal.desktop",
+    )
+    tilesFlow.value = listOf(
+      MacroTile("macro-lock-screen", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
+      chrome,
+      MacroTile("slot-display", "Display", "Brightness", "open_display", "display", 2, true),
+      vscode,
+      terminal,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertEquals(
+      listOf("app:chrome.desktop", "app:code.desktop", "app:terminal.desktop"),
+      vm.uiState.value.pinnedApps.map { it.id },
+    )
+
+    vm.reorderPinnedApps(fromPinnedIndex = 0, toPinnedIndex = 2)
+    assertEquals(
+      listOf("app:code.desktop", "app:terminal.desktop", "app:chrome.desktop"),
+      vm.uiState.value.pinnedApps.map { it.id },
+    )
+    // Non-pinned slots stay in their original positions while pinned slots swap cleanly.
+    assertEquals(
+      listOf(
+        "macro-lock-screen",
+        "app:code.desktop",
+        "slot-display",
+        "app:terminal.desktop",
+        "app:chrome.desktop",
+      ),
+      vm.uiState.value.macroTiles.map { it.id },
+    )
+
+    advanceUntilIdle()
+    coVerify(exactly = 1) {
+      macroRepo.reorderMacroTiles(
+        listOf(
+          "macro-lock-screen",
+          "app:code.desktop",
+          "slot-display",
+          "app:terminal.desktop",
+          "app:chrome.desktop",
+        ),
+      )
+    }
+  }
+
+  @Test
+  fun clearSelectedBatteryDeviceResetsSelection() = runTest(testDispatcher) {
+    val laptop = BatteryDevice(
+      id = "upower:BAT0",
+      name = "Laptop",
+      category = "laptop",
+      connectionType = "internal",
+      isHostBattery = true,
+      percentage = 82,
+      powerState = BatteryPowerState.DISCHARGING,
+    )
+    batteryFlow.value = BatteryState(available = true, devices = listOf(laptop), synced = true)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.selectBatteryDevice(laptop.id)
+    assertEquals(laptop.id, vm.uiState.value.selectedBatteryDeviceId)
+
+    vm.clearSelectedBatteryDevice()
+    assertNull(vm.uiState.value.selectedBatteryDeviceId)
+  }
 }

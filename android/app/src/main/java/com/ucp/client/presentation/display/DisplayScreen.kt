@@ -10,8 +10,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -37,8 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -62,13 +62,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.NightLightState
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.UcpTactilePillSlider
+import com.ucp.client.presentation.common.ucpAmbientBackdrop
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlin.math.roundToInt
@@ -103,11 +106,15 @@ fun DisplayScreen(
   viewModel: DisplayViewModel = hiltViewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
-  val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
 
-  Scaffold(
-    containerColor = UcpColors.SlateBg,
-    topBar = {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .ucpAmbientBackdrop(),
+  ) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      topBar = {
       DisplayTopBar(
         displayCount = state.displayState.displays.size,
         isRefreshing = state.isRefreshing,
@@ -116,24 +123,89 @@ fun DisplayScreen(
       )
     },
   ) { innerPadding ->
-    Box(
+    BoxWithConstraints(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      val contentModifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 18.dp)
+      val isSideBySideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
+        maxWidth > maxHeight
 
-      if (isWideLayout) {
+      if (isSideBySideLayout) {
+        val leftScrollState = rememberScrollState()
+        val rightScrollState = rememberScrollState()
         Row(
-          modifier = contentModifier.padding(bottom = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(18.dp),
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Column(
+          Box(
             modifier = Modifier
               .weight(1.15f)
-              .verticalScroll(rememberScrollState()),
+              .fillMaxHeight(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(leftScrollState)
+                .padding(start = 18.dp, end = 16.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              QuickPresetsSection(
+                displayState = state.displayState,
+                onSelectPreset = viewModel::applyPreset,
+              )
+              BrightnessControlsSection(
+                displayState = state.displayState,
+                linkDisplays = state.linkDisplays,
+                onToggleLink = viewModel::toggleLinkDisplays,
+                onMasterChange = viewModel::onMasterBrightnessChange,
+                onMasterFinished = viewModel::onMasterBrightnessFinished,
+                onDisplayChange = viewModel::onDisplayBrightnessChange,
+                onDisplayFinished = viewModel::onDisplayBrightnessFinished,
+                onRefresh = viewModel::refresh,
+              )
+            }
+            UcpScrollbarOverlay(
+              scrollState = leftScrollState,
+              modifier = Modifier.align(Alignment.CenterEnd),
+            )
+          }
+
+          Box(
+            modifier = Modifier
+              .weight(0.85f)
+              .fillMaxHeight(),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rightScrollState)
+                .padding(start = 6.dp, end = 18.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              NightLightCard(
+                nightLight = state.displayState.nightLight,
+                onToggle = viewModel::toggleNightLight,
+                onTemperatureChange = viewModel::onNightLightTemperatureChange,
+                onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
+              )
+            }
+            UcpScrollbarOverlay(
+              scrollState = rightScrollState,
+              modifier = Modifier.align(Alignment.CenterEnd),
+            )
+          }
+        }
+      } else {
+        val portraitScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxSize()) {
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(portraitScrollState)
+              .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
             QuickPresetsSection(
@@ -150,14 +222,6 @@ fun DisplayScreen(
               onDisplayFinished = viewModel::onDisplayBrightnessFinished,
               onRefresh = viewModel::refresh,
             )
-          }
-
-          Column(
-            modifier = Modifier
-              .weight(0.85f)
-              .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
             NightLightCard(
               nightLight = state.displayState.nightLight,
               onToggle = viewModel::toggleNightLight,
@@ -165,33 +229,9 @@ fun DisplayScreen(
               onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
             )
           }
-        }
-      } else {
-        Column(
-          modifier = contentModifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 18.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-          QuickPresetsSection(
-            displayState = state.displayState,
-            onSelectPreset = viewModel::applyPreset,
-          )
-          BrightnessControlsSection(
-            displayState = state.displayState,
-            linkDisplays = state.linkDisplays,
-            onToggleLink = viewModel::toggleLinkDisplays,
-            onMasterChange = viewModel::onMasterBrightnessChange,
-            onMasterFinished = viewModel::onMasterBrightnessFinished,
-            onDisplayChange = viewModel::onDisplayBrightnessChange,
-            onDisplayFinished = viewModel::onDisplayBrightnessFinished,
-            onRefresh = viewModel::refresh,
-          )
-          NightLightCard(
-            nightLight = state.displayState.nightLight,
-            onToggle = viewModel::toggleNightLight,
-            onTemperatureChange = viewModel::onNightLightTemperatureChange,
-            onTemperatureFinished = viewModel::onNightLightTemperatureFinished,
+          UcpScrollbarOverlay(
+            scrollState = portraitScrollState,
+            modifier = Modifier.align(Alignment.CenterEnd),
           )
         }
       }
@@ -204,6 +244,7 @@ fun DisplayScreen(
           .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
       )
     }
+  }
   }
 }
 
@@ -544,12 +585,10 @@ private fun BrightnessSliderCard(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(22.dp))
-      .background(UcpColors.SlateSurface)
-      .border(
-        width = 1.dp,
-        color = if (available) UcpColors.UbuntuOrange.copy(alpha = 0.35f) else UcpColors.AmberPending.copy(alpha = 0.4f),
+      .ucpGlassSurface(
         shape = RoundedCornerShape(22.dp),
+        borderColor = if (available) null else UcpColors.AmberPending,
+        surfaceAlpha = 0.72f,
       )
       .padding(horizontal = 18.dp, vertical = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -605,26 +644,7 @@ private fun BrightnessSliderCard(
         )
       }
 
-      if (available) {
-        Box(
-          modifier = Modifier
-            .padding(start = 10.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(UcpColors.UbuntuOrange.copy(alpha = 0.16f))
-            .border(1.dp, UcpColors.UbuntuOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-          Text(
-            text = "$effectiveLevel%",
-            style = MaterialTheme.typography.labelLarge.copy(
-              fontFamily = UbuntuMonoFontFamily,
-              fontWeight = FontWeight.Bold,
-              letterSpacing = 0.5.sp,
-            ),
-            color = UcpColors.UbuntuCoral,
-          )
-        }
-      } else if (onRetry != null) {
+      if (!available && onRetry != null) {
         Row(
           modifier = Modifier
             .padding(start = 10.dp)
@@ -655,39 +675,42 @@ private fun BrightnessSliderCard(
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(UcpColors.UbuntuOrange.copy(alpha = 0.16f))
-            .border(1.dp, UcpColors.UbuntuOrange.copy(alpha = 0.45f), CircleShape),
+            .size(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(UcpColors.AccentBlue.copy(alpha = 0.16f)),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
             imageVector = brightnessIconFor(effectiveLevel),
             contentDescription = null,
-            tint = UcpColors.UbuntuCoral,
-            modifier = Modifier.size(22.dp),
+            tint = UcpColors.AccentSky,
+            modifier = Modifier.size(21.dp),
           )
         }
 
-        Slider(
+        UcpTactilePillSlider(
           value = localPosition,
+          valueRange = 0f..100f,
+          valueLabel = "$effectiveLevel%",
+          height = 46.dp,
+          cornerRadius = 14.dp,
+          onDragStateChanged = { isLocalDragging = it },
           onValueChange = { raw ->
             val clamped = raw.coerceIn(0f, 100f)
             val rounded = clamped.roundToInt()
             val wasDragging = isLocalDragging
-            isLocalDragging = true
             localPosition = clamped
             if (!wasDragging || rounded != lastEmitted) {
               lastEmitted = rounded
               onSliderChange(rounded)
             }
           },
-          onValueChangeFinished = {
-            val finalLevel = localPosition.roundToInt().coerceIn(0, 100)
+          onValueChangeFinished = { raw ->
+            val finalLevel = raw.coerceIn(0f, 100f).roundToInt()
             localPosition = finalLevel.toFloat()
             if (finalLevel != lastEmitted) {
               lastEmitted = finalLevel
@@ -696,13 +719,7 @@ private fun BrightnessSliderCard(
             isLocalDragging = false
             onSliderChangeFinished()
           },
-          valueRange = 0f..100f,
           modifier = Modifier.weight(1f),
-          colors = SliderDefaults.colors(
-            thumbColor = UcpColors.UbuntuCoral,
-            activeTrackColor = UcpColors.UbuntuOrange,
-            inactiveTrackColor = UcpColors.SlateSurfaceHigh,
-          ),
         )
       }
     }
@@ -833,12 +850,11 @@ private fun NightLightCard(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(22.dp))
-        .background(UcpColors.SlateSurface)
-        .border(
-          width = 1.dp,
-          color = if (nightLight.enabled) UcpColors.AmberPending.copy(alpha = 0.5f) else UcpColors.SlateBorder,
+        .ucpGlassSurface(
           shape = RoundedCornerShape(22.dp),
+          accentTint = if (nightLight.enabled) UcpColors.AmberPending else null,
+          borderColor = if (nightLight.enabled) UcpColors.AmberPending else null,
+          surfaceAlpha = 0.72f,
         )
         .padding(horizontal = 18.dp, vertical = 16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -915,42 +931,37 @@ private fun NightLightCard(
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Text(
-              text = "Color Temperature",
-              style = MaterialTheme.typography.labelMedium,
-              color = UcpColors.TextSecondary,
-            )
-            Text(
-              text = "${displayTemp}K",
-              style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = UbuntuMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-              ),
-              color = UcpColors.AmberPending,
-            )
-          }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Color Temperature",
+            style = MaterialTheme.typography.labelMedium,
+            color = UcpColors.TextSecondary,
+          )
 
-          Slider(
+          UcpTactilePillSlider(
             value = localTemp,
+            valueRange = minTemp.toFloat()..maxTemp.toFloat(),
+            valueLabel = "${displayTemp}K",
+            height = 46.dp,
+            cornerRadius = 14.dp,
+            activeColors = listOf(
+              UcpColors.AmberPending.copy(alpha = 0.88f),
+              Color(0xFFFBBF24),
+            ),
+            onDragStateChanged = { isLocalDragging = it },
             onValueChange = { raw ->
               val clamped = raw.coerceIn(minTemp.toFloat(), maxTemp.toFloat())
               val stepped = ((clamped / 50f).roundToInt() * 50).coerceIn(minTemp, maxTemp)
               val wasDragging = isLocalDragging
-              isLocalDragging = true
               localTemp = clamped
               if (!wasDragging || stepped != lastEmitted) {
                 lastEmitted = stepped
                 onTemperatureChange(stepped)
               }
             },
-            onValueChangeFinished = {
-              val finalTemp = ((localTemp / 50f).roundToInt() * 50).coerceIn(minTemp, maxTemp)
+            onValueChangeFinished = { raw ->
+              val finalTemp = ((raw.coerceIn(minTemp.toFloat(), maxTemp.toFloat()) / 50f).roundToInt() * 50)
+                .coerceIn(minTemp, maxTemp)
               localTemp = finalTemp.toFloat()
               if (finalTemp != lastEmitted) {
                 lastEmitted = finalTemp
@@ -959,12 +970,7 @@ private fun NightLightCard(
               isLocalDragging = false
               onTemperatureFinished()
             },
-            valueRange = minTemp.toFloat()..maxTemp.toFloat(),
-            colors = SliderDefaults.colors(
-              thumbColor = UcpColors.AmberPending,
-              activeTrackColor = UcpColors.AmberPending,
-              inactiveTrackColor = UcpColors.SlateSurfaceHigh,
-            ),
+            modifier = Modifier.fillMaxWidth(),
           )
 
           Row(

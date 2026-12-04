@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,6 +72,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 
@@ -91,20 +93,36 @@ fun MediaControlCard(
   onRetryUnavailable: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val borderColor = when {
-    !mediaState.available -> UcpColors.RoseError.copy(alpha = 0.4f)
-    mediaState.hasActivePlayer && mediaState.isPlaying -> UcpColors.UbuntuOrange.copy(alpha = 0.35f)
-    else -> UcpColors.SlateBorder
+  val isActive = mediaState.available && mediaState.hasActivePlayer
+  val cardShape = RoundedCornerShape(if (isActive) 22.dp else 18.dp)
+  val surfaceModifier = if (isActive) {
+    Modifier.ucpGlassSurface(
+      shape = cardShape,
+      accentTint = if (mediaState.isPlaying) UcpColors.AccentBlue else null,
+      borderColor = if (mediaState.isPlaying) UcpColors.AccentBlue else null,
+      surfaceAlpha = 0.68f,
+    )
+  } else {
+    val simpleBorder = if (!mediaState.available) {
+      UcpColors.RoseError.copy(alpha = 0.36f)
+    } else {
+      Color.White.copy(alpha = 0.06f)
+    }
+    Modifier
+      .clip(cardShape)
+      .background(UcpColors.SlateSurface)
+      .border(width = 1.dp, color = simpleBorder, shape = cardShape)
   }
 
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(22.dp))
-      .background(UcpColors.SlateSurface)
-      .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(22.dp))
+      .then(surfaceModifier)
       .animateContentSize()
-      .padding(horizontal = 18.dp, vertical = 14.dp),
+      .padding(
+        horizontal = 16.dp,
+        vertical = if (isActive) 14.dp else 11.dp,
+      ),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     when {
@@ -139,39 +157,39 @@ private fun MediaEmptyRow() {
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Box(
       modifier = Modifier
-        .size(40.dp)
-        .clip(RoundedCornerShape(12.dp))
-        .background(UcpColors.SlateBg)
-        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp)),
+        .size(32.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(UcpColors.SlateBg.copy(alpha = 0.75f)),
       contentAlignment = Alignment.Center,
     ) {
       Icon(
         imageVector = Icons.Rounded.MusicNote,
         contentDescription = null,
         tint = UcpColors.TextMuted,
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier.size(16.dp),
       )
     }
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = "No media playing",
-        style = MaterialTheme.typography.titleSmall,
-        color = UcpColors.TextSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = "Play audio or video on Ubuntu to control it here",
-        style = MaterialTheme.typography.bodySmall,
-        color = UcpColors.TextMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Text(
+      text = "No media playing",
+      style = MaterialTheme.typography.bodyMedium,
+      color = UcpColors.TextSecondary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
+    Text(
+      text = "Idle",
+      style = MaterialTheme.typography.labelSmall,
+      color = UcpColors.TextMuted,
+      modifier = Modifier
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.65f))
+        .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
   }
 }
 
@@ -180,51 +198,38 @@ private fun MediaUnavailableRow(onRetry: () -> Unit) {
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Row(
-      modifier = Modifier.weight(1f),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Box(
+      modifier = Modifier
+        .size(32.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(UcpColors.RoseError.copy(alpha = 0.12f)),
+      contentAlignment = Alignment.Center,
     ) {
-      Box(
-        modifier = Modifier
-          .size(40.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(UcpColors.SlateBg)
-          .border(1.dp, UcpColors.RoseError.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.MusicNote,
-          contentDescription = null,
-          tint = UcpColors.TextMuted,
-          modifier = Modifier.size(20.dp),
-        )
-      }
-      Column {
-        Text(
-          text = "Media Control",
-          style = MaterialTheme.typography.titleSmall,
-          color = UcpColors.TextPrimary,
-        )
-        Text(
-          text = "Media session unavailable",
-          style = MaterialTheme.typography.bodySmall,
-          color = UcpColors.RoseError,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+      Icon(
+        imageVector = Icons.Rounded.MusicNote,
+        contentDescription = null,
+        tint = UcpColors.RoseError,
+        modifier = Modifier.size(16.dp),
+      )
     }
+
+    Text(
+      text = "Media session unavailable",
+      style = MaterialTheme.typography.bodySmall,
+      color = UcpColors.RoseError,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
 
     Row(
       modifier = Modifier
         .clip(RoundedCornerShape(10.dp))
-        .background(UcpColors.SlateSurfaceHigh)
-        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(10.dp))
+        .background(UcpColors.SlateBg.copy(alpha = 0.85f))
         .clickable(onClick = onRetry)
-        .padding(horizontal = 10.dp, vertical = 6.dp),
+        .padding(horizontal = 10.dp, vertical = 5.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -232,7 +237,7 @@ private fun MediaUnavailableRow(onRetry: () -> Unit) {
         imageVector = Icons.Rounded.Refresh,
         contentDescription = "Retry media sync",
         tint = UcpColors.TextPrimary,
-        modifier = Modifier.size(15.dp),
+        modifier = Modifier.size(14.dp),
       )
       Text(
         text = "Retry",
@@ -260,7 +265,7 @@ private fun ActiveMediaContent(
 ) {
   val haptics = LocalHapticFeedback.current
 
-  // Row 1: Compact Album Artwork (with pooled seek overlay) + Source/Switcher Chip above Title/Artist
+  // Row 1: Album Artwork (with pooled seek overlay) + Title/Artist + Source/Switcher Chip on right
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -277,59 +282,59 @@ private fun ActiveMediaContent(
       onUrlLoadFailed = onArtworkUrlLoadFailed,
     )
 
-    Column(
-      modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      PlayerSourceBadge(
-        mediaState = mediaState,
-        onSelectPlayer = onSelectPlayer,
-      )
-
-      val displayTitle = mediaState.title.ifBlank {
-        mediaState.playerName.ifBlank { "Unknown media" }
-      }
-      val displaySubtitle = when {
-        mediaState.artist.isNotBlank() -> mediaState.artist
-        mediaState.album.isNotBlank() -> mediaState.album
-        mediaState.playerName.isNotBlank() && mediaState.playerName != displayTitle -> mediaState.playerName
-        else -> when (mediaState.playbackStatus) {
-          MediaPlaybackStatus.PLAYING -> "Playing"
-          MediaPlaybackStatus.PAUSED -> "Paused"
-          MediaPlaybackStatus.STOPPED -> "Stopped"
-        }
-      }
-
-      AnimatedContent(
-        targetState = displayTitle to displaySubtitle,
-        transitionSpec = {
-          fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(180))
-        },
-        label = "media-metadata-crossfade",
-      ) { (titleText, subtitleText) ->
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(
-            text = titleText,
-            style = MaterialTheme.typography.titleMedium,
-            color = UcpColors.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = subtitleText,
-            style = MaterialTheme.typography.bodySmall,
-            color = UcpColors.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+    val displayTitle = mediaState.title.ifBlank {
+      mediaState.playerName.ifBlank { "Unknown media" }
+    }
+    val displaySubtitle = when {
+      mediaState.artist.isNotBlank() -> mediaState.artist
+      mediaState.album.isNotBlank() -> mediaState.album
+      mediaState.playerName.isNotBlank() && mediaState.playerName != displayTitle -> mediaState.playerName
+      else -> when (mediaState.playbackStatus) {
+        MediaPlaybackStatus.PLAYING -> "Playing"
+        MediaPlaybackStatus.PAUSED -> "Paused"
+        MediaPlaybackStatus.STOPPED -> "Stopped"
       }
     }
+
+    AnimatedContent(
+      targetState = displayTitle to displaySubtitle,
+      transitionSpec = {
+        fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(180))
+      },
+      modifier = Modifier.weight(1f),
+      label = "media-metadata-crossfade",
+    ) { (titleText, subtitleText) ->
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = titleText,
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = subtitleText,
+          style = MaterialTheme.typography.bodySmall,
+          color = UcpColors.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+
+    PlayerSourceBadge(
+      mediaState = mediaState,
+      onSelectPlayer = onSelectPlayer,
+    )
   }
 
   // Row 2: Compact Playback Controls (hide -10s/+10s when CanSeek = false)
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(16.dp))
+      .background(UcpColors.SlateBg.copy(alpha = 0.45f))
+      .padding(horizontal = 6.dp, vertical = 6.dp),
     horizontalArrangement = Arrangement.SpaceEvenly,
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -366,9 +371,13 @@ private fun ActiveMediaContent(
         .clip(CircleShape)
         .background(
           if (playPauseEnabled) {
-            UcpColors.UbuntuOrange
+            Brush.linearGradient(
+              colors = listOf(UcpColors.UbuntuOrange, UcpColors.UbuntuCoral),
+            )
           } else {
-            UcpColors.SlateSurfaceHigh
+            Brush.linearGradient(
+              colors = listOf(UcpColors.SlateSurfaceHigh, UcpColors.SlateSurfaceHigh),
+            )
           },
         )
         .clickable(enabled = playPauseEnabled) {
@@ -389,7 +398,7 @@ private fun ActiveMediaContent(
         Icon(
           imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
           contentDescription = if (playing) "Pause" else "Play",
-          tint = UcpColors.TextPrimary,
+          tint = Color.White,
           modifier = Modifier.size(26.dp),
         )
       }
@@ -472,15 +481,16 @@ private fun MediaArtworkThumbnail(
     }
   }
 
+  val shape = RoundedCornerShape(15.dp)
   Box(
     modifier = Modifier
-      .size(56.dp)
-      .clip(RoundedCornerShape(14.dp))
+      .size(58.dp)
+      .clip(shape)
       .background(UcpColors.SlateBg)
       .border(
         width = 1.dp,
-        color = if (isSeekOverlayVisible) UcpColors.UbuntuCoral.copy(alpha = 0.8f) else UcpColors.SlateBorder,
-        shape = RoundedCornerShape(14.dp),
+        color = if (isSeekOverlayVisible) UcpColors.UbuntuCoral.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.08f),
+        shape = shape,
       ),
     contentAlignment = Alignment.Center,
   ) {
@@ -602,21 +612,18 @@ private fun PlayerSourceBadge(
   Box {
     Row(
       modifier = Modifier
-        .clip(RoundedCornerShape(10.dp))
-        .background(UcpColors.SlateBg)
-        .border(
-          width = 1.dp,
-          color = if (hasMultiple) UcpColors.UbuntuOrange.copy(alpha = 0.4f) else UcpColors.SlateBorder,
-          shape = RoundedCornerShape(10.dp),
-        )
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.72f))
         .then(
           if (hasMultiple) {
-            Modifier.clickable { menuExpanded = true }
+            Modifier
+              .border(1.dp, UcpColors.UbuntuOrange.copy(alpha = 0.35f), CircleShape)
+              .clickable { menuExpanded = true }
           } else {
             Modifier
           },
         )
-        .padding(horizontal = 8.dp, vertical = 5.dp),
+        .padding(horizontal = 8.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -632,7 +639,7 @@ private fun PlayerSourceBadge(
         color = UcpColors.TextSecondary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.widthIn(max = 180.dp),
+        modifier = Modifier.widthIn(max = 112.dp),
       )
       if (hasMultiple) {
         Icon(
@@ -713,7 +720,7 @@ private fun MediaActionButton(
       .size(40.dp)
       .clip(CircleShape)
       .clickable(enabled = enabled, onClick = onClick)
-      .alpha(if (enabled) 1f else 0.32f),
+      .alpha(if (enabled) 1f else 0.30f),
     contentAlignment = Alignment.Center,
   ) {
     Icon(

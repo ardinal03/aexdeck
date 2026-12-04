@@ -8,7 +8,7 @@ The component must operate independently of Volume Control and provide playback 
 
 Architecture:
 - **Ubuntu Host (Go):** Native MPRIS over D-Bus engine (`github.com/godbus/dbus/v5`) and real-time `media_state` broadcaster over `ucp-1`.
-- **Android Client (Jetpack Compose):** Dedicated `MediaControlCard` positioned directly below `VolumeControlCard` on the Dashboard, styled with the existing dark `UcpColors` theme (no GTK3 desktop widget).
+- **Android Client (Jetpack Compose):** Dedicated `MediaControlCard` positioned below the 2-Column Staggered Bento block on the Dashboard (see `docs/dashboard-redesign-spec.md`), styled with subtle frosted glass (`ucpGlassSurface`) when active and collapsing into a slim single-line simple tonal bar when idle (no GTK3 desktop widget).
 
 ## 2. UI Design
 
@@ -31,12 +31,13 @@ Create a compact media player interface with the following elements:
 - Deferred for now (removed until a better tracking mechanism is chosen); keep the card compact with metadata, artwork, and playback controls.
 
 ### Design Requirements
-- Place `MediaControlCard` directly below `VolumeControlCard` with full width (`fillMaxWidth()`).
-- In Portrait, use unified vertical scrolling (Telemetry → System Volume → Media Control → Macro Deck) so both cards remain full-width without cramping the Macro Grid; in Landscape/Wide, make the left column scrollable to avoid vertical clipping.
+- Place `MediaControlCard` below the 2-Column Staggered Bento block with full width (`fillMaxWidth()`), so idle ↔ active height changes never shift Volume or Bento controls above.
+- In Portrait (`maxHeight >= maxWidth`, phones & portrait tablets), use unified vertical scrolling (Volume → 2-Col Staggered Bento → Media Control → Pinned Apps); in Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`), place inside the scrollable left pane.
+- Row 1 lays out `[Album Artwork (58.dp)]` + `[Title / Artist (weight 1f)]` + `[PlayerSourceBadge pill aligned on the right (widthIn(max = 112.dp))]`.
 - Remove the obsolete `"Media Deck (Coming soon)"` placeholder tile from the Macro Deck.
-- Keep album artwork compact.
-- Make Play/Pause the primary control.
-- Use subtle icons and consistent spacing matching the existing dark `UcpColors` theme.
+- Keep album artwork compact with animated crossfade and retained painter during transitions.
+- Make Play/Pause the primary control (`AccentBlue → AccentSky` circular button).
+- Use subtle icons and consistent spacing matching the Soft Blue dark glass `UcpColors` theme.
 - Avoid unnecessary decorative elements.
 - Truncate long titles gracefully.
 
@@ -73,7 +74,7 @@ Default interval:
 Behavior:
 - Rewind must not seek below zero.
 - Forward must not exceed the media duration.
-- Use the MPRIS `Seek(offset)` method.
+- Prefer MPRIS `SetPosition(trackId, targetPos)` when a valid track ID & position are present (preventing browser seek offset clamping), falling back to `Seek(offset)`.
 - Hide both controls when `CanSeek = false`.
 - **Tap Pooling (Trailing Debounce — 380ms):**
   - Rapid consecutive taps accumulate into a single relative offset (e.g., 3x `+10s` → single `Seek(+30s)` after 380ms of inactivity) to avoid repeated player rebuffering.
@@ -117,7 +118,7 @@ When multiple media sessions are available:
 - Prioritize the currently playing session.
 - If no session is playing, select the most recently active available session.
 - Keep the selected session consistent until another session becomes the active playback source.
-- Provide a minimal player switcher chip on the Media Card **only when more than one player is active**, allowing manual selection via `media_select_player`.
+- Always display a compact `PlayerSourceBadge` pill on the right of Row 1 (`widthIn(max = 112.dp)`) showing playback status dot and active player name; when more than one player is active, show count + dropdown chevron (`Player · N ▾`) allowing manual selection via `media_select_player`.
 - Never send commands to multiple players simultaneously.
 - Handle player termination gracefully.
 - Automatically select another available session when the current session disappears.

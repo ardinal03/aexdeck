@@ -36,7 +36,7 @@ Current state across all Android screens:
 
 ### Included Screens & Triggers
 - **`DashboardScreen`** (`DashboardViewModel`):
-  - Initial state starts **empty (`null` / `""`)** — the green host status pill in the TopBar already communicates active connection; no redundant `"Connected"` toast on open.
+  - Initial state starts **empty (`null` / `""`)** — the green host status dot in the Unified Top Header already communicates active connection; no redundant `"Connected"` toast on open.
   - All transient macro/action/media/volume/ping feedback and errors show via the floating banner and auto-dismiss.
 - **`AppsScreen`** (`AppsViewModel`):
   - App launch (`"Launched ..."`), pin/unpin (`"Pinned ..."` / `"Unpinned ..."`), refresh summary (`"Found N Ubuntu apps"`), and non-empty refresh errors (`catalog.apps.isNotEmpty()`) show via the floating banner and auto-dismiss.
@@ -82,7 +82,7 @@ Current state across all Android screens:
 | Severity | Background | Border | Leading Indicator | Text Color |
 |---|---|---|---|---|
 | `SUCCESS` | `UcpColors.SlateSurfaceHigh` | `UcpColors.EmeraldConnected.copy(alpha = 0.45f)` | `Icons.Rounded.CheckCircle` or `8.dp` `EmeraldConnected` dot | `UcpColors.TextPrimary` |
-| `INFO` | `UcpColors.SlateSurfaceHigh` | `UcpColors.SlateBorder` | `8.dp` `UcpColors.UbuntuCoral` dot | `UcpColors.TextPrimary` |
+| `INFO` | `UcpColors.SlateSurfaceHigh` | `UcpColors.SlateBorder` | `8.dp` `UcpColors.AccentSky` (`UbuntuCoral` alias) dot | `UcpColors.TextPrimary` |
 | `ERROR` | `UcpColors.RoseError.copy(alpha = 0.16f)` (layered over `SlateSurface` so opaque over scrolled cards) | `UcpColors.RoseError.copy(alpha = 0.55f)` | `Icons.Rounded.WarningAmber` (`RoseError`) | `UcpColors.TextPrimary` |
 
 - Trailing **`×` (`Icons.Rounded.Close`)** icon button (`32.dp` touch target) with `contentDescription = "Dismiss notification"` to close immediately.

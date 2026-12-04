@@ -82,8 +82,14 @@ data class DashboardUiState(
   val lastMessage: String = "",
   val banner: InAppBanner? = null,
 ) {
+  val pinnedApps: List<MacroTile>
+    get() = macroTiles.filter { it.isPinnedApp }
+
   val hasPinnedApps: Boolean
     get() = macroTiles.any { it.isPinnedApp }
+
+  val isLockScreenExecuting: Boolean
+    get() = executingTileId == DashboardViewModel.LOCK_SCREEN_TILE_ID
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -408,6 +414,12 @@ class DashboardViewModel @Inject constructor(
     }
   }
 
+  fun clearSelectedBatteryDevice() {
+    if (_uiState.value.selectedBatteryDeviceId != null) {
+      _uiState.update { it.copy(selectedBatteryDeviceId = null) }
+    }
+  }
+
   fun refreshBattery() {
     if (_uiState.value.isRefreshingBattery) return
     viewModelScope.launch {
@@ -576,6 +588,22 @@ class DashboardViewModel @Inject constructor(
     }
   }
 
+  fun lockScreen() {
+    val existing = _uiState.value.macroTiles.firstOrNull {
+      it.action == LOCK_SCREEN_ACTION || it.id == LOCK_SCREEN_TILE_ID
+    }
+    val tile = existing ?: MacroTile(
+      id = LOCK_SCREEN_TILE_ID,
+      title = "Lock Screen",
+      subtitle = "Instant Ubuntu lock",
+      action = LOCK_SCREEN_ACTION,
+      iconKey = "lock",
+      position = 0,
+      enabled = true,
+    )
+    executeTile(tile)
+  }
+
   fun executeTile(tile: MacroTile) {
     if (!tile.enabled || tile.action.isBlank()) {
       bannerController.show(
@@ -622,7 +650,32 @@ class DashboardViewModel @Inject constructor(
     if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
     val moved = current.removeAt(fromIndex)
     current.add(toIndex, moved)
-    val reindexed = current.mapIndexed { idx, tile -> tile.copy(position = idx) }
+    commitReorderedTiles(current)
+  }
+
+  fun reorderPinnedApps(fromPinnedIndex: Int, toPinnedIndex: Int) {
+    val current = _uiState.value.macroTiles
+    val pinnedIndices = current.indices.filter { current[it].isPinnedApp }
+    if (
+      fromPinnedIndex !in pinnedIndices.indices ||
+      toPinnedIndex !in pinnedIndices.indices ||
+      fromPinnedIndex == toPinnedIndex
+    ) {
+      return
+    }
+    val pinnedList = pinnedIndices.map { current[it] }.toMutableList()
+    val moved = pinnedList.removeAt(fromPinnedIndex)
+    pinnedList.add(toPinnedIndex, moved)
+
+    val merged = current.toMutableList()
+    pinnedIndices.forEachIndexed { idx, fullIdx ->
+      merged[fullIdx] = pinnedList[idx]
+    }
+    commitReorderedTiles(merged)
+  }
+
+  private fun commitReorderedTiles(ordered: List<MacroTile>) {
+    val reindexed = ordered.mapIndexed { idx, tile -> tile.copy(position = idx) }
     val orderedIds = reindexed.map { it.id }
     expectedReorderedTileIds = orderedIds
     _uiState.update { it.copy(macroTiles = reindexed.toImmutableList()) }
@@ -1134,8 +1187,10 @@ class DashboardViewModel @Inject constructor(
     interactionGeneration++
   }
 
-  private companion object {
-    const val VOLUME_MIN_DISPATCH_INTERVAL_MS = 25L
+  companion object {
+    const val LOCK_SCREEN_TILE_ID = "macro-lock-screen"
+    const val LOCK_SCREEN_ACTION = "lock_screen"
+    private const val VOLUME_MIN_DISPATCH_INTERVAL_MS = 25L
     const val VOLUME_SETTLE_GRACE_MS = 220L
     const val DEFAULT_FALLBACK_VOLUME = 50
     const val MEDIA_SEEK_STEP_SECONDS = 10

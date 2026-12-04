@@ -6,9 +6,9 @@ Implement an **Audio Studio & Mic Control** feature in Ubuntu Control Panel to t
 
 Architecture:
 - **Ubuntu Host (Go):** Event-driven `AudioController` backed by `pactl --format=json` and `pactl subscribe` (zero background polling), exposing available audio outputs (sinks), microphones (sources), active microphone consumers (`source-outputs`), and per-application playback streams (`sink-inputs`), pushing real-time `audio_state` updates over `ucp-1` alongside backward-compatible `volume_state`.
-- **Android Client (Jetpack Compose):** Uses a **Hybrid** UX model:
-  1. Upgrades `VolumeControlCard` on `DashboardScreen` with a **1-tap Mic Mute** toggle button (synced with GNOME Quick Settings, highlighting active recording state) and a clickable output chip / **Mixer** button that navigates to `AudioScreen`.
-  2. Adds a dedicated full-screen **`AudioScreen`** (`AudioRoute`) with Output Device switching, Microphone Input switching + Gain slider (`0–100%`) + live "Mic in use" indicator, and a Per-App Volume Mixer with independent stream volume, mute, and per-stream output routing.
+- **Android Client (Jetpack Compose):** Uses a **Hybrid** UX model (updated by `docs/dashboard-redesign-spec.md`):
+  1. Integrates clickable output sink selection & a trailing **Audio Studio (`Tune`)** button inside the redesigned `VolumeControlCard` (subtle glass + thick tactile pill-slider), and elevates **1-tap Mic Mute** into a dedicated Bento Quick Action tile (`QuickActionsBentoRow`, beside `Lock`, syncing with GNOME Quick Settings and highlighting active recording state).
+  2. Adds a dedicated full-screen **`AudioScreen`** (`AudioRoute`) styled with `ucpGridBackdrop`, selective `ucpGlassSurface` section cards, `UcpScrollbarOverlay`, Output Device switching, Microphone Input switching + Gain slider (`0–100%`) + live "Mic in use" indicator, and a Per-App Volume Mixer with independent stream volume, mute, and per-stream output routing.
 
 ---
 
@@ -69,17 +69,17 @@ Audited directly on the target Ubuntu host (`PipeWire` via `pactl --format=json`
 
 ## 4. UI & Navigation Design (Android Client)
 
-### 4.1 Dashboard (`VolumeControlCard`)
-- **Header Row:**
-  - Left: `"System Volume"` title + clickable active output chip (`SpeakerGroup` icon + active sink friendly name + subtle chevron) → opens `AudioScreen`.
-  - Right:
-    - Compact **Mic Mute** toggle button (`36.dp` rounded pill/circle):
-      - Muted: `RoseError` tint + `Icons.Rounded.MicOff`.
-      - Unmuted + `micInUse`: `EmeraldConnected` subtle border/dot + `Icons.Rounded.Mic`.
-      - Unmuted idle: `SlateBg` + `Icons.Rounded.Mic`.
-    - Compact **Mixer** icon button (`Icons.Rounded.Tune`) → opens `AudioScreen`.
-    - Existing master volume percentage badge (`65%` / `MUTED`).
-- Keep `PortraitDashboardGrid` `headerItemCount = 5` unchanged (no extra top-level grid items added).
+### 4.1 Dashboard Integration (`VolumeControlCard` & `QuickActionsBentoRow`)
+- **`VolumeControlCard` Header Row:**
+  - Left: Clickable active output sink row (`SpeakerGroup` icon + active sink friendly name + `ChevronRight`) → opens `AudioScreen`.
+  - Right: Compact `32.dp` **Audio Studio** squircle button (`Icons.Rounded.Tune`) → opens `AudioScreen` (or `Retry` pill when unavailable).
+  - Below: Dedicated `48.dp` Mute squircle + thick tactile horizontal pill-slider (`TactileVolumePillSlider`) with embedded percentage / `MUTED` readout.
+- **Dedicated Mic Mute Bento Tile (`QuickActionsBentoRow`):**
+  - Placed side-by-side with `Lock` in the right lane of the 2-Column Staggered Bento block (clean simple tonal surface, height `78.dp`):
+    - Muted: `RoseError` tint + `Icons.Rounded.MicOff` (`"Muted"`).
+    - Unmuted + `micInUse`: `EmeraldConnected` tint/border + live status dot + `Icons.Rounded.Mic` (`"Mic"`).
+    - Unmuted idle: neutral `SlateSurface` + `Icons.Rounded.Mic` (`"Mic"`).
+    - Fallback when `!audioState.synced || !audioState.micAvailable`: renders an **`Audio`** shortcut tile (`Icons.Rounded.Tune` → `AudioScreen`) to keep the 2-tile row balanced.
 
 ### 4.2 Navigation (`UcpNavHost`)
 - Add `@Serializable data object AudioRoute` alongside `DashboardRoute`, `DisplayRoute`, and `AppsRoute`.
@@ -87,9 +87,10 @@ Audited directly on the target Ubuntu host (`PipeWire` via `pactl --format=json`
 
 ### 4.3 Dedicated `AudioScreen`
 - **Top Bar:** Back button (`ArrowBack`), `"Audio Studio"` title + concise subtitle (e.g., `"4 outputs · 1 active app"`), and trailing **Refresh** icon button (`audio_refresh`).
-- **Responsive Layout:**
-  - Portrait (`Compact`): Single vertical `LazyColumn` / scrollable column (`Output Devices` → `Microphone` → `App Volume Mixer`).
-  - Landscape / Wide: 2-column layout (Left: `Output Devices` + `Microphone`; Right: `App Volume Mixer` + status banner).
+- **Visual Language & Responsive Layout:**
+  - Uses `Modifier.ucpGridBackdrop()`, selective `ucpGlassSurface` on the 3 primary section cards (`Output Devices`, `Microphone`, `App Volume Mixer`), simple tonal inner rows, and `UcpScrollbarOverlay(scrollState)` on every scroll container.
+  - Portrait (`maxHeight >= maxWidth`, phones & portrait tablets): Single vertical scrollable column (`Output Devices` → `Microphone` → `App Volume Mixer`).
+  - Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`): 2-column split (Left: `Output Devices` + `Microphone`; Right: `App Volume Mixer`) with independent scrollbars.
 - **Per-App Output Picker:**
   - Each app stream card displays a compact pill showing its current output name (e.g., `USB PnP Audio` ▾). Tapping opens a clean `DropdownMenu` listing all available output sinks; selecting a sink dispatches `audio_move_app_sink`.
 - **Slider Ergonomics (Anti-Jitter):**

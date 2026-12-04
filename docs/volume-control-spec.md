@@ -4,7 +4,8 @@
 Implement a volume control component using a slider that allows users to adjust system audio volume, monitor the current volume level, and toggle mute/unmute directly.
 
 ## 2. Volume Slider
-- Use a slider with a range of `0–100`.
+- Use a custom thick tactile horizontal pill-slider (`TactileVolumePillSlider`, `48.dp` height, `RoundedCornerShape(15.dp)`, Soft Periwinkle Blue gradient fill `AccentBlue → AccentSky`) with range `0–100`, supporting both horizontal drag and tap-to-set without conflicting with vertical screen scrolling.
+- Pair with a dedicated leading mute squircle button (`48.dp`) and embedded high-contrast monospace percentage / `MUTED` readout on the trailing edge of the pill.
 - Apply volume changes to the Ubuntu audio system in real time.
 - Display the current volume percentage.
 - Keep the slider synchronized with external system volume changes.
@@ -47,15 +48,15 @@ The volume icon must also function as a mute toggle:
 - Handle audio output device changes (speakers, headphones, HDMI, etc.).
 
 ## 7. Acceptance Criteria
-- [ ] Slider adjusts system volume in real time.
-- [ ] Volume `0` automatically activates mute.
-- [ ] Volume above `0` automatically deactivates mute.
-- [ ] Icon changes according to the current volume level.
-- [ ] Clicking the icon toggles mute/unmute.
-- [ ] Unmuting restores the previous volume.
-- [ ] External volume changes are synchronized with the UI.
-- [ ] Audio output device changes are handled correctly.
-- [ ] No application crash when the audio service is unavailable.
+- [x] Slider adjusts system volume in real time.
+- [x] Volume `0` automatically activates mute.
+- [x] Volume above `0` automatically deactivates mute.
+- [x] Icon changes according to the current volume level.
+- [x] Clicking the icon toggles mute/unmute.
+- [x] Unmuting restores the previous volume.
+- [x] External volume changes are synchronized with the UI.
+- [x] Audio output device changes are handled correctly.
+- [x] No application crash when the audio service is unavailable.
 
 ## 8. Implementation Notes
 Treat `volume level` and `mute state` as separate internal system properties.

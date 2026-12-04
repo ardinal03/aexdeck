@@ -9,16 +9,18 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -30,17 +32,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DisplaySettings
-import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NetworkPing
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,31 +54,36 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.presentation.apps.NativeAppIconBox
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.ucpAmbientBackdrop
+import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import sh.calvin.reorderable.ReorderableItem
@@ -90,189 +101,99 @@ fun DashboardScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val connected = state.connectionState as? ConnectionState.Connected
-  val isWideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact
-  val handleTileClick: (MacroTile) -> Unit = { tile ->
+  var showBatterySheet by rememberSaveable { mutableStateOf(false) }
+
+  LaunchedEffect(state.connectionState) {
+    if (state.connectionState !is ConnectionState.Connected) {
+      showBatterySheet = false
+    }
+  }
+
+  val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
+
+  val handlePinnedAppClick: (MacroTile) -> Unit = { tile ->
     if (state.isEditDeckMode) {
-      if (tile.isPinnedApp) {
-        viewModel.unpinTile(tile)
-      }
-    } else if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_DISPLAY || tile.id == UcpDatabase.DISPLAY_TILE_ID)) {
-      viewModel.exitEditDeckMode()
-      onOpenDisplay()
-    } else if (tile.enabled && (tile.action == UcpDatabase.ACTION_OPEN_APPS || tile.id == UcpDatabase.APPS_TILE_ID)) {
-      viewModel.exitEditDeckMode()
-      onOpenApps()
+      viewModel.unpinTile(tile)
     } else {
       viewModel.executeTile(tile)
     }
   }
 
-  Scaffold(
-    containerColor = UcpColors.SlateBg,
-    topBar = {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .statusBarsPadding()
-          .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text(
-          text = "Macropad",
-          style = MaterialTheme.typography.headlineSmall,
-          color = UcpColors.TextPrimary,
-        )
-
-        Row(
-          modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(UcpColors.SlateSurface)
-            .border(1.dp, UcpColors.EmeraldConnected.copy(alpha = 0.55f), RoundedCornerShape(50))
-            .clickable(onClick = onOpenPairingManage)
-            .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-          Box(
-            modifier = Modifier
-              .size(8.dp)
-              .clip(CircleShape)
-              .background(UcpColors.EmeraldConnected),
-          )
-          Text(
-            text = connected?.host?.name ?: "Ubuntu",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = UcpColors.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 150.dp),
-          )
-          Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = "Manage connection",
-            tint = UcpColors.TextSecondary,
-            modifier = Modifier.size(16.dp),
-          )
-        }
+  val openBatterySheet: (String?) -> Unit = { deviceId ->
+    if (deviceId != null) {
+      if (state.selectedBatteryDeviceId != deviceId) {
+        viewModel.selectBatteryDevice(deviceId)
       }
+    } else {
+      viewModel.clearSelectedBatteryDevice()
+    }
+    showBatterySheet = true
+  }
+
+  val navigateToDisplay: () -> Unit = {
+    viewModel.exitEditDeckMode()
+    onOpenDisplay()
+  }
+
+  val navigateToApps: () -> Unit = {
+    viewModel.exitEditDeckMode()
+    onOpenApps()
+  }
+
+  val navigateToAudio: () -> Unit = {
+    viewModel.exitEditDeckMode()
+    onOpenAudio()
+  }
+
+  val handleDisconnect: () -> Unit = {
+    showBatterySheet = false
+    onManualDisconnect()
+    viewModel.disconnect()
+  }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .ucpAmbientBackdrop(),
+  ) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      topBar = {
+      DashboardUnifiedTopBar(
+        hostName = connected?.host?.name ?: "Ubuntu",
+        hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
+        lastPingMs = state.lastPingMs,
+        onOpenPairingManage = {
+          viewModel.exitEditDeckMode()
+          onOpenPairingManage()
+        },
+        onPing = viewModel::ping,
+        onDisconnect = handleDisconnect,
+      )
     },
   ) { innerPadding ->
-    Box(
+    BoxWithConstraints(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      val contentModifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 18.dp)
+      val isSideBySideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
+        maxWidth > maxHeight
+      val portraitPinnedColumns = if (windowWidthSizeClass != WindowWidthSizeClass.Compact) 4 else 3
 
-      if (isWideLayout) {
-        // Landscape / Tablet Stream-Deck layout: scrollable left telemetry + volume + media column, right 3-column key deck
-        Row(
-          modifier = contentModifier.padding(bottom = 14.dp),
-          horizontalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-          Column(
-            modifier = Modifier.weight(0.95f),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            SystemControlHeader()
-            Column(
-              modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-              TelemetryBar(
-                hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
-                lastPingMs = state.lastPingMs,
-                onPing = viewModel::ping,
-                onDisconnect = {
-                  onManualDisconnect()
-                  viewModel.disconnect()
-                },
-              )
-              PeripheralBatteryCard(
-                batteryState = state.batteryState,
-                selectedDeviceId = state.selectedBatteryDeviceId,
-                isRefreshing = state.isRefreshingBattery,
-                onSelectDevice = viewModel::selectBatteryDevice,
-                onRefresh = viewModel::refreshBattery,
-              )
-              VolumeControlCard(
-                volumeState = state.volumeState,
-                audioState = state.audioState,
-                isDraggingVolume = state.isDraggingVolume,
-                onSliderChange = viewModel::onVolumeSliderChange,
-                onSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
-                onToggleMute = viewModel::toggleVolumeMute,
-                onToggleMicMute = viewModel::toggleMicMute,
-                onOpenAudioStudio = {
-                  viewModel.exitEditDeckMode()
-                  onOpenAudio()
-                },
-                onRetryUnavailable = viewModel::refreshVolume,
-              )
-              MediaControlCard(
-                mediaState = state.mediaState,
-                artworkBytes = state.mediaArtworkBytes,
-                artworkBytesId = state.mediaArtworkBytesId,
-                pendingSeekSeconds = state.pendingMediaSeekSeconds,
-                seekPulseKey = state.mediaSeekPulseKey,
-                onTogglePlayPause = viewModel::toggleMediaPlayPause,
-                onPrevious = viewModel::mediaPrevious,
-                onNext = viewModel::mediaNext,
-                onRewind10s = viewModel::mediaRewind10s,
-                onForward10s = viewModel::mediaForward10s,
-                onSelectPlayer = viewModel::selectMediaPlayer,
-                onArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
-                onRetryUnavailable = viewModel::refreshMedia,
-              )
-            }
-          }
-
-          Column(
-            modifier = Modifier.weight(1.35f),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            DeckHeader(
-              hasPinnedApps = state.hasPinnedApps,
-              isEditMode = state.isEditDeckMode,
-              onToggleEditMode = viewModel::toggleEditDeckMode,
-            )
-            ReorderableMacroGrid(
-              tiles = state.macroTiles,
-              appIconBytesById = state.appIconBytesById,
-              columns = 3,
-              executingTileId = state.executingTileId,
-              isEditMode = state.isEditDeckMode,
-              onExecute = handleTileClick,
-              onReorder = viewModel::reorderTiles,
-              modifier = Modifier.weight(1f),
-            )
-          }
-        }
-      } else {
-        // Portrait compact layout: unified scroll (telemetry -> full-width volume -> full-width media -> 2-col macro grid)
-        PortraitDashboardGrid(
+      if (isSideBySideLayout) {
+        LandscapeDashboardContent(
           state = state,
-          hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
-          onPing = viewModel::ping,
-          onDisconnect = {
-            onManualDisconnect()
-            viewModel.disconnect()
-          },
-          onSelectBatteryDevice = viewModel::selectBatteryDevice,
+          pinnedApps = pinnedApps,
+          onOpenBatterySheet = openBatterySheet,
           onRefreshBattery = viewModel::refreshBattery,
+          onOpenDisplay = navigateToDisplay,
+          onLockScreen = viewModel::lockScreen,
+          onToggleMicMute = viewModel::toggleMicMute,
+          onOpenAudioStudio = navigateToAudio,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
           onToggleVolumeMute = viewModel::toggleVolumeMute,
-          onToggleMicMute = viewModel::toggleMicMute,
-          onOpenAudioStudio = {
-            viewModel.exitEditDeckMode()
-            onOpenAudio()
-          },
           onRetryVolumeUnavailable = viewModel::refreshVolume,
           onToggleMediaPlayPause = viewModel::toggleMediaPlayPause,
           onMediaPrevious = viewModel::mediaPrevious,
@@ -282,10 +203,38 @@ fun DashboardScreen(
           onSelectMediaPlayer = viewModel::selectMediaPlayer,
           onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
           onRetryMediaUnavailable = viewModel::refreshMedia,
-          onExecuteTile = handleTileClick,
-          onReorderTiles = viewModel::reorderTiles,
+          onOpenApps = navigateToApps,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
-          modifier = contentModifier,
+          onPinnedAppClick = handlePinnedAppClick,
+          onReorderPinnedApps = viewModel::reorderPinnedApps,
+        )
+      } else {
+        PortraitDashboardContent(
+          state = state,
+          pinnedApps = pinnedApps,
+          pinnedColumns = portraitPinnedColumns,
+          onOpenBatterySheet = openBatterySheet,
+          onRefreshBattery = viewModel::refreshBattery,
+          onOpenDisplay = navigateToDisplay,
+          onLockScreen = viewModel::lockScreen,
+          onToggleMicMute = viewModel::toggleMicMute,
+          onOpenAudioStudio = navigateToAudio,
+          onVolumeSliderChange = viewModel::onVolumeSliderChange,
+          onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
+          onToggleVolumeMute = viewModel::toggleVolumeMute,
+          onRetryVolumeUnavailable = viewModel::refreshVolume,
+          onToggleMediaPlayPause = viewModel::toggleMediaPlayPause,
+          onMediaPrevious = viewModel::mediaPrevious,
+          onMediaNext = viewModel::mediaNext,
+          onMediaRewind10s = viewModel::mediaRewind10s,
+          onMediaForward10s = viewModel::mediaForward10s,
+          onSelectMediaPlayer = viewModel::selectMediaPlayer,
+          onMediaArtworkUrlLoadFailed = viewModel::onMediaArtworkUrlLoadFailed,
+          onRetryMediaUnavailable = viewModel::refreshMedia,
+          onOpenApps = navigateToApps,
+          onToggleEditDeckMode = viewModel::toggleEditDeckMode,
+          onPinnedAppClick = handlePinnedAppClick,
+          onReorderPinnedApps = viewModel::reorderPinnedApps,
         )
       }
 
@@ -298,113 +247,100 @@ fun DashboardScreen(
       )
     }
   }
-}
+  }
 
-@Composable
-private fun SystemControlHeader() {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .padding(vertical = 2.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(
-      text = "SYSTEM CONTROL",
-      style = MaterialTheme.typography.labelSmall,
-      color = UcpColors.TextMuted,
+  if (showBatterySheet && state.connectionState is ConnectionState.Connected) {
+    BatteryDetailBottomSheet(
+      batteryState = state.batteryState,
+      focusedDeviceId = state.selectedBatteryDeviceId,
+      isRefreshing = state.isRefreshingBattery,
+      onRefresh = viewModel::refreshBattery,
+      onDismiss = {
+        showBatterySheet = false
+        viewModel.clearSelectedBatteryDevice()
+      },
     )
   }
 }
 
 @Composable
-private fun DeckHeader(
-  hasPinnedApps: Boolean,
-  isEditMode: Boolean,
-  onToggleEditMode: () -> Unit,
-) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = "MACRO DECK",
-      style = MaterialTheme.typography.labelSmall,
-      color = UcpColors.TextMuted,
-    )
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      Text(
-        text = if (isEditMode) "Tap pinned app to remove" else "Hold to reorder",
-        style = MaterialTheme.typography.labelSmall,
-        color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-      )
-      if (hasPinnedApps) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-              if (isEditMode) UcpColors.UbuntuOrange.copy(alpha = 0.2f) else UcpColors.SlateSurface,
-            )
-            .border(
-              width = 1.dp,
-              color = if (isEditMode) UcpColors.UbuntuOrange else UcpColors.SlateBorder,
-              shape = RoundedCornerShape(8.dp),
-            )
-            .clickable(onClick = onToggleEditMode)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        ) {
-          Text(
-            text = if (isEditMode) "Done" else "Edit",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun TelemetryBar(
+private fun DashboardUnifiedTopBar(
+  hostName: String,
   hostSubtitle: String,
   lastPingMs: Long?,
+  onOpenPairingManage: () -> Unit,
   onPing: () -> Unit,
   onDisconnect: () -> Unit,
 ) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(16.dp))
-      .background(UcpColors.SlateSurface)
-      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(16.dp))
-      .padding(horizontal = 14.dp, vertical = 10.dp),
+      .statusBarsPadding()
+      .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Text(
-      text = hostSubtitle,
-      style = MaterialTheme.typography.bodySmall,
-      fontFamily = UbuntuMonoFontFamily,
-      color = UcpColors.TextSecondary,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.weight(1f),
-    )
+    // Tappable Host Identity -> Pairing / Manage Connection
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .clip(RoundedCornerShape(14.dp))
+        .clickable(onClick = onOpenPairingManage)
+        .padding(horizontal = 4.dp, vertical = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(UcpColors.EmeraldConnected),
+        )
+        Text(
+          text = hostName,
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          color = UcpColors.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(
+          imageVector = Icons.Rounded.ChevronRight,
+          contentDescription = "Manage connection",
+          tint = UcpColors.TextMuted,
+          modifier = Modifier.size(16.dp),
+        )
+      }
 
+      Text(
+        text = if (lastPingMs != null) "$hostSubtitle · ${lastPingMs} ms" else hostSubtitle,
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = UbuntuMonoFontFamily,
+        color = UcpColors.TextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    // Compact Ping Pill
     Row(
       modifier = Modifier
-        .clip(RoundedCornerShape(10.dp))
-        .background(UcpColors.SlateBg)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateSurface)
         .border(
           width = 1.dp,
-          color = if (lastPingMs != null) UcpColors.EmeraldConnected.copy(alpha = 0.5f) else UcpColors.SlateBorder,
-          shape = RoundedCornerShape(10.dp),
+          color = if (lastPingMs != null) {
+            UcpColors.EmeraldConnected.copy(alpha = 0.4f)
+          } else {
+            Color.White.copy(alpha = 0.07f)
+          },
+          shape = RoundedCornerShape(12.dp),
         )
         .clickable(onClick = onPing)
-        .padding(horizontal = 10.dp, vertical = 6.dp),
+        .padding(horizontal = 10.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -415,19 +351,20 @@ private fun TelemetryBar(
         modifier = Modifier.size(15.dp),
       )
       Text(
-        text = lastPingMs?.let { "${it} ms" } ?: "Ping",
+        text = lastPingMs?.let { "${it}ms" } ?: "Ping",
         style = MaterialTheme.typography.labelMedium,
         fontFamily = if (lastPingMs != null) UbuntuMonoFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
         color = if (lastPingMs != null) UcpColors.EmeraldConnected else UcpColors.TextPrimary,
       )
     }
 
+    // Compact Disconnect Squircle
     Box(
       modifier = Modifier
-        .size(34.dp)
-        .clip(RoundedCornerShape(10.dp))
+        .size(36.dp)
+        .clip(RoundedCornerShape(12.dp))
         .background(UcpColors.RoseError.copy(alpha = 0.14f))
-        .border(1.dp, UcpColors.RoseError.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        .border(1.dp, UcpColors.RoseError.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
         .clickable(onClick = onDisconnect),
       contentAlignment = Alignment.Center,
     ) {
@@ -442,18 +379,19 @@ private fun TelemetryBar(
 }
 
 @Composable
-private fun PortraitDashboardGrid(
+private fun PortraitDashboardContent(
   state: DashboardUiState,
-  hostSubtitle: String,
-  onPing: () -> Unit,
-  onDisconnect: () -> Unit,
-  onSelectBatteryDevice: (String) -> Unit,
+  pinnedApps: List<MacroTile>,
+  pinnedColumns: Int,
+  onOpenBatterySheet: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
+  onOpenDisplay: () -> Unit,
+  onLockScreen: () -> Unit,
+  onToggleMicMute: () -> Unit,
+  onOpenAudioStudio: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
   onToggleVolumeMute: () -> Unit,
-  onToggleMicMute: () -> Unit,
-  onOpenAudioStudio: () -> Unit,
   onRetryVolumeUnavailable: () -> Unit,
   onToggleMediaPlayPause: () -> Unit,
   onMediaPrevious: () -> Unit,
@@ -463,170 +401,833 @@ private fun PortraitDashboardGrid(
   onSelectMediaPlayer: (String) -> Unit,
   onMediaArtworkUrlLoadFailed: (String) -> Unit,
   onRetryMediaUnavailable: () -> Unit,
-  onExecuteTile: (MacroTile) -> Unit,
-  onReorderTiles: (Int, Int) -> Unit,
+  onOpenApps: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
-  modifier: Modifier = Modifier,
+  onPinnedAppClick: (MacroTile) -> Unit,
+  onReorderPinnedApps: (Int, Int) -> Unit,
 ) {
-  val headerItemCount = 6
+  val headerItemCount = 4
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
-    val fromTileIdx = from.index - headerItemCount
-    val toTileIdx = to.index - headerItemCount
-    if (fromTileIdx in state.macroTiles.indices && toTileIdx in state.macroTiles.indices) {
-      onReorderTiles(fromTileIdx, toTileIdx)
+    val fromPinnedIdx = from.index - headerItemCount
+    val toPinnedIdx = to.index - headerItemCount
+    if (fromPinnedIdx in pinnedApps.indices && toPinnedIdx in pinnedApps.indices) {
+      onReorderPinnedApps(fromPinnedIdx, toPinnedIdx)
       haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
   }
 
-  LazyVerticalGrid(
-    columns = GridCells.Fixed(2),
-    state = lazyGridState,
-    modifier = modifier.fillMaxWidth(),
-    contentPadding = PaddingValues(bottom = 18.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+  Box(modifier = Modifier.fillMaxSize()) {
+    LazyVerticalGrid(
+      columns = GridCells.Fixed(pinnedColumns),
+      state = lazyGridState,
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 22.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      // 1. Volume & Audio Card (always pinned at #1 for muscle memory)
+      item(key = "dashboard-volume", span = { GridItemSpan(maxLineSpan) }) {
+        VolumeControlCard(
+          volumeState = state.volumeState,
+          audioState = state.audioState,
+          isDraggingVolume = state.isDraggingVolume,
+          onSliderChange = onVolumeSliderChange,
+          onSliderChangeFinished = onVolumeSliderChangeFinished,
+          onToggleMute = onToggleVolumeMute,
+          onToggleMicMute = onToggleMicMute,
+          onOpenAudioStudio = onOpenAudioStudio,
+          onRetryUnavailable = onRetryVolumeUnavailable,
+        )
+      }
+
+      // 2. 2-Column Staggered Bento (Power left | Display + Lock/Mic right)
+      item(key = "dashboard-bento", span = { GridItemSpan(maxLineSpan) }) {
+        SystemBentoBlock(
+          state = state,
+          onOpenBatterySheet = onOpenBatterySheet,
+          onRefreshBattery = onRefreshBattery,
+          onOpenDisplay = onOpenDisplay,
+          onLockScreen = onLockScreen,
+          onToggleMicMute = onToggleMicMute,
+          onOpenAudioStudio = onOpenAudioStudio,
+        )
+      }
+
+      // 3. Adaptive Media Card (ambient card when playing, slim 1-line bar when idle)
+      item(key = "dashboard-media", span = { GridItemSpan(maxLineSpan) }) {
+        MediaControlCard(
+          mediaState = state.mediaState,
+          artworkBytes = state.mediaArtworkBytes,
+          artworkBytesId = state.mediaArtworkBytesId,
+          pendingSeekSeconds = state.pendingMediaSeekSeconds,
+          seekPulseKey = state.mediaSeekPulseKey,
+          onTogglePlayPause = onToggleMediaPlayPause,
+          onPrevious = onMediaPrevious,
+          onNext = onMediaNext,
+          onRewind10s = onMediaRewind10s,
+          onForward10s = onMediaForward10s,
+          onSelectPlayer = onSelectMediaPlayer,
+          onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
+          onRetryUnavailable = onRetryMediaUnavailable,
+        )
+      }
+
+      // 4. Pinned Apps Header
+      item(key = "dashboard-pinned-header", span = { GridItemSpan(maxLineSpan) }) {
+        PinnedAppsHeader(
+          pinnedCount = pinnedApps.size,
+          isEditMode = state.isEditDeckMode,
+          onToggleEditMode = onToggleEditDeckMode,
+          onOpenAllApps = onOpenApps,
+          modifier = Modifier.padding(top = 4.dp),
+        )
+      }
+
+      // 5. Pinned Apps 3-Column Grid (or sleek empty prompt)
+      if (pinnedApps.isEmpty()) {
+        item(key = "dashboard-pinned-empty", span = { GridItemSpan(maxLineSpan) }) {
+          PinnedAppsEmptyCard(onOpenAllApps = onOpenApps)
+        }
+      } else {
+        items(pinnedApps, key = { it.id }) { tile ->
+          ReorderableItem(reorderableState, key = tile.id) { isDragging ->
+            CompactPinnedAppTile(
+              tile = tile,
+              appIconBytes = state.appIconBytesById[tile.iconId],
+              isExecuting = state.executingTileId == tile.id,
+              isDragging = isDragging,
+              isEditMode = state.isEditDeckMode,
+              onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onPinnedAppClick(tile)
+              },
+              modifier = Modifier.longPressDraggableHandle(
+                enabled = !state.isEditDeckMode,
+                onDragStarted = {
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
+              ),
+            )
+          }
+        }
+      }
+    }
+
+    UcpScrollbarOverlay(
+      gridState = lazyGridState,
+      modifier = Modifier.align(Alignment.CenterEnd),
+    )
+  }
+}
+
+@Composable
+private fun LandscapeDashboardContent(
+  state: DashboardUiState,
+  pinnedApps: List<MacroTile>,
+  onOpenBatterySheet: (String?) -> Unit,
+  onRefreshBattery: () -> Unit,
+  onOpenDisplay: () -> Unit,
+  onLockScreen: () -> Unit,
+  onToggleMicMute: () -> Unit,
+  onOpenAudioStudio: () -> Unit,
+  onVolumeSliderChange: (Int) -> Unit,
+  onVolumeSliderChangeFinished: () -> Unit,
+  onToggleVolumeMute: () -> Unit,
+  onRetryVolumeUnavailable: () -> Unit,
+  onToggleMediaPlayPause: () -> Unit,
+  onMediaPrevious: () -> Unit,
+  onMediaNext: () -> Unit,
+  onMediaRewind10s: () -> Unit,
+  onMediaForward10s: () -> Unit,
+  onSelectMediaPlayer: (String) -> Unit,
+  onMediaArtworkUrlLoadFailed: (String) -> Unit,
+  onRetryMediaUnavailable: () -> Unit,
+  onOpenApps: () -> Unit,
+  onToggleEditDeckMode: () -> Unit,
+  onPinnedAppClick: (MacroTile) -> Unit,
+  onReorderPinnedApps: (Int, Int) -> Unit,
+) {
+  val leftScrollState = rememberScrollState()
+  val haptics = LocalHapticFeedback.current
+  val rightGridState = rememberLazyGridState()
+  val reorderableState = rememberReorderableLazyGridState(rightGridState) { from, to ->
+    if (from.index in pinnedApps.indices && to.index in pinnedApps.indices) {
+      onReorderPinnedApps(from.index, to.index)
+      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
+
+  Row(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(bottom = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    item(key = "dashboard-system-header", span = { GridItemSpan(maxLineSpan) }) {
-      SystemControlHeader()
-    }
+    // Left Pane: Curated Bento System Controls
+    Box(
+      modifier = Modifier
+        .weight(1.0f)
+        .fillMaxHeight(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(leftScrollState)
+          .padding(start = 18.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        VolumeControlCard(
+          volumeState = state.volumeState,
+          audioState = state.audioState,
+          isDraggingVolume = state.isDraggingVolume,
+          onSliderChange = onVolumeSliderChange,
+          onSliderChangeFinished = onVolumeSliderChangeFinished,
+          onToggleMute = onToggleVolumeMute,
+          onToggleMicMute = onToggleMicMute,
+          onOpenAudioStudio = onOpenAudioStudio,
+          onRetryUnavailable = onRetryVolumeUnavailable,
+        )
+        SystemBentoBlock(
+          state = state,
+          onOpenBatterySheet = onOpenBatterySheet,
+          onRefreshBattery = onRefreshBattery,
+          onOpenDisplay = onOpenDisplay,
+          onLockScreen = onLockScreen,
+          onToggleMicMute = onToggleMicMute,
+          onOpenAudioStudio = onOpenAudioStudio,
+        )
+        MediaControlCard(
+          mediaState = state.mediaState,
+          artworkBytes = state.mediaArtworkBytes,
+          artworkBytesId = state.mediaArtworkBytesId,
+          pendingSeekSeconds = state.pendingMediaSeekSeconds,
+          seekPulseKey = state.mediaSeekPulseKey,
+          onTogglePlayPause = onToggleMediaPlayPause,
+          onPrevious = onMediaPrevious,
+          onNext = onMediaNext,
+          onRewind10s = onMediaRewind10s,
+          onForward10s = onMediaForward10s,
+          onSelectPlayer = onSelectMediaPlayer,
+          onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
+          onRetryUnavailable = onRetryMediaUnavailable,
+        )
+      }
 
-    item(key = "dashboard-telemetry", span = { GridItemSpan(maxLineSpan) }) {
-      TelemetryBar(
-        hostSubtitle = hostSubtitle,
-        lastPingMs = state.lastPingMs,
-        onPing = onPing,
-        onDisconnect = onDisconnect,
+      UcpScrollbarOverlay(
+        scrollState = leftScrollState,
+        modifier = Modifier.align(Alignment.CenterEnd),
       )
     }
 
-    item(key = "dashboard-battery", span = { GridItemSpan(maxLineSpan) }) {
-      PeripheralBatteryCard(
-        batteryState = state.batteryState,
-        selectedDeviceId = state.selectedBatteryDeviceId,
-        isRefreshing = state.isRefreshingBattery,
-        onSelectDevice = onSelectBatteryDevice,
-        onRefresh = onRefreshBattery,
-      )
-    }
-
-    item(key = "dashboard-volume", span = { GridItemSpan(maxLineSpan) }) {
-      VolumeControlCard(
-        volumeState = state.volumeState,
-        audioState = state.audioState,
-        isDraggingVolume = state.isDraggingVolume,
-        onSliderChange = onVolumeSliderChange,
-        onSliderChangeFinished = onVolumeSliderChangeFinished,
-        onToggleMute = onToggleVolumeMute,
-        onToggleMicMute = onToggleMicMute,
-        onOpenAudioStudio = onOpenAudioStudio,
-        onRetryUnavailable = onRetryVolumeUnavailable,
-      )
-    }
-
-    item(key = "dashboard-media", span = { GridItemSpan(maxLineSpan) }) {
-      MediaControlCard(
-        mediaState = state.mediaState,
-        artworkBytes = state.mediaArtworkBytes,
-        artworkBytesId = state.mediaArtworkBytesId,
-        pendingSeekSeconds = state.pendingMediaSeekSeconds,
-        seekPulseKey = state.mediaSeekPulseKey,
-        onTogglePlayPause = onToggleMediaPlayPause,
-        onPrevious = onMediaPrevious,
-        onNext = onMediaNext,
-        onRewind10s = onMediaRewind10s,
-        onForward10s = onMediaForward10s,
-        onSelectPlayer = onSelectMediaPlayer,
-        onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
-        onRetryUnavailable = onRetryMediaUnavailable,
-      )
-    }
-
-    item(key = "dashboard-deck-header", span = { GridItemSpan(maxLineSpan) }) {
-      DeckHeader(
-        hasPinnedApps = state.hasPinnedApps,
+    // Right Pane: 4-Column Pinned Apps Deck
+    Column(
+      modifier = Modifier
+        .weight(1.25f)
+        .fillMaxHeight(),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      PinnedAppsHeader(
+        pinnedCount = pinnedApps.size,
         isEditMode = state.isEditDeckMode,
         onToggleEditMode = onToggleEditDeckMode,
+        onOpenAllApps = onOpenApps,
+        modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
+      )
+
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+      ) {
+        if (pinnedApps.isEmpty()) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 6.dp, end = 18.dp),
+          ) {
+            PinnedAppsEmptyCard(onOpenAllApps = onOpenApps)
+          }
+        } else {
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            state = rightGridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 6.dp, end = 18.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            items(pinnedApps, key = { it.id }) { tile ->
+              ReorderableItem(reorderableState, key = tile.id) { isDragging ->
+                CompactPinnedAppTile(
+                  tile = tile,
+                  appIconBytes = state.appIconBytesById[tile.iconId],
+                  isExecuting = state.executingTileId == tile.id,
+                  isDragging = isDragging,
+                  isEditMode = state.isEditDeckMode,
+                  onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onPinnedAppClick(tile)
+                  },
+                  modifier = Modifier.longPressDraggableHandle(
+                    enabled = !state.isEditDeckMode,
+                    onDragStarted = {
+                      haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                  ),
+                )
+              }
+            }
+          }
+
+          UcpScrollbarOverlay(
+            gridState = rightGridState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SystemBentoBlock(
+  state: DashboardUiState,
+  onOpenBatterySheet: (String?) -> Unit,
+  onRefreshBattery: () -> Unit,
+  onOpenDisplay: () -> Unit,
+  onLockScreen: () -> Unit,
+  onToggleMicMute: () -> Unit,
+  onOpenAudioStudio: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(IntrinsicSize.Min),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    // Left Lane: Tall Compact Power & Peripherals Card (opens Bottom Sheet)
+    PeripheralBatteryCard(
+      batteryState = state.batteryState,
+      isRefreshing = state.isRefreshingBattery,
+      onOpenDetails = onOpenBatterySheet,
+      onRefresh = onRefreshBattery,
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxHeight(),
+    )
+
+    // Right Lane: Display Card stacked over Quick Actions Row (Lock + Mic/Audio)
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      DisplayBentoCard(
+        displayState = state.displayState,
+        onClick = onOpenDisplay,
+      )
+      QuickActionsBentoRow(
+        audioState = state.audioState,
+        isLockExecuting = state.isLockScreenExecuting,
+        onLockScreen = onLockScreen,
+        onToggleMicMute = onToggleMicMute,
+        onOpenAudioStudio = onOpenAudioStudio,
+      )
+    }
+  }
+}
+
+@Composable
+private fun DisplayBentoCard(
+  displayState: DisplayState,
+  onClick: () -> Unit,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.97f else 1f,
+    animationSpec = spring(),
+    label = "displayBentoScale",
+  )
+
+  val controllable = displayState.controllableDisplays
+  val hasBrightness = displayState.synced && controllable.isNotEmpty()
+  val brightnessLevel = if (hasBrightness) {
+    if (controllable.size == 1) controllable.first().brightness.coerceIn(0, 100) else displayState.masterBrightness
+  } else {
+    0
+  }
+  val isNightLightOn = displayState.nightLight.enabled || displayState.nightLight.active
+  val accentColor = if (isNightLightOn) UcpColors.AmberPending else UcpColors.UbuntuCoral
+  val shape = RoundedCornerShape(22.dp)
+  val borderColor = if (isNightLightOn) {
+    UcpColors.AmberPending.copy(alpha = 0.34f)
+  } else {
+    Color.White.copy(alpha = 0.07f)
+  }
+
+  val subtitle = when {
+    !displayState.synced -> "Brightness & Night"
+    !displayState.available && displayState.displays.isEmpty() -> "Unavailable"
+    displayState.displays.size >= 2 -> "${displayState.displays.size} displays"
+    displayState.displays.size == 1 -> {
+      val single = displayState.displays.first()
+      if (single.isBuiltin) "Laptop display" else single.name.ifBlank { "External" }
+    }
+    displayState.nightLight.supported -> "Night Light"
+    else -> "Unavailable"
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .scale(scale)
+      .ucpGlassSurface(
+        shape = shape,
+        accentTint = if (isNightLightOn) UcpColors.AmberPending else null,
+        borderColor = if (isNightLightOn) UcpColors.AmberPending else null,
+        surfaceAlpha = 0.70f,
+      )
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick,
+      )
+      .padding(horizontal = 14.dp, vertical = 13.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(accentColor.copy(alpha = 0.16f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Brightness6,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        Text(
+          text = "Display",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+          maxLines = 1,
+        )
+      }
+
+      Icon(
+        imageVector = Icons.Rounded.ChevronRight,
+        contentDescription = "Open Display Controls",
+        tint = UcpColors.TextMuted,
+        modifier = Modifier.size(15.dp),
       )
     }
 
-    items(state.macroTiles, key = { it.id }) { tile ->
-      ReorderableItem(reorderableState, key = tile.id) { isDragging ->
-        MacroKeyTile(
-          tile = tile,
-          appIconBytes = if (tile.isPinnedApp) state.appIconBytesById[tile.iconId] else null,
-          isExecuting = state.executingTileId == tile.id,
-          isDragging = isDragging,
-          isEditMode = state.isEditDeckMode,
-          onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            onExecuteTile(tile)
-          },
-          modifier = Modifier.longPressDraggableHandle(
-            enabled = !state.isEditDeckMode,
-            onDragStarted = {
-              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            },
-          ),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = if (hasBrightness) "$brightnessLevel%" else "--",
+        style = MaterialTheme.typography.titleLarge.copy(
+          fontFamily = UbuntuMonoFontFamily,
+          fontWeight = FontWeight.Bold,
+        ),
+        color = if (hasBrightness) UcpColors.TextPrimary else UcpColors.TextMuted,
+        maxLines = 1,
+      )
+
+      if (isNightLightOn) {
+        Row(
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(UcpColors.AmberPending.copy(alpha = 0.16f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.NightsStay,
+            contentDescription = "Night Light active",
+            tint = UcpColors.AmberPending,
+            modifier = Modifier.size(11.dp),
+          )
+          Text(
+            text = "Night",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = UcpColors.AmberPending,
+          )
+        }
+      }
+    }
+
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(4.dp)
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.85f)),
+    ) {
+      if (hasBrightness) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(fraction = (brightnessLevel / 100f).coerceAtLeast(0.04f))
+            .fillMaxHeight()
+            .clip(CircleShape)
+            .background(accentColor),
         )
       }
     }
+
+    Text(
+      text = subtitle,
+      style = MaterialTheme.typography.labelSmall,
+      color = UcpColors.TextSecondary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
 @Composable
-private fun ReorderableMacroGrid(
-  tiles: List<MacroTile>,
-  appIconBytesById: Map<String, ByteArray>,
-  columns: Int,
-  executingTileId: String?,
-  isEditMode: Boolean,
-  onExecute: (MacroTile) -> Unit,
-  onReorder: (Int, Int) -> Unit,
-  modifier: Modifier = Modifier,
+private fun QuickActionsBentoRow(
+  audioState: AudioState,
+  isLockExecuting: Boolean,
+  onLockScreen: () -> Unit,
+  onToggleMicMute: () -> Unit,
+  onOpenAudioStudio: () -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
-  val lazyGridState = rememberLazyGridState()
-  val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
-    onReorder(from.index, to.index)
-    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-  }
+  val hasMic = audioState.synced && audioState.micAvailable
+  val micMuted = audioState.micMuted || audioState.micVolume == 0
 
-  LazyVerticalGrid(
-    columns = GridCells.Fixed(columns),
-    state = lazyGridState,
-    modifier = modifier.fillMaxWidth(),
-    contentPadding = PaddingValues(bottom = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    items(tiles, key = { it.id }) { tile ->
-      ReorderableItem(reorderableState, key = tile.id) { isDragging ->
-        MacroKeyTile(
-          tile = tile,
-          appIconBytes = if (tile.isPinnedApp) appIconBytesById[tile.iconId] else null,
-          isExecuting = executingTileId == tile.id,
-          isDragging = isDragging,
-          isEditMode = isEditMode,
-          onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            onExecute(tile)
-          },
-          modifier = Modifier.longPressDraggableHandle(
-            enabled = !isEditMode,
-            onDragStarted = {
-              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            },
-          ),
-        )
+    BentoQuickActionTile(
+      icon = Icons.Rounded.Lock,
+      label = "Lock",
+      iconTint = UcpColors.UbuntuCoral,
+      iconBgColor = UcpColors.UbuntuOrange.copy(alpha = 0.16f),
+      surfaceTint = UcpColors.SlateSurface,
+      borderColor = Color.White.copy(alpha = 0.07f),
+      isLoading = isLockExecuting,
+      onClick = {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        onLockScreen()
+      },
+      modifier = Modifier.weight(1f),
+    )
+
+    if (hasMic) {
+      val micAccent = when {
+        micMuted -> UcpColors.RoseError
+        audioState.micInUse -> UcpColors.EmeraldConnected
+        else -> UcpColors.TextPrimary
       }
+      val micBg = when {
+        micMuted -> UcpColors.RoseError.copy(alpha = 0.16f)
+        audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.16f)
+        else -> UcpColors.SlateBg.copy(alpha = 0.72f)
+      }
+      val micBorder = when {
+        micMuted -> UcpColors.RoseError.copy(alpha = 0.42f)
+        audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.45f)
+        else -> Color.White.copy(alpha = 0.07f)
+      }
+      BentoQuickActionTile(
+        icon = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+        label = if (micMuted) "Muted" else "Mic",
+        iconTint = micAccent,
+        iconBgColor = micBg,
+        surfaceTint = UcpColors.SlateSurface,
+        borderColor = micBorder,
+        badgeDotColor = if (audioState.micInUse) {
+          if (micMuted) UcpColors.AmberPending else UcpColors.EmeraldConnected
+        } else {
+          null
+        },
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          onToggleMicMute()
+        },
+        modifier = Modifier.weight(1f),
+      )
+    } else {
+      BentoQuickActionTile(
+        icon = Icons.Rounded.Tune,
+        label = "Audio",
+        iconTint = UcpColors.TextPrimary,
+        iconBgColor = UcpColors.SlateBg.copy(alpha = 0.72f),
+        surfaceTint = UcpColors.SlateSurface,
+        borderColor = Color.White.copy(alpha = 0.07f),
+        onClick = onOpenAudioStudio,
+        modifier = Modifier.weight(1f),
+      )
     }
   }
 }
 
 @Composable
-private fun MacroKeyTile(
+private fun BentoQuickActionTile(
+  icon: ImageVector,
+  label: String,
+  iconTint: Color,
+  iconBgColor: Color,
+  surfaceTint: Color,
+  borderColor: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  isLoading: Boolean = false,
+  badgeDotColor: Color? = null,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.94f else 1f,
+    animationSpec = spring(),
+    label = "quickActionScale",
+  )
+  val shape = RoundedCornerShape(18.dp)
+
+  Box(
+    modifier = modifier
+      .height(78.dp)
+      .scale(scale)
+      .clip(shape)
+      .background(surfaceTint)
+      .border(1.dp, borderColor, shape)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick,
+      )
+      .padding(10.dp),
+  ) {
+    if (badgeDotColor != null) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .size(7.dp)
+          .clip(CircleShape)
+          .background(badgeDotColor),
+      )
+    }
+
+    Column(
+      modifier = Modifier.fillMaxSize(),
+      verticalArrangement = Arrangement.SpaceBetween,
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Box(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(RoundedCornerShape(11.dp))
+          .background(iconBgColor),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (isLoading) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            color = UcpColors.UbuntuCoral,
+            strokeWidth = 2.dp,
+          )
+        } else {
+          Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = UcpColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun PinnedAppsHeader(
+  pinnedCount: Int,
+  isEditMode: Boolean,
+  onToggleEditMode: () -> Unit,
+  onOpenAllApps: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier = modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Text(
+          text = "PINNED APPS",
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.7.sp,
+          ),
+          color = UcpColors.TextMuted,
+        )
+        if (pinnedCount > 0) {
+          Text(
+            text = "$pinnedCount",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = UbuntuMonoFontFamily,
+            color = UcpColors.TextSecondary,
+            modifier = Modifier
+              .clip(CircleShape)
+              .background(UcpColors.SlateSurface)
+              .padding(horizontal = 6.dp, vertical = 1.dp),
+          )
+        }
+      }
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (pinnedCount > 0) {
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(
+                if (isEditMode) UcpColors.UbuntuOrange.copy(alpha = 0.2f) else UcpColors.SlateSurface,
+              )
+              .border(
+                width = 1.dp,
+                color = if (isEditMode) UcpColors.UbuntuOrange.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
+                shape = RoundedCornerShape(10.dp),
+              )
+              .clickable(onClick = onToggleEditMode)
+              .padding(horizontal = 10.dp, vertical = 5.dp),
+          ) {
+            Text(
+              text = if (isEditMode) "Done" else "Edit",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = if (isEditMode) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(UcpColors.SlateSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenAllApps)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Apps,
+            contentDescription = null,
+            tint = UcpColors.UbuntuCoral,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "All Apps",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = UcpColors.TextPrimary,
+          )
+        }
+      }
+    }
+
+    if (isEditMode) {
+      Text(
+        text = "Tap an app to unpin",
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.UbuntuCoral,
+      )
+    }
+  }
+}
+
+@Composable
+private fun PinnedAppsEmptyCard(
+  onOpenAllApps: () -> Unit,
+) {
+  val shape = RoundedCornerShape(20.dp)
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(shape)
+      .background(UcpColors.SlateSurface)
+      .border(1.dp, Color.White.copy(alpha = 0.06f), shape)
+      .clickable(onClick = onOpenAllApps)
+      .padding(horizontal = 14.dp, vertical = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(40.dp)
+        .clip(RoundedCornerShape(13.dp))
+        .background(UcpColors.UbuntuOrange.copy(alpha = 0.16f)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Apps,
+        contentDescription = null,
+        tint = UcpColors.UbuntuCoral,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = "No pinned apps yet",
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = UcpColors.TextPrimary,
+      )
+      Text(
+        text = "Open All Apps to pin your favorite Ubuntu launchers",
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.TextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+    Icon(
+      imageVector = Icons.Rounded.ChevronRight,
+      contentDescription = "Open All Apps",
+      tint = UcpColors.TextMuted,
+      modifier = Modifier.size(18.dp),
+    )
+  }
+}
+
+@Composable
+private fun CompactPinnedAppTile(
   tile: MacroTile,
   appIconBytes: ByteArray?,
   isExecuting: Boolean,
@@ -637,73 +1238,49 @@ private fun MacroKeyTile(
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
-  val isRemovableInEdit = isEditMode && tile.isPinnedApp
-  val isProtectedInEdit = isEditMode && !tile.isPinnedApp
   val scale by animateFloatAsState(
     targetValue = when {
-      isDragging -> 1.04f
-      isPressed && (tile.enabled || isRemovableInEdit) && !isProtectedInEdit -> 0.95f
+      isDragging -> 1.05f
+      isPressed -> 0.94f
       else -> 1f
     },
     animationSpec = spring(),
-    label = "tileScale",
+    label = "pinnedAppTileScale",
   )
 
-  val shape = RoundedCornerShape(22.dp)
+  val shape = RoundedCornerShape(18.dp)
   val borderColor = when {
-    isRemovableInEdit -> UcpColors.RoseError.copy(alpha = 0.7f)
+    isEditMode -> UcpColors.RoseError.copy(alpha = 0.55f)
     isDragging -> UcpColors.UbuntuCoral
-    tile.enabled -> UcpColors.UbuntuOrange.copy(alpha = 0.55f)
-    else -> UcpColors.SlateBorder
-  }
-
-  val baseModifier = modifier
-    .fillMaxWidth()
-    .aspectRatio(1.08f)
-    .scale(scale)
-    .alpha(if (isProtectedInEdit) 0.58f else 1f)
-    .clip(shape)
-
-  val styledModifier = if (tile.enabled) {
-    baseModifier
-      .background(
-        Brush.verticalGradient(
-          colors = listOf(UcpColors.SlateSurfaceHigh, UcpColors.SlateSurface),
-        ),
-      )
-      .border(width = if (isDragging || isRemovableInEdit) 1.6.dp else 1.2.dp, color = borderColor, shape = shape)
-  } else {
-    baseModifier
-      .background(UcpColors.SlateSurface.copy(alpha = 0.55f))
-      .drawBehind {
-        drawRoundRect(
-          color = if (isDragging) UcpColors.UbuntuCoral else UcpColors.SlateBorder,
-          cornerRadius = CornerRadius(22.dp.toPx(), 22.dp.toPx()),
-          style = Stroke(
-            width = 1.2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
-          ),
-        )
-      }
+    else -> Color.White.copy(alpha = 0.06f)
   }
 
   Box(
-    modifier = styledModifier
+    modifier = modifier
+      .fillMaxWidth()
+      .height(98.dp)
+      .scale(scale)
+      .clip(shape)
+      .background(UcpColors.SlateSurface)
+      .border(
+        width = if (isDragging || isEditMode) 1.4.dp else 1.dp,
+        color = borderColor,
+        shape = shape,
+      )
       .clickable(
-        enabled = !isProtectedInEdit,
         interactionSource = interactionSource,
         indication = null,
         onClick = onClick,
       )
-      .padding(16.dp),
+      .padding(horizontal = 8.dp, vertical = 11.dp),
   ) {
-    if (isRemovableInEdit) {
+    if (isEditMode) {
       Box(
         modifier = Modifier
           .align(Alignment.TopEnd)
-          .size(22.dp)
+          .size(20.dp)
           .clip(CircleShape)
-          .background(UcpColors.RoseError.copy(alpha = 0.2f))
+          .background(UcpColors.RoseError.copy(alpha = 0.22f))
           .border(1.dp, UcpColors.RoseError.copy(alpha = 0.65f), CircleShape),
         contentAlignment = Alignment.Center,
       ) {
@@ -711,81 +1288,34 @@ private fun MacroKeyTile(
           imageVector = Icons.Rounded.Close,
           contentDescription = "Unpin ${tile.title}",
           tint = UcpColors.RoseError,
-          modifier = Modifier.size(13.dp),
+          modifier = Modifier.size(12.dp),
         )
       }
-    } else if (!isEditMode) {
-      // Subtle drag grip cue in top-right
-      Icon(
-        imageVector = Icons.Rounded.DragIndicator,
-        contentDescription = null,
-        tint = if (isDragging) UcpColors.UbuntuCoral else UcpColors.TextMuted.copy(alpha = 0.5f),
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .size(16.dp),
-      )
     }
 
     Column(
       modifier = Modifier.fillMaxSize(),
-      verticalArrangement = Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      if (tile.isPinnedApp) {
-        NativeAppIconBox(
-          iconId = tile.iconId,
-          iconBytes = appIconBytes,
-          fallbackIcon = macroIconFor(tile.iconKey),
-          contentDescription = tile.title,
-          isLoading = isExecuting,
-          containerSize = 44.dp,
-        )
-      } else {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-              if (tile.enabled) UcpColors.UbuntuOrange.copy(alpha = 0.18f) else UcpColors.SlateBg,
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          if (isExecuting) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(20.dp),
-              color = UcpColors.UbuntuCoral,
-              strokeWidth = 2.2.dp,
-            )
-          } else {
-            Icon(
-              imageVector = macroIconFor(tile.iconKey),
-              contentDescription = tile.title,
-              tint = if (tile.enabled) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-              modifier = Modifier.size(22.dp),
-            )
-          }
-        }
-      }
+      NativeAppIconBox(
+        iconId = tile.iconId,
+        iconBytes = appIconBytes,
+        fallbackIcon = macroIconFor(tile.iconKey),
+        contentDescription = tile.title,
+        isLoading = isExecuting,
+        containerSize = 44.dp,
+      )
 
-      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = tile.title,
-          style = MaterialTheme.typography.titleMedium,
-          color = if (tile.enabled) UcpColors.TextPrimary else UcpColors.TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = if (isRemovableInEdit) "Tap to unpin" else tile.subtitle,
-          style = MaterialTheme.typography.bodySmall,
-          color = when {
-            isRemovableInEdit -> UcpColors.RoseError
-            tile.enabled -> UcpColors.TextSecondary
-            else -> UcpColors.TextMuted
-          },
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+      Text(
+        text = tile.title,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = UcpColors.TextPrimary,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
+      )
     }
   }
 }

@@ -24,7 +24,7 @@ Redesign `PairingScreen` (both initial pairing and `Manage Connection` mode) int
 ## 3. Target Layout & UX Design
 
 ### 3.1 Full-Bleed Atmospheric Backdrop & Top Bar (`PairingScreen.kt`)
-- Sleek dark `SlateBg` backdrop with subtle radial ambient glow tinted by state (`UbuntuOrange`/`UbuntuCoral` when scanning/ready, `EmeraldConnected` when connected, `RoseError` when offline).
+- Sleek dark `SlateBg` (`#0D1017`) backdrop with subtle radial ambient glow tinted by state (unified Soft Periwinkle / Sky Blue `AccentBlue`/`AccentSky` when scanning/ready, `EmeraldConnected` when connected, `RoseError` when offline). Intentionally keeps its clean Horizon Signal Stage backdrop **without** the technical grid lines used on connected screens.
 - **Normal Mode:** Title `"Ubuntu Control"`, subtitle `"Connect to your Ubuntu PC on local Wi-Fi"`.
 - **`manageMode`:** Back arrow (`ArrowBack`), Title `"Manage Connection"`, subtitle `"Switch host or manage saved PCs"`.
 - **Trailing:** Optional `DEV` pill (clickable → opens `PairingSettingsSheet`) + `Settings` circle button.
@@ -39,7 +39,7 @@ Redesign `PairingScreen` (both initial pairing and `Manage Connection` mode) int
 
 ### 3.3 Adaptive Raised Device Panel (Bottom Sheet-Style Panel)
 - Elevated `SlateSurface` container with `28.dp` top corners, subtle accent-tinted top hairline border fading cleanly toward the bottom, and handle indicator.
-- **Adaptive Height (`heightIn(max = 60% of viewport)` + `weight(1f, fill = false)`):** Shrinks tightly around content when 0–1 PC exists so there is no dead void inside the panel while the Horizon Stage breathes above; scrolls smoothly internally when multiple hosts/saved PCs are present. On wide portrait tablets, inner panel content is centered with `widthIn(max = 640.dp)`.
+- **Adaptive Height (`heightIn(max = 60% of viewport)` + `weight(1f, fill = false)`):** Shrinks tightly around content when 0–1 PC exists so there is no dead void inside the panel while the Horizon Stage breathes above; scrolls smoothly internally with `UcpScrollbarOverlay(listState)` (wrapped in `Modifier.matchParentSize()` so shrink-wrapping is preserved) when multiple hosts/saved PCs are present. On wide portrait tablets, inner panel content is centered with `widthIn(max = 640.dp)`.
 - **Panel Header:** Clean section count (`DISCOVERED NEARBY (N)` / `SAVED HOSTS (M)` / `NEARBY UBUNTU PCS`); rescan is triggered directly by tapping the Horizon Signal Stage.
 - **Host Cards (Uniform 1-Tap Compact Cards):**
   1. **Discovered Nearby Hosts (`DiscoveredHostCard`):** All discovered hosts share one clean, uniform 1-tap card layout (connected host sorted first with emerald border glow) showing computer icon badge, host name, optional `Saved` pill, monospace `IP:port` + `mDNS`/`UDP` source pill, and trailing `Active` / `Connecting` / `Connect ›` indicator — no redundant `"Connect Now"` button.
