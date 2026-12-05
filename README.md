@@ -190,8 +190,10 @@ ubuntu-control-panel/
 │   ├── singleinstance/         # Per-session Unix socket lock
 │   └── transport/              # ucp-1 4-byte length-prefixed JSON over TLS
 ├── android/                    # Kotlin + Jetpack Compose + Hilt + Room Android client
-├── packaging/ & scripts/       # .desktop autostart, udev rules, .deb & dev helper scripts
-└── docs/                       # Architecture, wire protocol, and feature specifications
+├── packaging/ & scripts/       # systemd user unit, .desktop, udev rules, .deb & helper scripts
+├── testdata/                   # Shared Go <-> Android ucp-1 golden contract fixtures
+├── AGENTS.md                   # AI-agent context router, invariants & build commands
+└── docs/                       # Living architecture, protocol & domain context docs
 ```
 
 ---
@@ -222,21 +224,13 @@ See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBU
 
 | Document | Description |
 |---|---|
-| [docs/android-server-protocol.md](docs/android-server-protocol.md) | `ucp-1` wire protocol, TLS/Ed25519 framing, signing strings, and payload schemas |
-| [docs/connection-management-spec.md](docs/connection-management-spec.md) | Discovery, pairing trust lifecycle, transport priority, and wake-connect flow |
-| [docs/startup-spec.md](docs/startup-spec.md) | App lifecycle, GTK3/AppIndicator tray rules, dev vs prod isolation, `.deb` packaging |
-| [docs/volume-control-spec.md](docs/volume-control-spec.md) | Master system volume & mute state synchronization |
-| [docs/audio-studio-spec.md](docs/audio-studio-spec.md) | Output/Input device switcher, Mic Mute/Gain, live mic indicator, and Per-App Mixer |
-| [docs/media-control-spec.md](docs/media-control-spec.md) | Native MPRIS2 media playback, multi-player switcher, and album artwork streaming |
-| [docs/display-control-spec.md](docs/display-control-spec.md) | Multi-monitor brightness (Mutter + DDC/CI), presets, and GNOME Night Light |
-| [docs/battery-monitor-spec.md](docs/battery-monitor-spec.md) | Host & Bluetooth peripheral battery monitor (UPower, BlueZ, Galaxy Buds RFCOMM) |
-| [docs/power-and-fan-spec.md](docs/power-and-fan-spec.md) | Power Profiles, Fan Auto/Max & live thermal telemetry, confirmed Suspend/Restart/Shutdown, `PowerScreen` |
-| [docs/app-launcher-spec.md](docs/app-launcher-spec.md) | Hybrid Application Launcher, XDG `.desktop` discovery, native SVG/PNG icons, Macro Deck pinning |
-| [docs/web-links-spec.md](docs/web-links-spec.md) | Web Links & Chrome Profile Launcher (`web_profiles_get`, `web_open_url`, `WebLinksScreen`) |
-| [docs/dashboard-redesign-spec.md](docs/dashboard-redesign-spec.md) | Bento Dashboard architecture, glass visual system, tactile pill sliders, and unified scrollbars |
-| [docs/pairing-redesign-spec.md](docs/pairing-redesign-spec.md) | Pairing screen Horizon Signal Stage, inline host discovery cards, and saved host management |
-| [docs/autodismiss-notification-spec.md](docs/autodismiss-notification-spec.md) | Floating auto-dismiss in-app banner notification system (`InAppBannerController` & swipe-to-dismiss) |
-| [docs/debt.md](docs/debt.md) | Technical debt tracker, security hardening status, and remaining manual verification items |
+| [AGENTS.md](AGENTS.md) | Concise AI-agent context router, build/test commands, and core repo invariants |
+| [docs/architecture.md](docs/architecture.md) | Host runtime (`systemd --user`, CLI `doctor`, `log/slog`), discovery, pairing trust, security hardening, and CI/packaging |
+| [docs/android-server-protocol.md](docs/android-server-protocol.md) | Canonical `ucp-1` wire protocol, TLS/Ed25519 framing, signing strings, payload schemas, and golden contract fixtures |
+| [docs/audio-and-media.md](docs/audio-and-media.md) | PipeWire Master Volume, Audio Studio, Mic Mute/Gain, Per-App Mixer, and native MPRIS2 Media Control |
+| [docs/display-power-battery.md](docs/display-power-battery.md) | Multi-monitor Display (Mutter/DDC/CI/gamma) & Night Light, UPower/BlueZ/Galaxy Buds Battery, and Power/Thermal/Fan Control |
+| [docs/apps-and-web-links.md](docs/apps-and-web-links.md) | Hybrid XDG Application Launcher, native icon rasterization/caching, Macro Deck pinning, and Web Links / Chrome Profiles |
+| [docs/android-ui-system.md](docs/android-ui-system.md) | Android architecture (Hilt, Room v3, Keystore AES-GCM, Android 14/15 FGS, Diagnostics) and Compose UI Design System |
 
 ---
 

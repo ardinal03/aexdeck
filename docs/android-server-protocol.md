@@ -18,7 +18,9 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`.
+
+**Cross-Stack Contract Verification:** All wire envelope and payload schemas below are locked by shared golden fixtures in `testdata/protocol_golden/fixtures.json`, verified in CI by both Go (`internal/transport/contract_test.go`) and Android (`ProtocolContractTest.kt`).
 
 ## Handshake & Mutual Authentication
 
@@ -107,7 +109,7 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
   - Power, Thermal & Fan Control actions:
     - `power_get` / `power_refresh` — returns cached or freshly queried `power_state` JSON in `output` (PowerProfiles, `logind` capabilities, `hwmon` fan RPM & mode, CPU/GPU temperatures).
     - `power_set_profile` (`{"profile":"power-saver|balanced|performance"}`) — sets Ubuntu GNOME PowerProfile via `org.freedesktop.UPower.PowerProfiles` (fallback `net.hadess.PowerProfiles`), re-reads `hwmon`, and broadcasts updated `power_state`.
-    - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
+    - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh` or `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
     - `power_suspend` / `power_restart` / `power_shutdown` — validates `logind` capability, flushes `macro_resp` (`success: true`), then invokes `org.freedesktop.login1.Manager` (`Suspend`/`Reboot`/`PowerOff`, fallback `systemctl`) after a `150ms` response flush delay (5s anti-double-trigger cooldown).
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
