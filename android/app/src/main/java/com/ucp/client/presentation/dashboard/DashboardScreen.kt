@@ -466,7 +466,6 @@ private fun PortraitDashboardContent(
           onSliderChange = onVolumeSliderChange,
           onSliderChangeFinished = onVolumeSliderChangeFinished,
           onToggleMute = onToggleVolumeMute,
-          onToggleMicMute = onToggleMicMute,
           onOpenAudioStudio = onOpenAudioStudio,
           onRetryUnavailable = onRetryVolumeUnavailable,
         )
@@ -619,7 +618,6 @@ private fun LandscapeDashboardContent(
           onSliderChange = onVolumeSliderChange,
           onSliderChangeFinished = onVolumeSliderChangeFinished,
           onToggleMute = onToggleVolumeMute,
-          onToggleMicMute = onToggleMicMute,
           onOpenAudioStudio = onOpenAudioStudio,
           onRetryUnavailable = onRetryVolumeUnavailable,
         )

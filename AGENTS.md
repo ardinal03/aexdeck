@@ -25,6 +25,7 @@ go test -race -cover ./...
 ./build/ubuntu-control-panel doctor  # diagnose D-Bus, PipeWire, Avahi, DDC/CI, hwmon, BlueZ, UFW
 
 # Android Client (JDK 21 + Android SDK 35; see android/local.properties)
+./scripts/detekt.sh
 cd android
 ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 ```

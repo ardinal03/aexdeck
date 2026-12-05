@@ -213,8 +213,6 @@ class PairingViewModel @Inject constructor(
             },
           )
         }
-      } catch (e: CancellationException) {
-        throw e
       } finally {
         if (discoveryJob === coroutineContext[Job]) {
           discoveryJob = null

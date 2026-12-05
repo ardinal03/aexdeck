@@ -32,6 +32,7 @@ go test -race ./...
 ./scripts/package.sh
 
 # 2. Android Client (Kotlin)
+./scripts/detekt.sh
 cd android
 ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 ```

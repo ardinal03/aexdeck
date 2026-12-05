@@ -38,15 +38,10 @@ style:
     active: false
   MayBeConst:
     active: false
-  VariableNaming:
-    active: false
   FunctionOnlyReturningConstant:
     active: false
 
 naming:
-  active: false
-
-formatting:
   active: false
 
 comments:

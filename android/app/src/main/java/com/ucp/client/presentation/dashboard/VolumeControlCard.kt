@@ -71,7 +71,6 @@ fun VolumeControlCard(
   modifier: Modifier = Modifier,
   isDraggingVolume: Boolean = false,
   audioState: AudioState = AudioState(),
-  onToggleMicMute: () -> Unit = {},
   onOpenAudioStudio: () -> Unit = {},
 ) {
   val haptics = LocalHapticFeedback.current

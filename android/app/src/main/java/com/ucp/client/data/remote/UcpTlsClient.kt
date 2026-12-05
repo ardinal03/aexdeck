@@ -60,38 +60,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import kotlin.Any
-import kotlin.Array
-import kotlin.Boolean
-import kotlin.Exception
-import kotlin.Int
-import kotlin.Long
-import kotlin.Result
-import kotlin.String
-import kotlin.Throwable
-import kotlin.Unit
-import kotlin.arrayOf
-import kotlin.collections.filter
-import kotlin.collections.map
-import kotlin.collections.mapNotNull
-import kotlin.collections.toTypedArray
-import kotlin.emptyArray
-import kotlin.let
 import kotlin.math.abs
-import kotlin.runCatching
-import kotlin.sequences.mapNotNull
-import kotlin.synchronized
-import kotlin.takeIf
-import kotlin.text.Charsets
-import kotlin.text.category
-import kotlin.text.ifBlank
-import kotlin.text.isBlank
-import kotlin.text.isNotBlank
-import kotlin.text.mapNotNull
-import kotlin.text.orEmpty
-import kotlin.text.take
-import kotlin.text.toByteArray
-import kotlin.text.trim
 
 @Singleton
 class UcpTlsClient @Inject constructor(
@@ -662,10 +631,10 @@ class UcpTlsClient @Inject constructor(
         Result.failure(e)
       } catch (e: CancellationException) {
         throw e
+      } catch (e: IOException) {
+        disconnectInternal(intentional = false, expectedSocket = s)
+        Result.failure(e)
       } catch (e: Exception) {
-        if (e is IOException) {
-          disconnectInternal(intentional = false, expectedSocket = s)
-        }
         Result.failure(e)
       } finally {
         synchronized(socketStateLock) {
@@ -710,10 +679,10 @@ class UcpTlsClient @Inject constructor(
         MacroResult(success = false, error = e.message ?: "Macro dispatch timed out")
       } catch (e: CancellationException) {
         throw e
+      } catch (e: IOException) {
+        disconnectInternal(intentional = false, expectedSocket = s)
+        MacroResult(success = false, error = e.message ?: "Macro dispatch failed")
       } catch (e: Exception) {
-        if (e is IOException) {
-          disconnectInternal(intentional = false, expectedSocket = s)
-        }
         MacroResult(success = false, error = e.message ?: "Macro dispatch failed")
       } finally {
         synchronized(socketStateLock) {

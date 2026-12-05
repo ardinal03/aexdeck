@@ -31,7 +31,8 @@ go test -race -count=1 ./...
 bash -n scripts/*.sh
 shellcheck scripts/*.sh .agents/skills/ucp-security-review/scripts/audit-invariants.sh
 
-# 4. Android unit tests, Lint, and R8 release build
+# 4. Android static analysis, unit tests, Lint, and R8 release build
+./scripts/detekt.sh
 cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 ```
 
@@ -101,7 +102,7 @@ rg -n '\$\{\{' .github/workflows/
 
 1. **Phase 2 (Cross-Stack Correlation):** Confirm host and Android enforce symmetric constraints (e.g., 64-char hex challenge validation on both sides, matching `ucp-1` timestamps/framing, mutual unpairing/revocation behavior).
 2. **Phase 3 (Lockstep Hardening & Regression Tests):** Fix verified issues in small, backward-compatible changes and add targeted regression tests for every High/Medium finding.
-3. **Phase 4 (Full-Stack Verification Gate):** Re-run all Phase 0 gates (`audit-invariants.sh`, `verify-protocol-lockstep.sh`, `go vet`, `go test -race -count=1 ./...`, `scripts/package.sh`, `shellcheck`, and Android `testDebugUnitTest lintDebug assembleRelease`) and inspect `git diff` before tagging.
+3. **Phase 4 (Full-Stack Verification Gate):** Re-run all Phase 0 gates (`audit-invariants.sh`, `verify-protocol-lockstep.sh`, `go vet`, `go test -race -count=1 ./...`, `scripts/package.sh`, `shellcheck`, `scripts/detekt.sh`, and Android `testDebugUnitTest lintDebug assembleRelease`) and inspect `git diff` before tagging.
 
 ---
 

@@ -84,6 +84,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Run Detekt static analysis
+        run: ./scripts/detekt.sh
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run unit & protocol contract tests
@@ -97,21 +100,6 @@ jobs:
       - name: Verify R8 minified release build
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
-
-      - name: Run Detekt static analysis
-        run: |
-          DETEKT_VERSION="1.23.8"
-          # Official Maven Central SHA-256 for detekt-cli-1.23.8-all.jar
-          DETEKT_SHA256="3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245"
-          DETEKT_JAR="$RUNNER_TEMP/detekt-cli.jar"
-          curl --fail --show-error --silent --location \
-            "https://repo1.maven.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
-            -o "$DETEKT_JAR"
-          printf '%s  %s\n' "$DETEKT_SHA256" "$DETEKT_JAR" | sha256sum -c -
-          java -jar "$DETEKT_JAR" \
-            --input android/app/src/main/java \
-            --config android/config/detekt/detekt.yml \
-            --build-upon-default-config
 
       - name: Upload Android Lint report on failure
         if: failure()

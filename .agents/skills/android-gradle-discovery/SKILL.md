@@ -60,7 +60,8 @@ Batch Gradle tasks into a single invocation when using `--no-daemon` to avoid re
 # Fast unit + contract + migration tests
 cd android && ./gradlew testDebugUnitTest --no-daemon
 
-# Full CI-equivalent gate (tests + Android Lint + R8 minified release APK)
+# Full CI-equivalent gate (Detekt + tests + Android Lint + R8 minified release APK)
+./scripts/detekt.sh
 cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 
 # Version-stamped release build (signed if ucp.signing.* or UCP_KEYSTORE_* are set)
