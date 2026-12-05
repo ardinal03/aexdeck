@@ -1,0 +1,1086 @@
+package com.ucp.client.presentation.power
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DeviceThermostat
+import androidx.compose.material.icons.rounded.EnergySavingsLeaf
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ucp.client.domain.model.BatteryState
+import com.ucp.client.domain.model.FanMode
+import com.ucp.client.domain.model.FanReading
+import com.ucp.client.domain.model.FanState
+import com.ucp.client.domain.model.PowerActionsCapabilities
+import com.ucp.client.domain.model.PowerProfile
+import com.ucp.client.domain.model.PowerState
+import com.ucp.client.domain.model.SystemPowerAction
+import com.ucp.client.domain.model.ThermalSensor
+import com.ucp.client.domain.model.ThermalState
+import com.ucp.client.presentation.common.UcpFloatingBannerHost
+import com.ucp.client.presentation.common.UcpScrollbarOverlay
+import com.ucp.client.presentation.common.ucpAmbientBackdrop
+import com.ucp.client.presentation.common.ucpGlassSurface
+import com.ucp.client.presentation.dashboard.BatteryDeviceDetailPanel
+import com.ucp.client.presentation.dashboard.BatteryUnavailableRow
+import com.ucp.client.presentation.dashboard.BlueZExperimentalHintBanner
+import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
+import com.ucp.client.presentation.theme.UcpColors
+import java.text.NumberFormat
+import java.util.Locale
+
+@Composable
+fun PowerScreen(
+  windowWidthSizeClass: WindowWidthSizeClass,
+  focusDeviceId: String?,
+  onNavigateBack: () -> Unit,
+  viewModel: PowerViewModel = hiltViewModel(),
+) {
+  val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  LaunchedEffect(focusDeviceId) {
+    viewModel.setInitialFocusDevice(focusDeviceId)
+  }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START -> viewModel.setTelemetryPollingActive(true)
+        Lifecycle.Event.ON_STOP -> viewModel.setTelemetryPollingActive(false)
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+      viewModel.setTelemetryPollingActive(true)
+    }
+    onDispose {
+      viewModel.setTelemetryPollingActive(false)
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .ucpAmbientBackdrop(),
+  ) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      topBar = {
+        PowerTopBar(
+          subtitle = state.topBarSubtitle,
+          isRefreshing = state.isRefreshing,
+          onNavigateBack = onNavigateBack,
+          onRefresh = viewModel::refreshAll,
+        )
+      },
+    ) { innerPadding ->
+      BoxWithConstraints(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(innerPadding),
+      ) {
+        val isSideBySide = windowWidthSizeClass != WindowWidthSizeClass.Compact && maxWidth > maxHeight
+
+        if (isSideBySide) {
+          val leftScroll = rememberScrollState()
+          val rightScroll = rememberScrollState()
+          Row(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .verticalScroll(leftScroll)
+                  .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                PowerProfileCard(
+                  powerState = state.powerState,
+                  isUpdating = state.isSettingProfile,
+                  onSelectProfile = viewModel::selectPowerProfile,
+                )
+                if (state.powerState.fan.supported || state.powerState.fan.fans.isNotEmpty() || state.powerState.thermal.available) {
+                  FanAndThermalCard(
+                    fan = state.powerState.fan,
+                    thermal = state.powerState.thermal,
+                    isTogglingFan = state.isTogglingFan,
+                    onSelectFanMode = viewModel::setFanMode,
+                  )
+                }
+                SystemPowerActionsCard(
+                  actions = state.powerState.actions,
+                  isLockExecuting = state.isLockExecuting,
+                  executingAction = state.executingPowerAction,
+                  onLockScreen = viewModel::lockScreen,
+                  onRequestAction = viewModel::requestPowerAction,
+                )
+              }
+              UcpScrollbarOverlay(
+                scrollState = leftScroll,
+                modifier = Modifier.align(Alignment.CenterEnd),
+              )
+            }
+
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .verticalScroll(rightScroll)
+                  .padding(start = 8.dp, end = 18.dp, top = 4.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                BatteriesSectionCard(
+                  batteryState = state.batteryState,
+                  focusedDeviceId = state.focusedBatteryDeviceId,
+                  onRetry = viewModel::refreshAll,
+                )
+              }
+              UcpScrollbarOverlay(
+                scrollState = rightScroll,
+                modifier = Modifier.align(Alignment.CenterEnd),
+              )
+            }
+          }
+        } else {
+          val scrollState = rememberScrollState()
+          Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 84.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              PowerProfileCard(
+                powerState = state.powerState,
+                isUpdating = state.isSettingProfile,
+                onSelectProfile = viewModel::selectPowerProfile,
+              )
+              if (state.powerState.fan.supported || state.powerState.fan.fans.isNotEmpty() || state.powerState.thermal.available) {
+                FanAndThermalCard(
+                  fan = state.powerState.fan,
+                  thermal = state.powerState.thermal,
+                  isTogglingFan = state.isTogglingFan,
+                  onSelectFanMode = viewModel::setFanMode,
+                )
+              }
+              SystemPowerActionsCard(
+                actions = state.powerState.actions,
+                isLockExecuting = state.isLockExecuting,
+                executingAction = state.executingPowerAction,
+                onLockScreen = viewModel::lockScreen,
+                onRequestAction = viewModel::requestPowerAction,
+              )
+              BatteriesSectionCard(
+                batteryState = state.batteryState,
+                focusedDeviceId = state.focusedBatteryDeviceId,
+                onRetry = viewModel::refreshAll,
+              )
+            }
+
+            UcpScrollbarOverlay(
+              scrollState = scrollState,
+              modifier = Modifier.align(Alignment.CenterEnd),
+            )
+          }
+        }
+
+        UcpFloatingBannerHost(
+          banner = state.banner,
+          onDismiss = viewModel::dismissBanner,
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+        )
+      }
+    }
+
+    val confirmAction = state.pendingConfirmAction
+    if (confirmAction != null) {
+      PowerActionConfirmationDialog(
+        action = confirmAction,
+        isExecuting = state.executingPowerAction == confirmAction,
+        onConfirm = viewModel::confirmPowerAction,
+        onDismiss = viewModel::dismissPowerActionDialog,
+      )
+    }
+  }
+}
+
+@Composable
+private fun PowerTopBar(
+  subtitle: String,
+  isRefreshing: Boolean,
+  onNavigateBack: () -> Unit,
+  onRefresh: () -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .statusBarsPadding()
+      .padding(horizontal = 18.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(38.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateSurface)
+        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
+        .clickable(onClick = onNavigateBack),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+        contentDescription = "Back to Dashboard",
+        tint = UcpColors.TextPrimary,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = "Power & Thermal",
+        style = MaterialTheme.typography.headlineSmall,
+        color = UcpColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    Box(
+      modifier = Modifier
+        .size(38.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateSurface)
+        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
+        .clickable(enabled = !isRefreshing) {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onRefresh()
+        },
+      contentAlignment = Alignment.Center,
+    ) {
+      if (isRefreshing) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp),
+          strokeWidth = 2.dp,
+          color = UcpColors.UbuntuCoral,
+        )
+      } else {
+        Icon(
+          imageVector = Icons.Rounded.Refresh,
+          contentDescription = "Refresh power and battery state",
+          tint = UcpColors.TextPrimary,
+          modifier = Modifier.size(19.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun PowerProfileCard(
+  powerState: PowerState,
+  isUpdating: Boolean,
+  onSelectProfile: (PowerProfile) -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
+  val profiles = powerState.availableProfiles.ifEmpty {
+    listOf(PowerProfile.POWER_SAVER, PowerProfile.BALANCED, PowerProfile.PERFORMANCE)
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .ucpGlassSurface(shape = RoundedCornerShape(22.dp), surfaceAlpha = 0.70f)
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "POWER PROFILE",
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontWeight = FontWeight.SemiBold,
+          letterSpacing = 0.7.sp,
+        ),
+        color = UcpColors.TextMuted,
+      )
+      if (isUpdating) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(14.dp),
+          strokeWidth = 1.8.dp,
+          color = UcpColors.AccentSky,
+        )
+      } else {
+        Text(
+          text = when {
+            !powerState.synced -> "Syncing…"
+            !powerState.profileAvailable -> "Unavailable"
+            else -> powerState.activeProfile?.label ?: "Unknown"
+          },
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = UbuntuMonoFontFamily,
+          color = if (powerState.profileAvailable) UcpColors.AccentSky else UcpColors.TextMuted,
+        )
+      }
+    }
+
+    if (powerState.synced && !powerState.profileAvailable) {
+      Text(
+        text = "Ubuntu power-profiles-daemon is not available on this host.",
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.TextSecondary,
+      )
+    } else {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        profiles.forEach { profile ->
+          val selected = powerState.activeProfile == profile
+          val accent = when (profile) {
+            PowerProfile.POWER_SAVER -> UcpColors.EmeraldConnected
+            PowerProfile.BALANCED -> UcpColors.AccentBlue
+            PowerProfile.PERFORMANCE -> UcpColors.AmberPending
+          }
+          val icon = when (profile) {
+            PowerProfile.POWER_SAVER -> Icons.Rounded.EnergySavingsLeaf
+            PowerProfile.BALANCED -> Icons.Rounded.Speed
+            PowerProfile.PERFORMANCE -> Icons.Rounded.Bolt
+          }
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(14.dp))
+              .background(
+                if (selected) accent.copy(alpha = 0.18f) else UcpColors.SlateBg.copy(alpha = 0.76f),
+              )
+              .border(
+                width = if (selected) 1.2.dp else 1.dp,
+                color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
+                shape = RoundedCornerShape(14.dp),
+              )
+              .clickable(enabled = powerState.profileAvailable && !isUpdating) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectProfile(profile)
+              }
+              .padding(horizontal = 8.dp, vertical = 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = icon,
+              contentDescription = profile.label,
+              tint = if (selected) accent else UcpColors.TextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = profile.shortLabel,
+              style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+              ),
+              color = if (selected) UcpColors.TextPrimary else UcpColors.TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      if (powerState.performanceDegraded.isNotBlank()) {
+        Text(
+          text = "Performance degraded: ${powerState.performanceDegraded}",
+          style = MaterialTheme.typography.labelSmall,
+          color = UcpColors.AmberPending,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun FanAndThermalCard(
+  fan: FanState,
+  thermal: ThermalState,
+  isTogglingFan: Boolean,
+  onSelectFanMode: (FanMode) -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
+  val isMax = fan.isMaxBoost
+  val badgeAccent = if (isMax) UcpColors.AmberPending else UcpColors.EmeraldConnected
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .ucpGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        accentTint = if (isMax) UcpColors.AmberPending else null,
+        borderColor = if (isMax) UcpColors.AmberPending.copy(alpha = 0.45f) else null,
+        surfaceAlpha = 0.70f,
+      )
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Air,
+          contentDescription = null,
+          tint = if (isMax) UcpColors.AmberPending else UcpColors.AccentSky,
+          modifier = Modifier.size(16.dp),
+        )
+        Text(
+          text = "FAN & THERMAL",
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.7.sp,
+          ),
+          color = UcpColors.TextMuted,
+        )
+      }
+
+      if (fan.supported) {
+        Text(
+          text = when (fan.mode) {
+            FanMode.MAX -> "MAX BOOST"
+            FanMode.AUTO -> "AUTO"
+            FanMode.MANUAL -> "MANUAL"
+            FanMode.UNKNOWN -> "UNKNOWN"
+          },
+          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+          fontFamily = UbuntuMonoFontFamily,
+          color = badgeAccent,
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(badgeAccent.copy(alpha = 0.14f))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        )
+      }
+    }
+
+    if (fan.supported) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FanModeSegmentButton(
+          label = "Auto",
+          subtitle = "EC Managed",
+          selected = fan.mode == FanMode.AUTO,
+          accent = UcpColors.AccentBlue,
+          enabled = fan.controllable && !isTogglingFan,
+          isLoading = isTogglingFan && fan.mode != FanMode.AUTO,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSelectFanMode(FanMode.AUTO)
+          },
+          modifier = Modifier.weight(1f),
+        )
+        FanModeSegmentButton(
+          label = "Max Boost",
+          subtitle = "Full Speed",
+          selected = fan.mode == FanMode.MAX,
+          accent = UcpColors.AmberPending,
+          enabled = fan.controllable && !isTogglingFan,
+          isLoading = isTogglingFan && fan.mode != FanMode.MAX,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onSelectFanMode(FanMode.MAX)
+          },
+          modifier = Modifier.weight(1f),
+        )
+      }
+    }
+
+    AnimatedVisibility(
+      visible = fan.setupRequired,
+      enter = expandVertically() + fadeIn(),
+      exit = shrinkVertically() + fadeOut(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(14.dp))
+          .background(UcpColors.AmberPending.copy(alpha = 0.12f))
+          .border(1.dp, UcpColors.AmberPending.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+          .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Info,
+          contentDescription = null,
+          tint = UcpColors.AmberPending,
+          modifier = Modifier
+            .padding(top = 1.dp)
+            .size(16.dp),
+        )
+        Text(
+          text = "Fan hardware detected (${fan.driver.ifBlank { "hwmon" }}), but write permission is not configured. Run sudo ./scripts/setup-fan-control.sh on Ubuntu to enable Auto/Max control.",
+          style = MaterialTheme.typography.bodySmall,
+          color = UcpColors.TextPrimary,
+        )
+      }
+    }
+
+    if (fan.fans.isNotEmpty()) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        fan.fans.forEach { reading ->
+          FanRpmChip(
+            reading = reading,
+            isBoosted = isMax,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+
+    if (thermal.available && thermal.sensors.isNotEmpty()) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        thermal.sensors.forEach { sensor ->
+          ThermalSensorChip(
+            sensor = sensor,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun FanModeSegmentButton(
+  label: String,
+  subtitle: String,
+  selected: Boolean,
+  accent: Color,
+  enabled: Boolean,
+  isLoading: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(14.dp))
+      .background(
+        if (selected) accent.copy(alpha = 0.18f) else UcpColors.SlateBg.copy(alpha = 0.76f),
+      )
+      .border(
+        width = if (selected) 1.2.dp else 1.dp,
+        color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
+        shape = RoundedCornerShape(14.dp),
+      )
+      .clickable(enabled = enabled, onClick = onClick)
+      .padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge.copy(
+          fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        ),
+        color = when {
+          selected -> UcpColors.TextPrimary
+          enabled -> UcpColors.TextSecondary
+          else -> UcpColors.TextMuted
+        },
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextMuted,
+      )
+    }
+
+    if (isLoading) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(15.dp),
+        strokeWidth = 2.dp,
+        color = accent,
+      )
+    }
+  }
+}
+
+@Composable
+private fun FanRpmChip(
+  reading: FanReading,
+  isBoosted: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val formattedRpm = NumberFormat.getIntegerInstance(Locale.US).format(reading.rpm)
+  Column(
+    modifier = modifier
+      .clip(RoundedCornerShape(13.dp))
+      .background(UcpColors.SlateBg.copy(alpha = 0.78f))
+      .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(13.dp))
+      .padding(horizontal = 12.dp, vertical = 9.dp),
+    verticalArrangement = Arrangement.spacedBy(3.dp),
+  ) {
+    Text(
+      text = reading.label.ifBlank { reading.id.uppercase() },
+      style = MaterialTheme.typography.labelSmall,
+      color = UcpColors.TextMuted,
+      maxLines = 1,
+    )
+    Text(
+      text = "$formattedRpm RPM",
+      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+      fontFamily = UbuntuMonoFontFamily,
+      color = if (isBoosted) UcpColors.AmberPending else UcpColors.TextPrimary,
+      maxLines = 1,
+    )
+  }
+}
+
+@Composable
+private fun ThermalSensorChip(
+  sensor: ThermalSensor,
+  modifier: Modifier = Modifier,
+) {
+  val severityColor = thermalTempColor(sensor.tempC)
+  val formattedTemp = String.format(Locale.US, "%.0f°C", sensor.tempC)
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(13.dp))
+      .background(UcpColors.SlateBg.copy(alpha = 0.78f))
+      .border(
+        width = 1.dp,
+        color = if (sensor.tempC >= 75.0) severityColor.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.06f),
+        shape = RoundedCornerShape(13.dp),
+      )
+      .padding(horizontal = 12.dp, vertical = 9.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = sensor.label,
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextMuted,
+        maxLines = 1,
+      )
+      Text(
+        text = formattedTemp,
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+        fontFamily = UbuntuMonoFontFamily,
+        color = if (sensor.tempC >= 75.0) severityColor else UcpColors.TextPrimary,
+        maxLines = 1,
+      )
+    }
+
+    Icon(
+      imageVector = Icons.Rounded.DeviceThermostat,
+      contentDescription = "${sensor.label} temperature",
+      tint = severityColor,
+      modifier = Modifier.size(18.dp),
+    )
+  }
+}
+
+private fun thermalTempColor(tempC: Double): Color = when {
+  tempC >= 88.0 -> UcpColors.RoseError
+  tempC >= 75.0 -> UcpColors.AmberPending
+  else -> UcpColors.EmeraldConnected
+}
+
+@Composable
+private fun SystemPowerActionsCard(
+  actions: PowerActionsCapabilities,
+  isLockExecuting: Boolean,
+  executingAction: SystemPowerAction?,
+  onLockScreen: () -> Unit,
+  onRequestAction: (SystemPowerAction) -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
+  val anyExecuting = executingAction != null
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(22.dp))
+      .background(UcpColors.SlateSurface)
+      .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(22.dp))
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Text(
+      text = "SYSTEM POWER",
+      style = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.7.sp,
+      ),
+      color = UcpColors.TextMuted,
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      PowerActionButton(
+        label = "Lock",
+        icon = Icons.Rounded.Lock,
+        accent = UcpColors.AccentSky,
+        enabled = !isLockExecuting && !anyExecuting,
+        isLoading = isLockExecuting,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          onLockScreen()
+        },
+        modifier = Modifier.weight(1f),
+      )
+      PowerActionButton(
+        label = "Suspend",
+        icon = Icons.Rounded.Bedtime,
+        accent = UcpColors.AccentBlue,
+        enabled = actions.canSuspend && !anyExecuting,
+        isLoading = executingAction == SystemPowerAction.SUSPEND,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onRequestAction(SystemPowerAction.SUSPEND)
+        },
+        modifier = Modifier.weight(1f),
+      )
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      PowerActionButton(
+        label = "Restart",
+        icon = Icons.Rounded.RestartAlt,
+        accent = UcpColors.AmberPending,
+        enabled = actions.canRestart && !anyExecuting,
+        isLoading = executingAction == SystemPowerAction.RESTART,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onRequestAction(SystemPowerAction.RESTART)
+        },
+        modifier = Modifier.weight(1f),
+      )
+      PowerActionButton(
+        label = "Shutdown",
+        icon = Icons.Rounded.PowerSettingsNew,
+        accent = UcpColors.RoseError,
+        enabled = actions.canShutdown && !anyExecuting,
+        isLoading = executingAction == SystemPowerAction.SHUTDOWN,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onRequestAction(SystemPowerAction.SHUTDOWN)
+        },
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun PowerActionButton(
+  label: String,
+  icon: ImageVector,
+  accent: Color,
+  enabled: Boolean,
+  isLoading: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val effectiveAccent = if (enabled) accent else UcpColors.TextMuted
+  Row(
+    modifier = modifier
+      .height(52.dp)
+      .clip(RoundedCornerShape(15.dp))
+      .background(if (enabled) accent.copy(alpha = 0.13f) else UcpColors.SlateBg.copy(alpha = 0.6f))
+      .border(
+        width = 1.dp,
+        color = if (enabled) accent.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.05f),
+        shape = RoundedCornerShape(15.dp),
+      )
+      .clickable(enabled = enabled, onClick = onClick)
+      .padding(horizontal = 13.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(9.dp),
+  ) {
+    if (isLoading) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(18.dp),
+        strokeWidth = 2.dp,
+        color = effectiveAccent,
+      )
+    } else {
+      Icon(
+        imageVector = icon,
+        contentDescription = label,
+        tint = effectiveAccent,
+        modifier = Modifier.size(19.dp),
+      )
+    }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+      color = if (enabled) UcpColors.TextPrimary else UcpColors.TextMuted,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+@Composable
+private fun BatteriesSectionCard(
+  batteryState: BatteryState,
+  focusedDeviceId: String?,
+  onRetry: () -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(22.dp))
+      .background(UcpColors.SlateSurface)
+      .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(22.dp))
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "BATTERIES & PERIPHERALS",
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontWeight = FontWeight.SemiBold,
+          letterSpacing = 0.7.sp,
+        ),
+        color = UcpColors.TextMuted,
+      )
+      if (batteryState.available && batteryState.devices.isNotEmpty()) {
+        val countText = if (batteryState.devices.size == 1) "1 device" else "${batteryState.devices.size} devices"
+        Text(
+          text = countText,
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = UbuntuMonoFontFamily,
+          color = UcpColors.TextSecondary,
+        )
+      }
+    }
+
+    if (!batteryState.available) {
+      BatteryUnavailableRow(onRetry = onRetry)
+    } else if (!batteryState.synced && batteryState.devices.isEmpty()) {
+      Text(
+        text = "Syncing battery status…",
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.TextMuted,
+      )
+    } else if (batteryState.devices.isEmpty()) {
+      Text(
+        text = "No battery-powered devices detected on Ubuntu.",
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.TextSecondary,
+      )
+    } else {
+      batteryState.devices.forEach { device ->
+        BatteryDeviceDetailPanel(
+          device = device,
+          isFocused = device.id == focusedDeviceId,
+        )
+      }
+    }
+
+    AnimatedVisibility(
+      visible = batteryState.available && batteryState.bluezHint.show,
+      enter = expandVertically() + fadeIn(),
+      exit = shrinkVertically() + fadeOut(),
+    ) {
+      BlueZExperimentalHintBanner(missingDevices = batteryState.bluezHint.missingDevices)
+    }
+  }
+}
+
+@Composable
+private fun PowerActionConfirmationDialog(
+  action: SystemPowerAction,
+  isExecuting: Boolean,
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val title: String
+  val body: String
+  val confirmLabel: String
+  val confirmColor: Color
+  when (action) {
+    SystemPowerAction.SUSPEND -> {
+      title = "Suspend Ubuntu?"
+      body = "Your laptop will enter sleep mode and disconnect from Android."
+      confirmLabel = "Suspend"
+      confirmColor = UcpColors.AccentBlue
+    }
+    SystemPowerAction.RESTART -> {
+      title = "Restart Ubuntu?"
+      body = "All open applications will close and your laptop will reboot. Unsaved work may be lost."
+      confirmLabel = "Restart"
+      confirmColor = UcpColors.AmberPending
+    }
+    SystemPowerAction.SHUTDOWN -> {
+      title = "Shut down Ubuntu?"
+      body = "Your laptop will power off completely. Unsaved work may be lost."
+      confirmLabel = "Shut Down"
+      confirmColor = UcpColors.RoseError
+    }
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = UcpColors.SlateSurface,
+    titleContentColor = UcpColors.TextPrimary,
+    textContentColor = UcpColors.TextSecondary,
+    title = {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+      )
+    },
+    text = {
+      Text(
+        text = body,
+        style = MaterialTheme.typography.bodyMedium,
+      )
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        enabled = !isExecuting,
+      ) {
+        Text("Cancel", color = UcpColors.TextSecondary)
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onConfirm,
+        enabled = !isExecuting,
+        colors = ButtonDefaults.buttonColors(
+          containerColor = confirmColor,
+          contentColor = Color.White,
+        ),
+        shape = RoundedCornerShape(12.dp),
+      ) {
+        if (isExecuting) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = Color.White,
+          )
+          Spacer(modifier = Modifier.size(8.dp))
+        }
+        Text(
+          text = confirmLabel,
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        )
+      }
+    },
+  )
+}

@@ -45,9 +45,9 @@ Ubuntu Control Panel pairs a lightweight, single-binary **Go desktop daemon** (w
   - Instant Play/Pause, Next/Previous, and **±10s Seek** (with rapid tap pooling, `SetPosition` preference, and transition grace holding) across Spotify, Chrome, Firefox, VLC, and any MPRIS2 player over Session D-Bus.
   - Multi-player switcher and live album artwork streaming (`media_get_artwork`).
 
-- **🔋 Host & Peripheral Battery Monitor (+ Galaxy Buds L/R/Case)**
-  - Real-time **UPower + BlueZ** System D-Bus monitoring for laptop battery (`BAT0`), Bluetooth headsets, and wireless HID peripherals with zero background polling.
-  - Native **Samsung Galaxy Buds RFCOMM SPP** telemetry decoding (`Left`, `Right`, and `Charging Case` battery levels, charging state, placement, and last-known case retention).
+- **🔋 Power, Thermal, Fan Control & Peripheral Battery Monitor (+ Galaxy Buds L/R/Case)**
+  - Real-time **UPower + BlueZ** System D-Bus monitoring for laptop battery (`BAT0`), Bluetooth headsets, and wireless HID peripherals with zero background polling, plus native **Samsung Galaxy Buds RFCOMM SPP** (`Left`, `Right`, `Case`).
+  - Dedicated **Power & Thermal** screen: switch Ubuntu **Power Profiles** (`Power Saver`, `Balanced`, `Performance`) bidirectionally with GNOME, toggle laptop **Fan Auto ↔ Max Boost** (also 1-tap from the Dashboard Quick Actions row) with live **Fan RPM** & **CPU/GPU temperature** telemetry (polled gently only while `PowerScreen` is visible), and execute confirmed **Suspend**, **Restart**, and **Shutdown** via `systemd-logind`.
 
 ---
 
@@ -100,6 +100,10 @@ Optional hardware enhancements:
 - **Bluetooth Peripheral Battery (BlueZ Experimental):**
   ```bash
   sudo ./scripts/setup-bluez-battery.sh
+  ```
+- **Laptop Fan Auto/Max Control (`hwmon` `pwm1_enable`):**
+  ```bash
+  sudo ./scripts/setup-fan-control.sh
   ```
 
 ### 2. Build & Run the Ubuntu Host
@@ -170,6 +174,7 @@ ubuntu-control-panel/
 | [docs/media-control-spec.md](docs/media-control-spec.md) | Native MPRIS2 media playback, multi-player switcher, and album artwork streaming |
 | [docs/display-control-spec.md](docs/display-control-spec.md) | Multi-monitor brightness (Mutter + DDC/CI), presets, and GNOME Night Light |
 | [docs/battery-monitor-spec.md](docs/battery-monitor-spec.md) | Host & Bluetooth peripheral battery monitor (UPower, BlueZ, Galaxy Buds RFCOMM) |
+| [docs/power-and-fan-spec.md](docs/power-and-fan-spec.md) | Power Profiles, Fan Auto/Max & live thermal telemetry, confirmed Suspend/Restart/Shutdown, `PowerScreen` |
 | [docs/app-launcher-spec.md](docs/app-launcher-spec.md) | Hybrid Application Launcher, XDG `.desktop` discovery, native SVG/PNG icons, Macro Deck pinning |
 | [docs/web-links-spec.md](docs/web-links-spec.md) | Web Links & Chrome Profile Launcher (`web_profiles_get`, `web_open_url`, `WebLinksScreen`) |
 | [docs/dashboard-redesign-spec.md](docs/dashboard-redesign-spec.md) | Bento Dashboard architecture, glass visual system, tactile pill sliders, and unified scrollbars |

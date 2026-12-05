@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +71,7 @@ import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.common.UcpTactilePillSlider
 import com.ucp.client.presentation.common.ucpAmbientBackdrop
 import com.ucp.client.presentation.common.ucpGlassSurface
+import com.ucp.client.presentation.dashboard.volumeIconFor
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 import kotlin.math.roundToInt
@@ -104,46 +106,107 @@ fun AudioScreen(
     Scaffold(
       containerColor = Color.Transparent,
       topBar = {
-      AudioTopBar(
-        audioState = state.audioState,
-        isRefreshing = state.isRefreshing,
-        onNavigateBack = onNavigateBack,
-        onRefresh = viewModel::refresh,
-      )
-    },
-  ) { innerPadding ->
-    BoxWithConstraints(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding),
-    ) {
-      val isSideBySideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
-        maxWidth > maxHeight
+        AudioTopBar(
+          audioState = state.audioState,
+          isRefreshing = state.isRefreshing,
+          onNavigateBack = onNavigateBack,
+          onRefresh = viewModel::refresh,
+        )
+      },
+    ) { innerPadding ->
+      BoxWithConstraints(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(innerPadding),
+      ) {
+        val isSideBySideLayout = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
+          maxWidth > maxHeight
 
-      if (isSideBySideLayout) {
-        val leftScrollState = rememberScrollState()
-        val rightScrollState = rememberScrollState()
-        Row(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Box(
+        if (isSideBySideLayout) {
+          val leftScrollState = rememberScrollState()
+          val rightScrollState = rememberScrollState()
+          Row(
             modifier = Modifier
-              .weight(1f)
-              .fillMaxHeight(),
+              .fillMaxSize()
+              .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .verticalScroll(leftScrollState)
+                  .padding(start = 18.dp, end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                OutputSection(
+                  state = state,
+                  onToggleOutputMute = viewModel::toggleOutputMute,
+                  onOutputVolumeChange = viewModel::onOutputVolumeChange,
+                  onOutputVolumeFinished = viewModel::onOutputVolumeChangeFinished,
+                  onSelectSink = viewModel::selectOutputSink,
+                )
+                MicrophoneSection(
+                  audioState = state.audioState,
+                  switchingSourceName = state.switchingSourceName,
+                  onToggleMicMute = viewModel::toggleMicMute,
+                  onMicVolumeChange = viewModel::onMicVolumeChange,
+                  onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
+                  onSelectSource = viewModel::selectInputSource,
+                )
+              }
+              UcpScrollbarOverlay(
+                scrollState = leftScrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+              )
+            }
+
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .verticalScroll(rightScrollState)
+                  .padding(start = 6.dp, end = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                AppMixerSection(
+                  streams = state.audioState.appStreams,
+                  sinks = state.audioState.sinks,
+                  onAppVolumeChange = viewModel::onAppVolumeChange,
+                  onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
+                  onToggleAppMute = viewModel::toggleAppMute,
+                  onMoveAppToSink = viewModel::moveAppToSink,
+                )
+              }
+              UcpScrollbarOverlay(
+                scrollState = rightScrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+              )
+            }
+          }
+        } else {
+          val portraitScrollState = rememberScrollState()
+          Box(modifier = Modifier.fillMaxSize()) {
             Column(
               modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(leftScrollState)
-                .padding(start = 18.dp, end = 16.dp),
+                .verticalScroll(portraitScrollState)
+                .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
               verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-              OutputDevicesSection(
-                sinks = state.audioState.sinks,
-                switchingSinkName = state.switchingSinkName,
+              OutputSection(
+                state = state,
+                onToggleOutputMute = viewModel::toggleOutputMute,
+                onOutputVolumeChange = viewModel::onOutputVolumeChange,
+                onOutputVolumeFinished = viewModel::onOutputVolumeChangeFinished,
                 onSelectSink = viewModel::selectOutputSink,
               )
               MicrophoneSection(
@@ -154,25 +217,6 @@ fun AudioScreen(
                 onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
                 onSelectSource = viewModel::selectInputSource,
               )
-            }
-            UcpScrollbarOverlay(
-              scrollState = leftScrollState,
-              modifier = Modifier.align(Alignment.CenterEnd),
-            )
-          }
-
-          Box(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxHeight(),
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rightScrollState)
-                .padding(start = 6.dp, end = 18.dp),
-              verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
               AppMixerSection(
                 streams = state.audioState.appStreams,
                 sinks = state.audioState.sinks,
@@ -183,59 +227,21 @@ fun AudioScreen(
               )
             }
             UcpScrollbarOverlay(
-              scrollState = rightScrollState,
+              scrollState = portraitScrollState,
               modifier = Modifier.align(Alignment.CenterEnd),
             )
           }
         }
-      } else {
-        val portraitScrollState = rememberScrollState()
-        Box(modifier = Modifier.fillMaxSize()) {
-          Column(
-            modifier = Modifier
-              .fillMaxSize()
-              .verticalScroll(portraitScrollState)
-              .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            OutputDevicesSection(
-              sinks = state.audioState.sinks,
-              switchingSinkName = state.switchingSinkName,
-              onSelectSink = viewModel::selectOutputSink,
-            )
-            MicrophoneSection(
-              audioState = state.audioState,
-              switchingSourceName = state.switchingSourceName,
-              onToggleMicMute = viewModel::toggleMicMute,
-              onMicVolumeChange = viewModel::onMicVolumeChange,
-              onMicVolumeFinished = viewModel::onMicVolumeChangeFinished,
-              onSelectSource = viewModel::selectInputSource,
-            )
-            AppMixerSection(
-              streams = state.audioState.appStreams,
-              sinks = state.audioState.sinks,
-              onAppVolumeChange = viewModel::onAppVolumeChange,
-              onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
-              onToggleAppMute = viewModel::toggleAppMute,
-              onMoveAppToSink = viewModel::moveAppToSink,
-            )
-          }
-          UcpScrollbarOverlay(
-            scrollState = portraitScrollState,
-            modifier = Modifier.align(Alignment.CenterEnd),
-          )
-        }
-      }
 
-      UcpFloatingBannerHost(
-        banner = state.banner,
-        onDismiss = viewModel::dismissBanner,
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
-      )
+        UcpFloatingBannerHost(
+          banner = state.banner,
+          onDismiss = viewModel::dismissBanner,
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+        )
+      }
     }
-  }
   }
 }
 
@@ -317,109 +323,187 @@ private fun AudioTopBar(
 }
 
 @Composable
-private fun OutputDevicesSection(
-  sinks: List<AudioSink>,
-  switchingSinkName: String?,
+private fun OutputSection(
+  state: AudioUiState,
+  onToggleOutputMute: () -> Unit,
+  onOutputVolumeChange: (Int) -> Unit,
+  onOutputVolumeFinished: (Int) -> Unit,
   onSelectSink: (AudioSink) -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
+  val sinks = state.audioState.sinks
+  val hasOutput = state.hasControllableOutput
+  var isDragging by remember { mutableStateOf(false) }
+  var sliderPos by remember { mutableFloatStateOf(state.effectiveOutputVolume.toFloat()) }
+
+  LaunchedEffect(state.effectiveOutputVolume, state.isOutputMuted, state.audioState.defaultSinkName) {
+    if (!isDragging) {
+      sliderPos = state.effectiveOutputVolume.toFloat()
+    }
+  }
+
+  val level = sliderPos.roundToInt().coerceIn(0, 100)
+  val isMuted = level == 0 || (!isDragging && state.isOutputMuted)
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
       .ucpGlassSurface(
         shape = RoundedCornerShape(20.dp),
+        borderColor = if (hasOutput && isMuted) UcpColors.RoseError else null,
         surfaceAlpha = 0.72f,
       )
       .padding(16.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.Top,
       horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(
-        text = "OUTPUT DEVICES",
-        style = MaterialTheme.typography.labelSmall,
-        color = UcpColors.TextMuted,
-      )
-      Text(
-        text = "Moves active apps",
-        style = MaterialTheme.typography.labelSmall,
-        color = UcpColors.TextMuted,
-      )
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = "OUTPUT",
+          style = MaterialTheme.typography.labelSmall,
+          color = UcpColors.TextMuted,
+        )
+        if (state.activeOutputLabel.isNotBlank()) {
+          Text(
+            text = state.activeOutputLabel,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = UcpColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      if (sinks.size > 1) {
+        Text(
+          text = "Moves active apps",
+          style = MaterialTheme.typography.labelSmall,
+          color = UcpColors.TextMuted,
+          modifier = Modifier.padding(start = 10.dp),
+        )
+      }
     }
 
-    if (sinks.isEmpty()) {
+    if (!hasOutput) {
       Text(
         text = "No audio output devices found",
         style = MaterialTheme.typography.bodySmall,
         color = UcpColors.TextSecondary,
       )
     } else {
-      sinks.forEach { sink ->
-        key(sink.name) {
-          val isSwitching = switchingSinkName == sink.name
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .background(
-                if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.14f) else UcpColors.SlateBg,
-              )
-              .border(
-                width = 1.dp,
-                color = if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.65f) else UcpColors.SlateBorder,
-                shape = RoundedCornerShape(14.dp),
-              )
-              .clickable(enabled = !sink.isDefault && switchingSinkName == null) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onSelectSink(sink)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.16f))
+            .clickable {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              isDragging = false
+              onToggleOutputMute()
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = volumeIconFor(displayVolume = level, muted = isMuted),
+            contentDescription = if (isMuted) "Unmute output" else "Mute output",
+            tint = if (isMuted) UcpColors.RoseError else UcpColors.AccentSky,
+            modifier = Modifier.size(21.dp),
+          )
+        }
+
+        UcpTactilePillSlider(
+          value = sliderPos,
+          valueRange = 0f..100f,
+          valueLabel = if (isMuted) "MUTED" else "$level%",
+          isMuted = isMuted,
+          height = 46.dp,
+          cornerRadius = 14.dp,
+          onDragStateChanged = { isDragging = it },
+          onValueChange = { next ->
+            sliderPos = next
+            onOutputVolumeChange(next.roundToInt().coerceIn(0, 100))
+          },
+          onValueChangeFinished = { raw ->
+            val finalLevel = raw.roundToInt().coerceIn(0, 100)
+            sliderPos = finalLevel.toFloat()
+            onOutputVolumeFinished(finalLevel)
+            isDragging = false
+          },
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      if (sinks.size > 1) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          sinks.forEach { sink ->
+            key(sink.name) {
+              val isSwitching = state.switchingSinkName == sink.name
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.12f) else UcpColors.SlateBg)
+                  .border(
+                    width = 1.dp,
+                    color = if (sink.isDefault) UcpColors.UbuntuOrange.copy(alpha = 0.55f) else UcpColors.SlateBorder,
+                    shape = RoundedCornerShape(12.dp),
+                  )
+                  .clickable(enabled = !sink.isDefault && state.switchingSinkName == null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSelectSink(sink)
+                  }
+                  .padding(horizontal = 11.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+              ) {
+                Icon(
+                  imageVector = audioOutputIconFor(sink.deviceType),
+                  contentDescription = null,
+                  tint = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+                  modifier = Modifier.size(17.dp),
+                )
+                Text(
+                  text = sink.description,
+                  style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (sink.isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                  ),
+                  color = UcpColors.TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                Text(
+                  text = if (sink.muted) "Muted" else "${sink.volume}%",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontFamily = UbuntuMonoFontFamily,
+                  color = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+                )
+                if (isSwitching) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = UcpColors.UbuntuCoral,
+                    strokeWidth = 2.dp,
+                  )
+                } else if (sink.isDefault) {
+                  Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Active output",
+                    tint = UcpColors.UbuntuCoral,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
               }
-              .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Icon(
-              imageVector = audioOutputIconFor(sink.deviceType),
-              contentDescription = null,
-              tint = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
-              modifier = Modifier.size(20.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = sink.description,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                  fontWeight = if (sink.isDefault) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = UcpColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              val meta = buildString {
-                append(if (sink.muted) "Muted" else "${sink.volume}%")
-                if (sink.isDefault) append(" · Active")
-              }
-              Text(
-                text = meta,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = UbuntuMonoFontFamily,
-                color = if (sink.isDefault) UcpColors.UbuntuCoral else UcpColors.TextMuted,
-              )
-            }
-            if (isSwitching) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                color = UcpColors.UbuntuCoral,
-                strokeWidth = 2.dp,
-              )
-            } else if (sink.isDefault) {
-              Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = "Active output",
-                tint = UcpColors.UbuntuCoral,
-                modifier = Modifier.size(18.dp),
-              )
             }
           }
         }
@@ -457,7 +541,7 @@ private fun MicrophoneSection(
         shape = RoundedCornerShape(20.dp),
         borderColor = when {
           audioState.micInUse && !isMuted -> UcpColors.EmeraldConnected
-          isMuted -> UcpColors.RoseError
+          isMuted && audioState.micAvailable -> UcpColors.RoseError
           else -> null
         },
         surfaceAlpha = 0.72f,
@@ -470,7 +554,10 @@ private fun MicrophoneSection(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(modifier = Modifier.weight(1f)) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
         Text(
           text = "MICROPHONE",
           style = MaterialTheme.typography.labelSmall,
@@ -480,7 +567,7 @@ private fun MicrophoneSection(
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(top = 3.dp),
+            modifier = Modifier.padding(top = 1.dp),
           ) {
             Box(
               modifier = Modifier
@@ -496,6 +583,14 @@ private fun MicrophoneSection(
               overflow = TextOverflow.Ellipsis,
             )
           }
+        } else if (audioState.activeSourceDescription.isNotBlank()) {
+          Text(
+            text = audioState.activeSourceDescription,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = UcpColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
@@ -728,12 +823,12 @@ private fun AppStreamCard(
       .background(UcpColors.SlateBg)
       .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(14.dp))
       .padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
@@ -751,6 +846,76 @@ private fun AppStreamCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+        }
+      }
+
+      if (sinks.size > 1) {
+        Box {
+          Row(
+            modifier = Modifier
+              .widthIn(max = 136.dp)
+              .clip(RoundedCornerShape(9.dp))
+              .background(UcpColors.SlateSurface)
+              .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(9.dp))
+              .clickable { sinkMenuExpanded = true }
+              .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = audioOutputIconFor(currentSink?.deviceType ?: "speaker"),
+              contentDescription = null,
+              tint = UcpColors.AccentSky,
+              modifier = Modifier.size(13.dp),
+            )
+            Text(
+              text = currentSink?.description ?: "Output",
+              style = MaterialTheme.typography.labelSmall,
+              color = UcpColors.TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+              imageVector = Icons.Rounded.KeyboardArrowDown,
+              contentDescription = "Route app output",
+              tint = UcpColors.TextMuted,
+              modifier = Modifier.size(14.dp),
+            )
+          }
+
+          DropdownMenu(
+            expanded = sinkMenuExpanded,
+            onDismissRequest = { sinkMenuExpanded = false },
+            containerColor = UcpColors.SlateSurfaceHigh,
+          ) {
+            sinks.forEach { sink ->
+              val isCurrent = sink.name == currentSink?.name
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = sink.description,
+                    color = if (isCurrent) UcpColors.AccentSky else UcpColors.TextPrimary,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+                leadingIcon = {
+                  Icon(
+                    imageVector = audioOutputIconFor(sink.deviceType),
+                    contentDescription = null,
+                    tint = if (isCurrent) UcpColors.AccentSky else UcpColors.TextSecondary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                },
+                onClick = {
+                  sinkMenuExpanded = false
+                  onMoveToSink(sink)
+                },
+              )
+            }
+          }
         }
       }
     }
@@ -801,69 +966,6 @@ private fun AppStreamCard(
         },
         modifier = Modifier.weight(1f),
       )
-    }
-
-    if (sinks.size > 1) {
-      Box {
-        Row(
-          modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(UcpColors.SlateSurface)
-            .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(9.dp))
-            .clickable { sinkMenuExpanded = true }
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-          Icon(
-            imageVector = audioOutputIconFor(currentSink?.deviceType ?: "speaker"),
-            contentDescription = null,
-            tint = UcpColors.TextSecondary,
-            modifier = Modifier.size(13.dp),
-          )
-          Text(
-            text = currentSink?.description ?: "Select output",
-            style = MaterialTheme.typography.labelSmall,
-            color = UcpColors.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-          )
-          Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = "Route app output",
-            tint = UcpColors.TextMuted,
-            modifier = Modifier.size(14.dp),
-          )
-        }
-
-        DropdownMenu(
-          expanded = sinkMenuExpanded,
-          onDismissRequest = { sinkMenuExpanded = false },
-        ) {
-          sinks.forEach { sink ->
-            DropdownMenuItem(
-              text = {
-                Text(
-                  text = sink.description,
-                  fontWeight = if (sink.name == currentSink?.name) FontWeight.Bold else FontWeight.Normal,
-                )
-              },
-              leadingIcon = {
-                Icon(
-                  imageVector = audioOutputIconFor(sink.deviceType),
-                  contentDescription = null,
-                  modifier = Modifier.size(18.dp),
-                )
-              },
-              onClick = {
-                sinkMenuExpanded = false
-                onMoveToSink(sink)
-              },
-            )
-          }
-        }
-      }
     }
   }
 }

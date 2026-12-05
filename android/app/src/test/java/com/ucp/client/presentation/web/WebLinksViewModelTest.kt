@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -273,5 +274,43 @@ class WebLinksViewModelTest {
     }
 
     job.cancel()
+  }
+
+  @Test
+  fun `rapid sequential drag moves update synchronously without bouncing on stale room emissions`() = runTest {
+    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    advanceUntilIdle()
+
+    // Drag item 0 -> 1 then 1 -> 2 across rapid frames before Room debounce completes.
+    vm.reorderLinks(0, 1)
+    assertEquals(
+      listOf("preset-github", "preset-youtube", "preset-gemini"),
+      vm.uiState.value.filteredLinks.map { it.id },
+    )
+
+    // Simulate a stale Room emission arriving mid-drag: order must NOT snap backward!
+    linksFlow.value = sampleLinks
+    runCurrent()
+    assertEquals(
+      listOf("preset-github", "preset-youtube", "preset-gemini"),
+      vm.uiState.value.filteredLinks.map { it.id },
+    )
+
+    vm.reorderLinks(1, 2)
+    assertEquals(
+      listOf("preset-github", "preset-gemini", "preset-youtube"),
+      vm.uiState.value.filteredLinks.map { it.id },
+    )
+
+    // Before debounce window elapses, Room has not been flooded with intermediate writes.
+    advanceTimeBy(50L)
+    coVerify(exactly = 0) { webRepo.reorderWebLinks(any()) }
+
+    // Releasing drag flushes final order immediately.
+    vm.flushPendingReorder()
+    runCurrent()
+    coVerify(exactly = 1) {
+      webRepo.reorderWebLinks(listOf("preset-github", "preset-gemini", "preset-youtube"))
+    }
   }
 }

@@ -84,16 +84,19 @@ Audited directly on the target Ubuntu host (`PipeWire` via `pactl --format=json`
 - `@Serializable data object AudioRoute` alongside `PairingRoute`, `DashboardRoute`, `DisplayRoute`, `AppsRoute`, and `WebLinksRoute`.
 - Included in the disconnect auto-return check (`ConnectionState.Disconnected || ConnectionState.Error` → `PairingRoute(manageMode = false)`).
 
-### 4.3 Dedicated `AudioScreen`
-- **Top Bar:** Back button (`ArrowBack`), `"Audio Studio"` title + concise subtitle (`"${sinks.size} outputs · ${appStreams.size} active apps"`, or `"PipeWire mixer & mic control"` when unsynced), and trailing **Refresh** icon button (`audio_refresh`).
+### 4.3 Dedicated `AudioScreen` *(updated per `docs/audio-redesign-spec.md`)*
+- **Top Bar:** Back button (`ArrowBack`), `"Audio Studio"` title + concise subtitle (`"${sinks.size} outputs · ${appStreams.size} active apps"`, or `"PipeWire mixer & mic control"` when unsynced), and trailing **Refresh** icon button (`audio_refresh` + `volume_get`).
 - **Visual Language & Responsive Layout:**
-  - Uses `Modifier.ucpAmbientBackdrop()`, selective `ucpGlassSurface` on the 3 primary section cards (`Output Devices`, `Microphone`, `App Volume Mixer`), `UcpTactilePillSlider` (`46.dp` Mic Gain, `40.dp` App Mixer), simple tonal inner rows, and `UcpScrollbarOverlay(scrollState)` on every scroll container.
-  - Portrait (`maxHeight >= maxWidth`, phones & portrait tablets): Single vertical scrollable column (`Output Devices` → `Microphone` → `App Volume Mixer`).
-  - Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`): 2-column split (Left: `Output Devices` + `Microphone`; Right: `App Volume Mixer`) with independent scrollbars.
-- **Per-App Output Picker:**
-  - When `sinks.size > 1`, each app stream card displays a compact pill showing its current output name (e.g., `USB PnP Audio` ▾). Tapping opens a clean `DropdownMenu` listing all available output sinks; selecting a sink dispatches `audio_move_app_sink`.
+  - Uses `Modifier.ucpAmbientBackdrop()`, selective `ucpGlassSurface` on the 3 primary section cards (`Output`, `Microphone`, `App Volume Mixer`), `UcpTactilePillSlider` (`46.dp` Master Output & Mic Gain, `40.dp` App Mixer), simple tonal inner rows, and `UcpScrollbarOverlay(scrollState)` on every scroll container.
+  - **Symmetrical Output & Microphone Cards:**
+    - `OutputSection`: Header (`"OUTPUT"` + active output name + `"Moves active apps"` hint), `46.dp` Mute squircle (`volumeIconFor`) + `46.dp` Master Output `UcpTactilePillSlider` synced via `MacroRepository.volumeState`, and compact 1-line device switcher rows (when `sinks.size > 1`).
+    - `MicrophoneSection`: Header (`"MICROPHONE"` + live `"Mic in use · <apps>"` badge or active microphone name), `46.dp` Mute squircle + `46.dp` Mic Gain `UcpTactilePillSlider`, and compact 1-line mic switcher rows (when `sources.size > 1`).
+  - Portrait (`maxHeight >= maxWidth`, phones & portrait tablets): Single vertical scrollable column (`Output` → `Microphone` → `App Volume Mixer`).
+  - Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`): 2-column split (Left: `Output` + `Microphone`; Right: `App Volume Mixer`) with independent scrollbars.
+- **Per-App Output Picker (Compact 2-Row `AppStreamCard`):**
+  - When `sinks.size > 1`, each app stream card places a compact routing pill inline on the top-right beside the app name (`widthIn(max = 136.dp)`). Tapping opens a dark `SlateSurfaceHigh` `DropdownMenu` listing all available output sinks; selecting a sink dispatches `audio_move_app_sink`.
 - **Slider Ergonomics (Anti-Jitter):**
-  - Mic Gain slider and each App Stream slider maintain local drag state (`isDragging`) to avoid remote echo jitter, throttle drag updates (`SLIDER_THROTTLE_MS = 60 ms`), apply a post-release `SETTLE_WINDOW_MS = 260 ms` merge lock in `AudioViewModel`, and guarantee final value dispatch on release (`onValueChangeFinished`).
+  - Master Output, Mic Gain, and each App Stream slider maintain local drag state (`isDragging`) to avoid remote echo jitter, throttle drag updates (`SLIDER_THROTTLE_MS = 60 ms`), apply a post-release `SETTLE_WINDOW_MS = 260 ms` merge lock in `AudioViewModel`, cancel active output lock on sink switches, and guarantee final value dispatch on release (`onValueChangeFinished`).
 
 ---
 

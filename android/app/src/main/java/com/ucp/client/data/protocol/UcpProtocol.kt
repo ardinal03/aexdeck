@@ -25,6 +25,7 @@ object UcpProtocol {
   const val TYPE_DISPLAY_STATE = "display_state"
   const val TYPE_BATTERY_STATE = "battery_state"
   const val TYPE_AUDIO_STATE = "audio_state"
+  const val TYPE_POWER_STATE = "power_state"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
@@ -360,6 +361,66 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class PowerActionsDto(
+    @SerialName("can_suspend") val canSuspend: Boolean = false,
+    @SerialName("can_restart") val canRestart: Boolean = false,
+    @SerialName("can_shutdown") val canShutdown: Boolean = false,
+  )
+
+  @Serializable
+  data class FanReadingDto(
+    val id: String = "",
+    val label: String = "",
+    val rpm: Int = 0,
+  )
+
+  @Serializable
+  data class FanStateDto(
+    val supported: Boolean = false,
+    val controllable: Boolean = false,
+    @SerialName("setup_required") val setupRequired: Boolean = false,
+    val mode: String = "unknown",
+    val driver: String = "",
+    val fans: List<FanReadingDto> = emptyList(),
+  )
+
+  @Serializable
+  data class ThermalSensorDto(
+    val id: String = "",
+    val label: String = "",
+    @SerialName("temp_c") val tempC: Double = 0.0,
+    val source: String = "",
+  )
+
+  @Serializable
+  data class ThermalStateDto(
+    val available: Boolean = false,
+    val sensors: List<ThermalSensorDto> = emptyList(),
+  )
+
+  @Serializable
+  data class PowerStateDto(
+    val available: Boolean = false,
+    @SerialName("profile_available") val profileAvailable: Boolean = false,
+    @SerialName("active_profile") val activeProfile: String = "",
+    @SerialName("available_profiles") val availableProfiles: List<String> = emptyList(),
+    @SerialName("performance_degraded") val performanceDegraded: String = "",
+    val actions: PowerActionsDto = PowerActionsDto(),
+    val fan: FanStateDto = FanStateDto(),
+    val thermal: ThermalStateDto = ThermalStateDto(),
+  )
+
+  @Serializable
+  data class PowerSetProfileParamsDto(
+    val profile: String,
+  )
+
+  @Serializable
+  data class FanSetModeParamsDto(
+    val mode: String,
+  )
+
+  @Serializable
   data class AudioSetMicMuteParamsDto(
     val muted: Boolean,
   )
@@ -667,6 +728,29 @@ object UcpProtocol {
   fun parseAudioStateJson(raw: String): AudioStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseAudioState(el)
+  }.getOrNull()
+
+  fun parsePowerState(payload: JsonElement?): PowerStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("profile_available") && !payload.containsKey("fan") && !payload.containsKey("actions")) {
+      return null
+    }
+    if (payload.containsKey("displays") || payload.containsKey("devices") || payload.containsKey("sinks") || payload.containsKey("has_active_player")) {
+      return null
+    }
+    return runCatching {
+      val raw = json.decodeFromJsonElement(PowerStateDto.serializer(), payload)
+      raw.copy(
+        fan = raw.fan.copy(
+          fans = raw.fan.fans.map { f -> f.copy(rpm = f.rpm.coerceAtLeast(0)) },
+        ),
+      )
+    }.getOrNull()
+  }
+
+  fun parsePowerStateJson(raw: String): PowerStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parsePowerState(el)
   }.getOrNull()
 
   fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {

@@ -477,4 +477,60 @@ class UcpProtocolTest {
     assertEquals(0, parsed.sources[0].volume)
     assertEquals(100, parsed.appStreams[0].volume)
   }
+
+  @Test
+  fun powerStateParserIsMutuallyExclusiveAndDecodesFields() {
+    val powerJson = """
+      {
+        "available": true,
+        "profile_available": true,
+        "active_profile": "balanced",
+        "available_profiles": ["power-saver", "balanced", "performance"],
+        "performance_degraded": "",
+        "actions": {
+          "can_suspend": true,
+          "can_restart": true,
+          "can_shutdown": true
+        },
+        "fan": {
+          "supported": true,
+          "controllable": true,
+          "setup_required": false,
+          "mode": "auto",
+          "driver": "hp",
+          "fans": [
+            {"id": "fan1", "label": "Fan 1", "rpm": 2576},
+            {"id": "fan2", "label": "Fan 2", "rpm": -5}
+          ]
+        },
+        "thermal": {
+          "available": true,
+          "sensors": [
+            {"id": "cpu", "label": "CPU", "temp_c": 45.6, "source": "k10temp"},
+            {"id": "gpu", "label": "GPU", "temp_c": 45.0, "source": "amdgpu"}
+          ]
+        }
+      }
+    """.trimIndent()
+
+    assertNull(UcpProtocol.parseVolumeStateJson(powerJson))
+    assertNull(UcpProtocol.parseMediaStateJson(powerJson))
+    assertNull(UcpProtocol.parseDisplayStateJson(powerJson))
+    assertNull(UcpProtocol.parseBatteryStateJson(powerJson))
+    assertNull(UcpProtocol.parseAudioStateJson(powerJson))
+
+    val parsed = UcpProtocol.parsePowerStateJson(powerJson)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.available)
+    assertTrue(parsed.profileAvailable)
+    assertEquals("balanced", parsed.activeProfile)
+    assertEquals(listOf("power-saver", "balanced", "performance"), parsed.availableProfiles)
+    assertTrue(parsed.actions.canSuspend)
+    assertTrue(parsed.fan.supported)
+    assertEquals("auto", parsed.fan.mode)
+    assertEquals(2576, parsed.fan.fans[0].rpm)
+    assertEquals(0, parsed.fan.fans[1].rpm)
+    assertEquals(2, parsed.thermal.sensors.size)
+    assertEquals(45.6, parsed.thermal.sensors[0].tempC, 0.01)
+  }
 }

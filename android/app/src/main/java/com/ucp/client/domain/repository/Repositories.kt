@@ -9,11 +9,15 @@ import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.PowerProfile
+import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.SavedHost
+import com.ucp.client.domain.model.SystemPowerAction
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.model.WebLink
 import com.ucp.client.domain.model.WebOpenMode
@@ -86,6 +90,15 @@ interface BatteryRepository {
   val batteryState: StateFlow<BatteryState>
   suspend fun getBattery(): MacroResult
   suspend fun refreshBattery(): MacroResult
+}
+
+interface PowerRepository {
+  val powerState: StateFlow<PowerState>
+  suspend fun getPower(): MacroResult
+  suspend fun refreshPower(): MacroResult
+  suspend fun setPowerProfile(profile: PowerProfile): MacroResult
+  suspend fun setFanMode(mode: FanMode): MacroResult
+  suspend fun executePowerAction(action: SystemPowerAction): MacroResult
 }
 
 interface AudioRepository {

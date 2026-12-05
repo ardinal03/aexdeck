@@ -39,6 +39,7 @@ type Background struct {
 	appsCtrl     *AppsController
 	audioCtrl    *AudioController
 	webCtrl      *WebController
+	powerCtrl    *PowerController
 	cancelBg     context.CancelFunc
 }
 
@@ -214,6 +215,11 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeAudioState, state)
 		}
 	})
+	b.powerCtrl = NewPowerController(NewDBusPowerBackend(), NewSysfsHwmonBackend(), func(state transport.PowerStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypePowerState, state)
+		}
+	})
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -273,6 +279,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.audioCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeAudioState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, powerCmdTimeout)
+				defer cancel()
+				state := b.powerCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypePowerState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", deviceID)
@@ -289,6 +301,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				apps:    b.appsCtrl,
 				audio:   b.audioCtrl,
 				web:     b.webCtrl,
+				power:   b.powerCtrl,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
@@ -303,6 +316,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.displayCtrl.StartWatcher(bgCtx)
 	b.batteryCtrl.StartWatcher(bgCtx)
 	b.audioCtrl.StartWatcher(bgCtx)
+	b.powerCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)

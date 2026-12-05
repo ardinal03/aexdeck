@@ -1,8 +1,12 @@
 package com.ucp.client.presentation.web
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,15 +23,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -68,6 +75,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -75,12 +86,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ucp.client.domain.model.ChromeProfile
 import com.ucp.client.domain.model.WebCategory
 import com.ucp.client.domain.model.WebLink
 import com.ucp.client.domain.model.WebLinkUtils
@@ -134,15 +143,16 @@ fun WebLinksScreen(
         val reorderState = rememberReorderableLazyGridState(gridState) { from, to ->
           val fromIdx = from.index - headerItemCount
           val toIdx = to.index - headerItemCount
-          if (fromIdx >= 0 && toIdx >= 0) {
+          if (fromIdx in state.filteredLinks.indices && toIdx in state.filteredLinks.indices) {
             viewModel.reorderLinks(fromIdx, toIdx)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
           }
         }
 
         LazyVerticalGrid(
           state = gridState,
           columns = GridCells.Fixed(columns),
-          contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 92.dp),
+          contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
           modifier = Modifier.fillMaxSize(),
@@ -152,7 +162,10 @@ fun WebLinksScreen(
               catalog = state.profilesCatalog,
               activeProfileDir = state.activeProfileDir,
               isRefreshing = state.isRefreshingProfiles,
-              onSelectProfile = viewModel::selectHeaderProfile,
+              onSelectProfile = { profileDir ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.selectHeaderProfile(profileDir)
+              },
               onRefresh = { viewModel.refreshProfiles(silent = false) },
             )
           }
@@ -168,7 +181,10 @@ fun WebLinksScreen(
             WebCategoryFilterRow(
               selected = state.selectedCategory,
               links = state.links,
-              onSelect = viewModel::selectCategory,
+              onSelect = { category ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.selectCategory(category)
+              },
             )
           }
 
@@ -199,6 +215,9 @@ fun WebLinksScreen(
                     onDragStarted = {
                       haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     },
+                    onDragStopped = {
+                      viewModel.flushPendingReorder()
+                    },
                   )
                 } else {
                   Modifier
@@ -207,7 +226,10 @@ fun WebLinksScreen(
                 WebLinkCard(
                   link = link,
                   isDragging = isDragging,
-                  onClick = { viewModel.openLaunchSheet(link) },
+                  onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.openLaunchSheet(link)
+                  },
                   onEdit = { viewModel.openEditLinkSheet(link) },
                   onDelete = { viewModel.deleteLink(link) },
                   modifier = dragModifier,
@@ -285,34 +307,31 @@ private fun WebLinksTopBar(
     modifier = Modifier
       .fillMaxWidth()
       .statusBarsPadding()
-      .padding(horizontal = 16.dp, vertical = 10.dp),
+      .padding(horizontal = 18.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Box(
       modifier = Modifier
         .size(38.dp)
         .clip(RoundedCornerShape(12.dp))
         .background(UcpColors.SlateSurface)
-        .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(12.dp))
+        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
         .clickable(onClick = onNavigateBack),
       contentAlignment = Alignment.Center,
     ) {
       Icon(
         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-        contentDescription = "Back",
+        contentDescription = "Back to Dashboard",
         tint = UcpColors.TextPrimary,
-        modifier = Modifier.size(19.dp),
+        modifier = Modifier.size(20.dp),
       )
     }
 
-    Column(
-      modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.spacedBy(1.dp),
-    ) {
+    Column(modifier = Modifier.weight(1f)) {
       Text(
         text = "Web Links",
-        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        style = MaterialTheme.typography.headlineSmall,
         color = UcpColors.TextPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -320,8 +339,7 @@ private fun WebLinksTopBar(
       Text(
         text = "$linkCount link${if (linkCount == 1) "" else "s"} · $activeProfileLabel",
         style = MaterialTheme.typography.labelSmall,
-        fontFamily = UbuntuMonoFontFamily,
-        color = UcpColors.TextSecondary,
+        color = UcpColors.TextMuted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -329,16 +347,16 @@ private fun WebLinksTopBar(
 
     Box(
       modifier = Modifier
-        .size(36.dp)
-        .clip(RoundedCornerShape(11.dp))
+        .size(38.dp)
+        .clip(RoundedCornerShape(12.dp))
         .background(UcpColors.SlateSurface)
-        .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(11.dp))
+        .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(12.dp))
         .clickable(enabled = !isRefreshingProfiles, onClick = onRefreshProfiles),
       contentAlignment = Alignment.Center,
     ) {
       if (isRefreshingProfiles) {
         CircularProgressIndicator(
-          modifier = Modifier.size(16.dp),
+          modifier = Modifier.size(18.dp),
           strokeWidth = 2.dp,
           color = UcpColors.UbuntuCoral,
         )
@@ -346,27 +364,28 @@ private fun WebLinksTopBar(
         Icon(
           imageVector = Icons.Rounded.Refresh,
           contentDescription = "Refresh Chrome Profiles",
-          tint = UcpColors.TextSecondary,
-          modifier = Modifier.size(18.dp),
+          tint = UcpColors.TextPrimary,
+          modifier = Modifier.size(19.dp),
         )
       }
     }
 
     Row(
       modifier = Modifier
-        .clip(RoundedCornerShape(11.dp))
-        .background(UcpColors.UbuntuOrange.copy(alpha = 0.22f))
-        .border(1.dp, UcpColors.UbuntuOrange.copy(alpha = 0.55f), RoundedCornerShape(11.dp))
+        .height(38.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.AccentBlue.copy(alpha = 0.20f))
+        .border(1.dp, UcpColors.AccentBlue.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
         .clickable(onClick = onAddLink)
-        .padding(horizontal = 11.dp, vertical = 7.dp),
+        .padding(horizontal = 12.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
       Icon(
         imageVector = Icons.Rounded.Add,
         contentDescription = null,
-        tint = UcpColors.UbuntuCoral,
-        modifier = Modifier.size(15.dp),
+        tint = UcpColors.AccentSky,
+        modifier = Modifier.size(16.dp),
       )
       Text(
         text = "Add",
@@ -389,11 +408,11 @@ private fun ChromeProfileSwitcherCard(
     modifier = Modifier
       .fillMaxWidth()
       .ucpGlassSurface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         surfaceAlpha = 0.70f,
       )
       .padding(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(9.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -407,7 +426,7 @@ private fun ChromeProfileSwitcherCard(
         Icon(
           imageVector = Icons.Rounded.Person,
           contentDescription = null,
-          tint = UcpColors.UbuntuCoral,
+          tint = UcpColors.AccentSky,
           modifier = Modifier.size(15.dp),
         )
         Text(
@@ -437,21 +456,26 @@ private fun ChromeProfileSwitcherCard(
 
     if (catalog.profiles.isNotEmpty()) {
       LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
         items(catalog.profiles, key = { it.profileDir }) { profile ->
           val selected = profile.profileDir == activeProfileDir
-          ProfilePill(
+          UniformChromeProfileCard(
             label = profile.displayLabel,
-            sublabel = profile.userName.takeIf { it.isNotBlank() && it != profile.displayLabel },
+            sublabel = resolveProfileSublabel(profile),
+            avatarSeed = profile.profileDir.ifBlank { profile.displayLabel },
+            isDefaultBrowser = false,
             selected = selected,
             onClick = { onSelectProfile(profile.profileDir) },
           )
         }
         item(key = "default-browser") {
-          ProfilePill(
+          UniformChromeProfileCard(
             label = "Default Browser",
-            sublabel = null,
+            sublabel = DEFAULT_BROWSER_SUBLABEL,
+            avatarSeed = "default-browser",
+            isDefaultBrowser = true,
             selected = activeProfileDir.isBlank(),
             onClick = { onSelectProfile("") },
           )
@@ -491,34 +515,100 @@ private fun ChromeProfileSwitcherCard(
 }
 
 @Composable
-private fun ProfilePill(
+private fun UniformChromeProfileCard(
   label: String,
-  sublabel: String?,
+  sublabel: String,
+  avatarSeed: String,
+  isDefaultBrowser: Boolean,
   selected: Boolean,
   onClick: () -> Unit,
 ) {
-  val bg = if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.22f) else UcpColors.SlateBg.copy(alpha = 0.72f)
-  val border = if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f)
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.97f else 1f,
+    animationSpec = spring(),
+    label = "chromeProfileCardScale",
+  )
+
+  val shape = RoundedCornerShape(14.dp)
+  val bg = if (selected) UcpColors.AccentBlue.copy(alpha = 0.18f) else UcpColors.SlateBg.copy(alpha = 0.72f)
+  val borderColor = if (selected) UcpColors.AccentBlue.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.07f)
+  val avatarAccent = remember(avatarSeed) { profileAvatarColor(avatarSeed) }
 
   Row(
     modifier = Modifier
-      .clip(RoundedCornerShape(12.dp))
+      .height(56.dp)
+      .widthIn(min = 132.dp, max = 204.dp)
+      .scale(scale)
+      .clip(shape)
       .background(bg)
-      .border(1.dp, border, RoundedCornerShape(12.dp))
-      .clickable(onClick = onClick)
-      .padding(horizontal = 11.dp, vertical = 7.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
-    if (selected) {
-      Box(
-        modifier = Modifier
-          .size(6.dp)
-          .clip(CircleShape)
-          .background(UcpColors.EmeraldConnected),
+      .border(if (selected) 1.2.dp else 1.dp, borderColor, shape)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick,
       )
+      .padding(horizontal = 11.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(9.dp),
+  ) {
+    Box(
+      modifier = Modifier.size(32.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (isDefaultBrowser) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape)
+            .background(UcpColors.SlateSurfaceHigh)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Language,
+            contentDescription = null,
+            tint = if (selected) UcpColors.AccentSky else UcpColors.TextSecondary,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      } else {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape)
+            .background(avatarAccent.copy(alpha = 0.22f))
+            .border(1.dp, avatarAccent.copy(alpha = 0.50f), CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = deriveProfileInitials(label),
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.sp,
+            ),
+            color = Color.White,
+            maxLines = 1,
+          )
+        }
+      }
+
+      if (selected) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .size(9.dp)
+            .clip(CircleShape)
+            .background(UcpColors.EmeraldConnected)
+            .border(1.5.dp, UcpColors.SlateBg, CircleShape),
+        )
+      }
     }
-    Column {
+
+    Column(
+      verticalArrangement = Arrangement.Center,
+    ) {
       Text(
         text = label,
         style = MaterialTheme.typography.labelMedium.copy(
@@ -526,16 +616,18 @@ private fun ProfilePill(
         ),
         color = if (selected) UcpColors.TextPrimary else UcpColors.TextSecondary,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
-      if (!sublabel.isNullOrBlank()) {
-        Text(
-          text = sublabel,
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-          color = UcpColors.TextMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+      Text(
+        text = sublabel,
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontSize = 10.5.sp,
+          lineHeight = 13.sp,
+        ),
+        color = UcpColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
@@ -548,10 +640,10 @@ private fun WebLinksSearchBar(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .ucpGlassSurface(shape = RoundedCornerShape(15.dp), surfaceAlpha = 0.70f)
-      .padding(horizontal = 14.dp, vertical = 11.dp),
+      .ucpGlassSurface(shape = RoundedCornerShape(14.dp), surfaceAlpha = 0.72f)
+      .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Icon(
       imageVector = Icons.Rounded.Search,
@@ -579,15 +671,21 @@ private fun WebLinksSearchBar(
       )
     }
     if (query.isNotEmpty()) {
-      Icon(
-        imageVector = Icons.Rounded.Close,
-        contentDescription = "Clear search",
-        tint = UcpColors.TextMuted,
+      Box(
         modifier = Modifier
-          .size(18.dp)
+          .size(24.dp)
           .clip(CircleShape)
+          .background(UcpColors.SlateBg)
           .clickable { onQueryChange("") },
-      )
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Clear search",
+          tint = UcpColors.TextSecondary,
+          modifier = Modifier.size(14.dp),
+        )
+      }
     }
   }
 }
@@ -608,11 +706,11 @@ private fun WebCategoryFilterRow(
         modifier = Modifier
           .clip(RoundedCornerShape(11.dp))
           .background(
-            if (isSelected) UcpColors.UbuntuOrange.copy(alpha = 0.22f) else UcpColors.SlateSurface,
+            if (isSelected) UcpColors.AccentBlue.copy(alpha = 0.20f) else UcpColors.SlateSurface,
           )
           .border(
             1.dp,
-            if (isSelected) UcpColors.UbuntuOrange.copy(alpha = 0.70f) else Color.White.copy(alpha = 0.06f),
+            if (isSelected) UcpColors.AccentBlue.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
             RoundedCornerShape(11.dp),
           )
           .clickable { onSelect(category) }
@@ -632,7 +730,7 @@ private fun WebCategoryFilterRow(
             text = "$count",
             style = MaterialTheme.typography.labelSmall,
             fontFamily = UbuntuMonoFontFamily,
-            color = if (isSelected) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+            color = if (isSelected) UcpColors.AccentSky else UcpColors.TextMuted,
           )
         }
       }
@@ -650,35 +748,90 @@ private fun WebLinkCard(
   modifier: Modifier = Modifier,
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
-  val shape = RoundedCornerShape(18.dp)
-  val borderColor = if (isDragging) UcpColors.UbuntuCoral else Color.White.copy(alpha = 0.07f)
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = when {
+      isDragging -> 1.04f
+      isPressed -> 0.96f
+      else -> 1f
+    },
+    animationSpec = spring(),
+    label = "webLinkCardScale",
+  )
+
+  val shape = RoundedCornerShape(20.dp)
+  val brandColor = Color(link.badgeColorHex)
+  val borderBrush = remember(link.badgeColorHex, isDragging) {
+    if (isDragging) {
+      SolidColor(UcpColors.AccentSky)
+    } else {
+      Brush.linearGradient(
+        colors = listOf(
+          brandColor.copy(alpha = 0.30f),
+          Color.White.copy(alpha = 0.08f),
+          Color.White.copy(alpha = 0.04f),
+        ),
+      )
+    }
+  }
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .height(142.dp)
+      .scale(scale)
       .clip(shape)
-      .background(UcpColors.SlateSurface)
-      .border(if (isDragging) 1.4.dp else 1.dp, borderColor, shape)
-      .clickable(onClick = onClick)
-      .padding(horizontal = 13.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+      .drawWithCache {
+        val glowBrush = Brush.radialGradient(
+          colors = listOf(
+            brandColor.copy(alpha = 0.18f),
+            brandColor.copy(alpha = 0.06f),
+            Color.Transparent,
+          ),
+          center = Offset(size.width * 0.18f, size.height * 0.16f),
+          radius = maxOf(size.width, size.height) * 0.85f,
+        )
+        val sheenBrush = Brush.linearGradient(
+          colors = listOf(
+            Color.White.copy(alpha = 0.045f),
+            Color.Transparent,
+          ),
+        )
+        onDrawBehind {
+          drawRect(color = UcpColors.SlateSurface)
+          drawRect(brush = glowBrush)
+          drawRect(brush = sheenBrush)
+        }
+      }
+      .border(if (isDragging) 1.5.dp else 1.dp, borderBrush, shape)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick,
+      )
+      .padding(14.dp),
+    verticalArrangement = Arrangement.SpaceBetween,
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
+      verticalAlignment = Alignment.Top,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      WebMonogramBadge(
-        text = link.resolvedBadgeText,
+      WebBrandBadge(
+        url = link.url,
+        title = link.title,
+        badgeText = link.resolvedBadgeText,
         colorHex = link.badgeColorHex,
-        size = 40.dp,
+        size = 42.dp,
       )
 
       Box {
         Box(
           modifier = Modifier
-            .size(30.dp)
+            .size(28.dp)
             .clip(RoundedCornerShape(9.dp))
+            .background(Color.White.copy(alpha = 0.04f))
             .clickable { menuExpanded = true },
           contentAlignment = Alignment.Center,
         ) {
@@ -686,7 +839,7 @@ private fun WebLinkCard(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = "Link options",
             tint = UcpColors.TextMuted,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
           )
         }
         DropdownMenu(
@@ -697,7 +850,12 @@ private fun WebLinkCard(
           DropdownMenuItem(
             text = { Text("Edit", color = UcpColors.TextPrimary) },
             leadingIcon = {
-              Icon(Icons.Rounded.Edit, contentDescription = null, tint = UcpColors.TextSecondary, modifier = Modifier.size(18.dp))
+              Icon(
+                Icons.Rounded.Edit,
+                contentDescription = null,
+                tint = UcpColors.TextSecondary,
+                modifier = Modifier.size(18.dp),
+              )
             },
             onClick = {
               menuExpanded = false
@@ -707,7 +865,12 @@ private fun WebLinkCard(
           DropdownMenuItem(
             text = { Text("Delete", color = UcpColors.RoseError) },
             leadingIcon = {
-              Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = UcpColors.RoseError, modifier = Modifier.size(18.dp))
+              Icon(
+                Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = UcpColors.RoseError,
+                modifier = Modifier.size(18.dp),
+              )
             },
             onClick = {
               menuExpanded = false
@@ -721,7 +884,7 @@ private fun WebLinkCard(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text(
         text = link.title,
-        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
         color = UcpColors.TextPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -737,53 +900,26 @@ private fun WebLinkCard(
     }
 
     Row(
-      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+      Box(
+        modifier = Modifier
+          .size(6.dp)
+          .clip(CircleShape)
+          .background(webCategoryDotColor(link.category)),
+      )
       Text(
         text = link.category.label,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontSize = 10.5.sp,
+          fontWeight = FontWeight.Medium,
+        ),
         color = UcpColors.TextMuted,
-        modifier = Modifier
-          .clip(RoundedCornerShape(7.dp))
-          .background(UcpColors.SlateBg.copy(alpha = 0.72f))
-          .padding(horizontal = 7.dp, vertical = 3.dp),
-      )
-      Icon(
-        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-        contentDescription = null,
-        tint = UcpColors.TextMuted.copy(alpha = 0.75f),
-        modifier = Modifier.size(13.dp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
     }
-  }
-}
-
-@Composable
-private fun WebMonogramBadge(
-  text: String,
-  colorHex: Long,
-  size: Dp,
-) {
-  val bgColor = Color(colorHex)
-  Box(
-    modifier = Modifier
-      .size(size)
-      .clip(RoundedCornerShape(13.dp))
-      .background(bgColor.copy(alpha = 0.92f))
-      .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(13.dp)),
-    contentAlignment = Alignment.Center,
-  ) {
-    Text(
-      text = text.take(2).uppercase(),
-      style = MaterialTheme.typography.titleSmall.copy(
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.4.sp,
-      ),
-      color = Color.White,
-      maxLines = 1,
-    )
   }
 }
 
@@ -851,6 +987,7 @@ private fun WebLinkLaunchSheetContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 20.dp)
       .padding(bottom = 26.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -859,10 +996,12 @@ private fun WebLinkLaunchSheetContent(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      WebMonogramBadge(
-        text = link.resolvedBadgeText,
+      WebBrandBadge(
+        url = link.url,
+        title = link.title,
+        badgeText = link.resolvedBadgeText,
         colorHex = link.badgeColorHex,
-        size = 46.dp,
+        size = 48.dp,
       )
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -892,24 +1031,30 @@ private fun WebLinkLaunchSheetContent(
         ),
         color = UcpColors.TextMuted,
       )
-      FlowRow(
+      LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        catalog.profiles.forEach { profile ->
-          SheetSelectableChip(
+        items(catalog.profiles, key = { it.profileDir }) { profile ->
+          UniformChromeProfileCard(
             label = profile.displayLabel,
-            icon = Icons.Rounded.Person,
+            sublabel = resolveProfileSublabel(profile),
+            avatarSeed = profile.profileDir.ifBlank { profile.displayLabel },
+            isDefaultBrowser = false,
             selected = selectedProfileDir == profile.profileDir,
             onClick = { onSelectProfile(profile.profileDir) },
           )
         }
-        SheetSelectableChip(
-          label = "Default Browser",
-          icon = Icons.Rounded.Language,
-          selected = selectedProfileDir.isBlank(),
-          onClick = { onSelectProfile("") },
-        )
+        item(key = "sheet-default-browser") {
+          UniformChromeProfileCard(
+            label = "Default Browser",
+            sublabel = DEFAULT_BROWSER_SUBLABEL,
+            avatarSeed = "default-browser",
+            isDefaultBrowser = true,
+            selected = selectedProfileDir.isBlank(),
+            onClick = { onSelectProfile("") },
+          )
+        }
       }
     }
 
@@ -987,24 +1132,25 @@ private fun SheetSelectableChip(
 ) {
   Row(
     modifier = Modifier
+      .height(40.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(
-        if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.22f) else UcpColors.SlateBg.copy(alpha = 0.75f),
+        if (selected) UcpColors.AccentBlue.copy(alpha = 0.20f) else UcpColors.SlateBg.copy(alpha = 0.75f),
       )
       .border(
         1.dp,
-        if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.08f),
+        if (selected) UcpColors.AccentBlue.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f),
         RoundedCornerShape(12.dp),
       )
       .clickable(onClick = onClick)
-      .padding(horizontal = 12.dp, vertical = 8.dp),
+      .padding(horizontal = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     Icon(
       imageVector = icon,
       contentDescription = null,
-      tint = if (selected) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
+      tint = if (selected) UcpColors.AccentSky else UcpColors.TextSecondary,
       modifier = Modifier.size(15.dp),
     )
     Text(
@@ -1042,6 +1188,7 @@ private fun WebLinkEditorSheetContent(
 
   val previewMonogram = badgeText.trim().take(2).uppercase()
     .ifBlank { WebLinkUtils.deriveMonogram(title, url) }
+  val detectedBrand = remember(url) { resolveWebBrandKey(url) }
 
   val fieldColors = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = UcpColors.UbuntuCoral,
@@ -1056,6 +1203,7 @@ private fun WebLinkEditorSheetContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 20.dp)
       .padding(bottom = 26.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1064,17 +1212,27 @@ private fun WebLinkEditorSheetContent(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      WebMonogramBadge(text = previewMonogram, colorHex = badgeColorHex, size = 44.dp)
-      Column {
+      WebBrandBadge(
+        url = url,
+        title = title,
+        badgeText = previewMonogram,
+        colorHex = badgeColorHex,
+        size = 46.dp,
+      )
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = if (existing != null) "Edit Web Link" else "Add Web Link",
           style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
           color = UcpColors.TextPrimary,
         )
         Text(
-          text = "Launches directly in Ubuntu Chrome",
+          text = if (detectedBrand != null) {
+            "${detectedBrand.displayName} icon matched · Monogram used as fallback"
+          } else {
+            "Launches directly in Ubuntu Chrome"
+          },
           style = MaterialTheme.typography.labelSmall,
-          color = UcpColors.TextSecondary,
+          color = if (detectedBrand != null) UcpColors.AccentSky else UcpColors.TextSecondary,
         )
       }
     }
@@ -1130,18 +1288,26 @@ private fun WebLinkEditorSheetContent(
       ) {
         WebCategory.editableCategories.forEach { cat ->
           val selected = cat == category
-          Box(
+          Row(
             modifier = Modifier
               .clip(RoundedCornerShape(10.dp))
-              .background(if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.22f) else UcpColors.SlateBg)
+              .background(if (selected) UcpColors.AccentBlue.copy(alpha = 0.20f) else UcpColors.SlateBg)
               .border(
                 1.dp,
-                if (selected) UcpColors.UbuntuOrange.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.08f),
+                if (selected) UcpColors.AccentBlue.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f),
                 RoundedCornerShape(10.dp),
               )
               .clickable { category = cat }
               .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            Box(
+              modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(webCategoryDotColor(cat)),
+            )
             Text(
               text = cat.label,
               style = MaterialTheme.typography.labelMedium,

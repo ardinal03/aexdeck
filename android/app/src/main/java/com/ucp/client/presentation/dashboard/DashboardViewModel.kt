@@ -8,8 +8,10 @@ import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.AudioRepository
@@ -18,6 +20,7 @@ import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.PowerRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
@@ -25,6 +28,7 @@ import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.GetPowerStateUseCase
 import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
@@ -35,6 +39,7 @@ import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
+import com.ucp.client.domain.usecase.SetFanModeUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
@@ -66,6 +71,8 @@ data class DashboardUiState(
   val mediaState: MediaState = MediaState(),
   val displayState: DisplayState = DisplayState(),
   val batteryState: BatteryState = BatteryState(),
+  val powerState: PowerState = PowerState(),
+  val isTogglingFan: Boolean = false,
   val audioState: AudioState = AudioState(),
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val selectedBatteryDeviceId: String? = null,
@@ -101,6 +108,8 @@ data class DashboardUiState(
       mediaState == other.mediaState &&
       displayState == other.displayState &&
       batteryState == other.batteryState &&
+      powerState == other.powerState &&
+      isTogglingFan == other.isTogglingFan &&
       audioState == other.audioState &&
       appsCatalog == other.appsCatalog &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
@@ -126,6 +135,8 @@ data class DashboardUiState(
     result = 31 * result + mediaState.hashCode()
     result = 31 * result + displayState.hashCode()
     result = 31 * result + batteryState.hashCode()
+    result = 31 * result + powerState.hashCode()
+    result = 31 * result + isTogglingFan.hashCode()
     result = 31 * result + audioState.hashCode()
     result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
@@ -172,6 +183,7 @@ class DashboardViewModel @Inject constructor(
   private val mediaRepository: MediaRepository,
   private val displayRepository: DisplayRepository,
   private val batteryRepository: BatteryRepository,
+  private val powerRepository: PowerRepository,
   private val audioRepository: AudioRepository,
   private val appsRepository: AppsRepository,
   private val pingHostUseCase: PingHostUseCase,
@@ -190,6 +202,8 @@ class DashboardViewModel @Inject constructor(
   private val getDisplayStateUseCase: GetDisplayStateUseCase,
   private val getBatteryStateUseCase: GetBatteryStateUseCase,
   private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
+  private val getPowerStateUseCase: GetPowerStateUseCase,
+  private val setFanModeUseCase: SetFanModeUseCase,
   private val getAudioStateUseCase: GetAudioStateUseCase,
   private val toggleMicMuteUseCase: ToggleMicMuteUseCase,
   private val getAppsUseCase: GetAppsUseCase,
@@ -206,6 +220,7 @@ class DashboardViewModel @Inject constructor(
       mediaState = mediaRepository.mediaState.value,
       displayState = displayRepository.displayState.value,
       batteryState = batteryRepository.batteryState.value,
+      powerState = powerRepository.powerState.value,
       audioState = audioRepository.audioState.value,
       appsCatalog = appsRepository.appsCatalog.value,
     ),
@@ -284,6 +299,7 @@ class DashboardViewModel @Inject constructor(
             isDraggingVolume = if (state is ConnectionState.Connected) current.isDraggingVolume else false,
             selectedBatteryDeviceId = if (state is ConnectionState.Connected) current.selectedBatteryDeviceId else null,
             isRefreshingBattery = if (state is ConnectionState.Connected) current.isRefreshingBattery else false,
+            isTogglingFan = if (state is ConnectionState.Connected) current.isTogglingFan else false,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
@@ -292,6 +308,7 @@ class DashboardViewModel @Inject constructor(
           refreshMedia()
           syncDisplaySummary()
           syncBatterySummary()
+          syncPowerSummary()
           syncAudioSummary()
           syncAppsSummary()
         }
@@ -382,6 +399,12 @@ class DashboardViewModel @Inject constructor(
         _uiState.update { it.copy(audioState = remoteAudio) }
       }
     }
+
+    viewModelScope.launch {
+      powerRepository.powerState.collect { remotePower ->
+        _uiState.update { it.copy(powerState = remotePower) }
+      }
+    }
   }
 
   private fun syncDisplaySummary() {
@@ -458,6 +481,46 @@ class DashboardViewModel @Inject constructor(
   private fun syncAudioSummary() {
     viewModelScope.launch {
       getAudioStateUseCase()
+    }
+  }
+
+  private fun syncPowerSummary() {
+    viewModelScope.launch {
+      getPowerStateUseCase()
+    }
+  }
+
+  fun toggleFanMode() {
+    val current = _uiState.value
+    if (current.isTogglingFan) return
+    val fan = current.powerState.fan
+    if (!fan.supported) return
+    if (fan.setupRequired) {
+      bannerController.show(
+        message = "Run sudo ./scripts/setup-fan-control.sh on Ubuntu to enable fan control",
+        severity = BannerSeverity.INFO,
+      )
+      return
+    }
+    val nextMode = if (fan.isMaxBoost) FanMode.AUTO else FanMode.MAX
+    viewModelScope.launch {
+      _uiState.update { it.copy(isTogglingFan = true) }
+      try {
+        val res = setFanModeUseCase(nextMode)
+        if (res.success) {
+          bannerController.show(
+            message = "Fan mode: ${nextMode.label}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle fan mode" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        _uiState.update { it.copy(isTogglingFan = false) }
+      }
     }
   }
 

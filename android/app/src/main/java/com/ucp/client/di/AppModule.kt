@@ -8,6 +8,7 @@ import com.ucp.client.data.repository.DiscoveryRepositoryImpl
 import com.ucp.client.data.repository.DisplayRepositoryImpl
 import com.ucp.client.data.repository.MacroRepositoryImpl
 import com.ucp.client.data.repository.MediaRepositoryImpl
+import com.ucp.client.data.repository.PowerRepositoryImpl
 import com.ucp.client.data.repository.PreferencesRepositoryImpl
 import com.ucp.client.data.repository.SavedHostRepositoryImpl
 import com.ucp.client.data.repository.WebLinksRepositoryImpl
@@ -19,6 +20,7 @@ import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.PowerRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import com.ucp.client.domain.repository.WebLinksRepository
@@ -54,6 +56,10 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindBatteryRepository(impl: BatteryRepositoryImpl): BatteryRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindPowerRepository(impl: PowerRepositoryImpl): PowerRepository
 
   @Binds
   @Singleton

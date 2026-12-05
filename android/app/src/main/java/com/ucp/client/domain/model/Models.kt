@@ -323,6 +323,85 @@ data class BatteryState(
     get() = devices.any { it.severity == BatterySeverity.LOW }
 }
 
+enum class PowerProfile(val wireValue: String, val label: String, val shortLabel: String) {
+  POWER_SAVER("power-saver", "Power Saver", "Saver"),
+  BALANCED("balanced", "Balanced", "Balanced"),
+  PERFORMANCE("performance", "Performance", "Perf"),
+  ;
+
+  companion object {
+    fun fromWire(raw: String): PowerProfile? =
+      entries.firstOrNull { it.wireValue.equals(raw.trim(), ignoreCase = true) }
+  }
+}
+
+enum class FanMode(val wireValue: String, val label: String) {
+  AUTO("auto", "Auto"),
+  MAX("max", "Max Boost"),
+  MANUAL("manual", "Manual"),
+  UNKNOWN("unknown", "Unknown"),
+  ;
+
+  companion object {
+    fun fromWire(raw: String): FanMode =
+      entries.firstOrNull { it.wireValue.equals(raw.trim(), ignoreCase = true) } ?: UNKNOWN
+  }
+}
+
+enum class SystemPowerAction(val wireAction: String, val label: String) {
+  SUSPEND("power_suspend", "Suspend"),
+  RESTART("power_restart", "Restart"),
+  SHUTDOWN("power_shutdown", "Shutdown"),
+}
+
+data class PowerActionsCapabilities(
+  val canSuspend: Boolean = false,
+  val canRestart: Boolean = false,
+  val canShutdown: Boolean = false,
+)
+
+data class FanReading(
+  val id: String,
+  val label: String,
+  val rpm: Int = 0,
+)
+
+data class FanState(
+  val supported: Boolean = false,
+  val controllable: Boolean = false,
+  val setupRequired: Boolean = false,
+  val mode: FanMode = FanMode.UNKNOWN,
+  val driver: String = "",
+  val fans: List<FanReading> = emptyList(),
+) {
+  val isMaxBoost: Boolean
+    get() = mode == FanMode.MAX
+}
+
+data class ThermalSensor(
+  val id: String,
+  val label: String,
+  val tempC: Double = 0.0,
+  val source: String = "",
+)
+
+data class ThermalState(
+  val available: Boolean = false,
+  val sensors: List<ThermalSensor> = emptyList(),
+)
+
+data class PowerState(
+  val available: Boolean = false,
+  val profileAvailable: Boolean = false,
+  val activeProfile: PowerProfile? = null,
+  val availableProfiles: List<PowerProfile> = emptyList(),
+  val performanceDegraded: String = "",
+  val actions: PowerActionsCapabilities = PowerActionsCapabilities(),
+  val fan: FanState = FanState(),
+  val thermal: ThermalState = ThermalState(),
+  val synced: Boolean = false,
+)
+
 data class AppPreferences(
   val devMode: Boolean = BuildConfig.DEBUG,
   val manualAddress: String = "",

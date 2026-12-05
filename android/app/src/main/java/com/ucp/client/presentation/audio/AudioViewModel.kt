@@ -6,7 +6,9 @@ import com.ucp.client.domain.model.AudioAppStream
 import com.ucp.client.domain.model.AudioSink
 import com.ucp.client.domain.model.AudioSource
 import com.ucp.client.domain.model.AudioState
+import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AudioRepository
+import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.MoveAppSinkUseCase
 import com.ucp.client.domain.usecase.RefreshAudioStateUseCase
@@ -34,16 +36,48 @@ import javax.inject.Inject
 
 data class AudioUiState(
   val audioState: AudioState = AudioState(),
+  val volumeState: VolumeState = VolumeState(),
   val isRefreshing: Boolean = false,
   val switchingSinkName: String? = null,
   val switchingSourceName: String? = null,
   val statusMessage: String = "",
   val banner: InAppBanner? = null,
-)
+) {
+  private val defaultSink: AudioSink?
+    get() = audioState.sinks.firstOrNull { it.isDefault }
+      ?: audioState.sinks.firstOrNull { it.name == audioState.defaultSinkName }
+
+  val hasControllableOutput: Boolean
+    get() = audioState.sinks.isNotEmpty() || (volumeState.synced && volumeState.available)
+
+  val activeOutputLabel: String
+    get() = audioState.activeSinkDescription.ifBlank { volumeState.sinkName }
+
+  val effectiveOutputVolume: Int
+    get() = when {
+      volumeState.synced && volumeState.available -> volumeState.displayVolume
+      defaultSink != null -> {
+        val sink = defaultSink!!
+        if (sink.muted) 0 else sink.volume.coerceIn(0, 100)
+      }
+      else -> volumeState.displayVolume
+    }
+
+  val isOutputMuted: Boolean
+    get() = when {
+      volumeState.synced && volumeState.available -> volumeState.muted || volumeState.displayVolume == 0
+      defaultSink != null -> {
+        val sink = defaultSink!!
+        sink.muted || sink.volume <= 0
+      }
+      else -> volumeState.muted || volumeState.displayVolume == 0
+    }
+}
 
 @HiltViewModel
 class AudioViewModel @Inject constructor(
   private val audioRepository: AudioRepository,
+  private val macroRepository: MacroRepository,
   private val getAudioStateUseCase: GetAudioStateUseCase,
   private val refreshAudioStateUseCase: RefreshAudioStateUseCase,
   private val setDefaultSinkUseCase: SetDefaultSinkUseCase,
@@ -56,7 +90,10 @@ class AudioViewModel @Inject constructor(
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
-    AudioUiState(audioState = audioRepository.audioState.value),
+    AudioUiState(
+      audioState = audioRepository.audioState.value,
+      volumeState = macroRepository.volumeState.value,
+    ),
   )
   val uiState: StateFlow<AudioUiState> = _uiState.asStateFlow()
 
@@ -72,6 +109,15 @@ class AudioViewModel @Inject constructor(
   fun dismissBanner() {
     bannerController.dismiss()
   }
+
+  private var outputVolumeJob: Job? = null
+  private var outputWakeSignal: CompletableDeferred<Unit>? = null
+  private var pendingOutputVolume: Int? = null
+  private var lastSentOutputVolume: Int? = null
+  private var isDraggingOutput: Boolean = false
+  private var isOutputLocked: Boolean = false
+  private var outputInteractionGen: Long = 0L
+  private var outputSettleJob: Job? = null
 
   private var micVolumeJob: Job? = null
   private var micWakeSignal: CompletableDeferred<Unit>? = null
@@ -104,7 +150,21 @@ class AudioViewModel @Inject constructor(
     }
 
     viewModelScope.launch {
+      macroRepository.volumeState.collect { remote ->
+        if (!isOutputLocked) {
+          lastSentOutputVolume = null
+        }
+        _uiState.update { current ->
+          current.copy(volumeState = mergeRemoteVolumeState(current.volumeState, remote))
+        }
+      }
+    }
+
+    viewModelScope.launch {
       getAudioStateUseCase()
+      if (!macroRepository.volumeState.value.synced) {
+        macroRepository.refreshVolume()
+      }
     }
   }
 
@@ -114,6 +174,7 @@ class AudioViewModel @Inject constructor(
       _uiState.update { it.copy(isRefreshing = true) }
       try {
         val res = refreshAudioStateUseCase()
+        macroRepository.refreshVolume()
         if (!res.success) {
           bannerController.show(
             message = res.error.ifBlank { "Unable to refresh audio state" },
@@ -128,6 +189,7 @@ class AudioViewModel @Inject constructor(
 
   fun selectOutputSink(sink: AudioSink) {
     if (sink.isDefault || _uiState.value.switchingSinkName != null) return
+    cancelOutputInteraction(clearLastSent = true)
     viewModelScope.launch {
       _uiState.update { it.copy(switchingSinkName = sink.name) }
       try {
@@ -146,6 +208,56 @@ class AudioViewModel @Inject constructor(
       } finally {
         _uiState.update { it.copy(switchingSinkName = null) }
       }
+    }
+  }
+
+  fun toggleOutputMute() {
+    cancelOutputInteraction(clearLastSent = true)
+    viewModelScope.launch {
+      val res = macroRepository.toggleMute()
+      if (!res.success) {
+        bannerController.show(
+          message = res.error.ifBlank { "Failed to toggle output mute" },
+          severity = BannerSeverity.ERROR,
+        )
+      }
+    }
+  }
+
+  fun onOutputVolumeChange(percent: Int) {
+    val clamped = percent.coerceIn(0, 100)
+    outputInteractionGen += 1L
+    isDraggingOutput = true
+    isOutputLocked = true
+    outputSettleJob?.cancel()
+    outputSettleJob = null
+    pendingOutputVolume = clamped
+    optimisticallySetOutputVolume(clamped)
+    ensureOutputDispatchLoop()
+  }
+
+  fun onOutputVolumeChangeFinished(percent: Int) {
+    val clamped = percent.coerceIn(0, 100)
+    outputInteractionGen += 1L
+    isDraggingOutput = false
+    isOutputLocked = true
+    outputSettleJob?.cancel()
+    outputSettleJob = null
+    optimisticallySetOutputVolume(clamped)
+
+    if (clamped != lastSentOutputVolume) {
+      pendingOutputVolume = clamped
+    } else {
+      pendingOutputVolume = null
+    }
+    outputWakeSignal?.complete(Unit)
+
+    if (outputVolumeJob?.isActive == true) {
+      // Active loop wakes immediately, drains pendingOutputVolume, and settles in finally.
+    } else if (pendingOutputVolume != null) {
+      ensureOutputDispatchLoop()
+    } else if (isOutputLocked) {
+      scheduleOutputSettle(generation = outputInteractionGen)
     }
   }
 
@@ -288,6 +400,94 @@ class AudioViewModel @Inject constructor(
         bannerController.show(
           message = res.error.ifBlank { "Failed to route ${stream.appName}" },
           severity = BannerSeverity.ERROR,
+        )
+      }
+    }
+  }
+
+  private fun ensureOutputDispatchLoop() {
+    if (outputVolumeJob?.isActive == true) return
+    outputVolumeJob = viewModelScope.launch {
+      var lastFailed = false
+      try {
+        while (true) {
+          val target = pendingOutputVolume ?: break
+          pendingOutputVolume = null
+          if (target != lastSentOutputVolume) {
+            val res = macroRepository.setVolume(target)
+            if (res.success) {
+              lastSentOutputVolume = target
+              lastFailed = false
+              if (_uiState.value.banner?.severity == BannerSeverity.ERROR) {
+                bannerController.dismiss()
+              }
+            } else {
+              lastSentOutputVolume = null
+              lastFailed = true
+              bannerController.show(
+                message = res.error.ifBlank { "Failed to update output volume" },
+                severity = BannerSeverity.ERROR,
+              )
+            }
+          }
+          if (isDraggingOutput) {
+            awaitOutputThrottleOrRelease(SLIDER_THROTTLE_MS)
+          }
+          if (pendingOutputVolume == null) break
+        }
+      } finally {
+        if (outputVolumeJob === coroutineContext[Job]) {
+          outputVolumeJob = null
+        }
+        if (isActive) {
+          if (pendingOutputVolume != null) {
+            ensureOutputDispatchLoop()
+          } else if (!isDraggingOutput && isOutputLocked) {
+            if (lastFailed) {
+              isOutputLocked = false
+              outputSettleJob?.cancel()
+              outputSettleJob = null
+              _uiState.update { current ->
+                current.copy(
+                  volumeState = mergeRemoteVolumeState(current.volumeState, macroRepository.volumeState.value),
+                  audioState = mergeRemoteAudioState(current.audioState, audioRepository.audioState.value),
+                )
+              }
+            } else {
+              scheduleOutputSettle(generation = outputInteractionGen)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun awaitOutputThrottleOrRelease(throttleMs: Long) {
+    if (throttleMs <= 0L || !isDraggingOutput) return
+    val wake = CompletableDeferred<Unit>()
+    outputWakeSignal = wake
+    try {
+      withTimeoutOrNull(throttleMs) {
+        wake.await()
+      }
+    } finally {
+      if (outputWakeSignal === wake) {
+        outputWakeSignal = null
+      }
+    }
+  }
+
+  private fun scheduleOutputSettle(generation: Long) {
+    outputSettleJob?.cancel()
+    outputSettleJob = viewModelScope.launch {
+      delay(SETTLE_WINDOW_MS)
+      if (isDraggingOutput || outputInteractionGen != generation) return@launch
+      isOutputLocked = false
+      outputSettleJob = null
+      _uiState.update { current ->
+        current.copy(
+          volumeState = mergeRemoteVolumeState(current.volumeState, macroRepository.volumeState.value),
+          audioState = mergeRemoteAudioState(current.audioState, audioRepository.audioState.value),
         )
       }
     }
@@ -463,6 +663,26 @@ class AudioViewModel @Inject constructor(
     }
   }
 
+  private fun optimisticallySetOutputVolume(level: Int) {
+    _uiState.update { current ->
+      val updatedSinks = current.audioState.sinks.map { s ->
+        if (s.isDefault || s.name == current.audioState.defaultSinkName) {
+          s.copy(volume = level, muted = level == 0)
+        } else {
+          s
+        }
+      }
+      current.copy(
+        volumeState = current.volumeState.copy(
+          volume = level,
+          muted = level == 0,
+          lastNonZeroVolume = if (level > 0) level else current.volumeState.lastNonZeroVolume,
+        ),
+        audioState = current.audioState.copy(sinks = updatedSinks),
+      )
+    }
+  }
+
   private fun optimisticallySetMicVolume(level: Int) {
     _uiState.update { current ->
       current.copy(
@@ -483,9 +703,33 @@ class AudioViewModel @Inject constructor(
     }
   }
 
-  private fun mergeRemoteAudioState(local: AudioState, remote: AudioState): AudioState {
-    if (!isMicLocked && activeAppLocks.isEmpty()) {
+  private fun mergeRemoteVolumeState(local: VolumeState, remote: VolumeState): VolumeState {
+    if (!isOutputLocked) {
       return remote
+    }
+    return remote.copy(
+      volume = local.volume,
+      muted = local.muted,
+      lastNonZeroVolume = local.lastNonZeroVolume,
+    )
+  }
+
+  private fun mergeRemoteAudioState(local: AudioState, remote: AudioState): AudioState {
+    if (!isOutputLocked && !isMicLocked && activeAppLocks.isEmpty()) {
+      return remote
+    }
+    val localDefaultSink = local.sinks.firstOrNull { it.isDefault }
+      ?: local.sinks.firstOrNull { it.name == local.defaultSinkName }
+    val mergedSinks = if (!isOutputLocked || localDefaultSink == null) {
+      remote.sinks
+    } else {
+      remote.sinks.map { remoteSink ->
+        if (remoteSink.name == localDefaultSink.name && remoteSink.isDefault) {
+          remoteSink.copy(volume = localDefaultSink.volume, muted = localDefaultSink.muted)
+        } else {
+          remoteSink
+        }
+      }
     }
     val localById = local.appStreams.associateBy { it.id }
     val mergedStreams = if (activeAppLocks.isEmpty()) {
@@ -501,6 +745,7 @@ class AudioViewModel @Inject constructor(
       }
     }
     return remote.copy(
+      sinks = mergedSinks,
       micVolume = if (isMicLocked) local.micVolume else remote.micVolume,
       micMuted = if (isMicLocked) local.micMuted else remote.micMuted,
       appStreams = mergedStreams,
@@ -527,10 +772,29 @@ class AudioViewModel @Inject constructor(
   }
 
   private fun clearUnlockedLastSentCaches() {
+    if (!isOutputLocked) {
+      lastSentOutputVolume = null
+    }
     if (!isMicLocked) {
       lastSentMicVolume = null
     }
     lastSentAppVolumes.keys.removeAll { id -> id !in activeAppLocks }
+  }
+
+  private fun cancelOutputInteraction(clearLastSent: Boolean) {
+    outputInteractionGen += 1L
+    outputVolumeJob?.cancel()
+    outputVolumeJob = null
+    outputWakeSignal?.cancel()
+    outputWakeSignal = null
+    outputSettleJob?.cancel()
+    outputSettleJob = null
+    pendingOutputVolume = null
+    isDraggingOutput = false
+    isOutputLocked = false
+    if (clearLastSent) {
+      lastSentOutputVolume = null
+    }
   }
 
   private fun cancelMicInteraction(clearLastSent: Boolean) {
@@ -564,6 +828,7 @@ class AudioViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    cancelOutputInteraction(clearLastSent = true)
     cancelMicInteraction(clearLastSent = true)
     val allStreamIds = (appVolumeJobs.keys + appSettleJobs.keys + activeAppLocks + lastSentAppVolumes.keys).toList()
     for (id in allStreamIds) {

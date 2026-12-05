@@ -180,6 +180,7 @@ fun PeripheralBatteryCard(
   onOpenDetails: (String?) -> Unit,
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
+  activeProfileLabel: String? = null,
 ) {
   val haptics = LocalHapticFeedback.current
   val cardShape = RoundedCornerShape(22.dp)
@@ -189,7 +190,6 @@ fun PeripheralBatteryCard(
     batteryState.hasLowDevice -> UcpColors.AmberPending
     else -> null
   }
-  val hasInspectableContent = batteryState.devices.isNotEmpty() || batteryState.bluezHint.show
 
   Column(
     modifier = modifier
@@ -199,13 +199,9 @@ fun PeripheralBatteryCard(
         borderColor = cardBorderColor,
         surfaceAlpha = 0.70f,
       )
-      .clickable(enabled = hasInspectableContent || !batteryState.available) {
-        if (!batteryState.available) {
-          onRefresh()
-        } else {
-          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-          onOpenDetails(null)
-        }
+      .clickable {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onOpenDetails(null)
       }
       .padding(horizontal = 14.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -356,16 +352,22 @@ fun PeripheralBatteryCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+          val footerText = when {
+            remainingCount > 0 -> "+$remainingCount more"
+            !activeProfileLabel.isNullOrBlank() -> "$activeProfileLabel · Details"
+            else -> "Details"
+          }
           Text(
-            text = if (remainingCount > 0) "+$remainingCount more" else "Details",
+            text = footerText,
             style = MaterialTheme.typography.labelSmall,
             color = UcpColors.TextMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
           )
           Icon(
             imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = "Inspect battery details",
+            contentDescription = "Open Power & Thermal",
             tint = UcpColors.TextMuted,
             modifier = Modifier.size(14.dp),
           )
@@ -600,7 +602,7 @@ fun BatteryDetailBottomSheet(
 }
 
 @Composable
-private fun BatteryDeviceDetailPanel(
+internal fun BatteryDeviceDetailPanel(
   device: BatteryDevice,
   isFocused: Boolean,
 ) {
@@ -848,7 +850,7 @@ private fun DetailBadge(
 }
 
 @Composable
-private fun BlueZExperimentalHintBanner(
+internal fun BlueZExperimentalHintBanner(
   missingDevices: List<String>,
 ) {
   Row(
@@ -878,7 +880,7 @@ private fun BlueZExperimentalHintBanner(
 }
 
 @Composable
-private fun BatteryUnavailableRow(
+internal fun BatteryUnavailableRow(
   onRetry: () -> Unit,
 ) {
   Row(

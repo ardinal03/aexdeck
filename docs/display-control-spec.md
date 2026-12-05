@@ -201,6 +201,7 @@ To ensure the Android toggle always provides immediate visual feedback:
 - **Single-Display Mode:** Automatically hide Link/Sync toggle when fewer than 2 displays are active.
 - **Session Disconnect / Reconnect:** Cancel pending debounced brightness/temperature jobs on disconnect; refresh state cleanly upon reconnection.
 - **Host Restart While Night Light Schedule Overridden:** Persist the saved original GNOME Night Light schedule to `<stateDir>/display_night_light_schedule.json` so turning Night Light OFF after a restart still restores the user's original schedule.
+- **GNOME Shell 50.1 Quick Settings Slider UI Sync Quirk (Upstream):** On GNOME Shell 50.1 (Ubuntu 26.04), `org.gnome.SettingsDaemon.Power.Screen` has been removed and `org.gnome.Mutter.DisplayConfig.SetBacklight` is the sole official D-Bus backlight API. While `SetBacklight` updates the physical built-in backlight immediately and keeps Mutter's `Backlight` property + UCP Android in sync, GNOME Shell's `misc/brightnessManager.js` (`BrightnessManager._sync`) sets `_inhibitUpdates = true` before calling `scale.syncWithBacklight()`, preventing `scale._scaleChanged` from being flagged and leaving `globalScale` (the top-right Quick Settings brightness slider) visually stale until adjusted locally or patched upstream. UCP intentionally stays on the sanctioned `Mutter.DisplayConfig.SetBacklight` API without workarounds. (External monitors controlled via `ddcutil` or `mutter_gamma` are also outside GNOME Quick Settings' built-in backlight slider.)
 
 ## 9. Acceptance Criteria
 

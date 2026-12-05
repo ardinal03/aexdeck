@@ -20,6 +20,7 @@ import com.ucp.client.presentation.audio.AudioScreen
 import com.ucp.client.presentation.dashboard.DashboardScreen
 import com.ucp.client.presentation.display.DisplayScreen
 import com.ucp.client.presentation.pairing.PairingScreen
+import com.ucp.client.presentation.power.PowerScreen
 import com.ucp.client.presentation.session.AppSessionViewModel
 import com.ucp.client.presentation.web.WebLinksScreen
 import kotlinx.serialization.Serializable
@@ -42,6 +43,9 @@ data object AudioRoute
 @Serializable
 data object WebLinksRoute
 
+@Serializable
+data class PowerRoute(val focusDeviceId: String? = null)
+
 @Composable
 fun UcpNavHost(
   sessionViewModel: AppSessionViewModel,
@@ -58,7 +62,8 @@ fun UcpNavHost(
         backStackEntry?.destination?.hasRoute<DisplayRoute>() == true ||
         backStackEntry?.destination?.hasRoute<AppsRoute>() == true ||
         backStackEntry?.destination?.hasRoute<AudioRoute>() == true ||
-        backStackEntry?.destination?.hasRoute<WebLinksRoute>() == true
+        backStackEntry?.destination?.hasRoute<WebLinksRoute>() == true ||
+        backStackEntry?.destination?.hasRoute<PowerRoute>() == true
       if (onSessionScreen) {
         navController.navigate(PairingRoute(manageMode = false)) {
           popUpTo(0) { inclusive = true }
@@ -119,6 +124,11 @@ fun UcpNavHost(
         windowWidthSizeClass = windowWidthSizeClass,
         onOpenPairingManage = {
           navController.navigate(PairingRoute(manageMode = true)) {
+            launchSingleTop = true
+          }
+        },
+        onOpenPower = { focusDeviceId ->
+          navController.navigate(PowerRoute(focusDeviceId = focusDeviceId)) {
             launchSingleTop = true
           }
         },
@@ -184,6 +194,19 @@ fun UcpNavHost(
         windowWidthSizeClass = windowWidthSizeClass,
         onNavigateBack = {
           if (navController.currentBackStackEntry?.destination?.hasRoute<WebLinksRoute>() == true) {
+            navController.popBackStack()
+          }
+        },
+      )
+    }
+
+    composable<PowerRoute> { entry ->
+      val args = entry.toRoute<PowerRoute>()
+      PowerScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        focusDeviceId = args.focusDeviceId,
+        onNavigateBack = {
+          if (navController.currentBackStackEntry?.destination?.hasRoute<PowerRoute>() == true) {
             navController.popBackStack()
           }
         },

@@ -15,15 +15,15 @@ import com.ucp.client.presentation.common.BannerSeverity
 import com.ucp.client.presentation.common.InAppBanner
 import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.util.UUID
-import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
 
 data class WebLinksUiState(
   val links: List<WebLink> = emptyList(),
@@ -47,79 +47,80 @@ data class WebLinksUiState(
     get() = selectedCategory == WebCategory.ALL && searchQuery.isBlank() && links.size > 1
 }
 
-private data class WebLinksLocalState(
-  val selectedCategory: WebCategory = WebCategory.ALL,
-  val searchQuery: String = "",
-  val isRefreshingProfiles: Boolean = false,
-  val pendingLaunchLink: WebLink? = null,
-  val launchSheetProfileDir: String = "",
-  val launchSheetOpenMode: WebOpenMode = WebOpenMode.NEW_TAB,
-  val isLaunching: Boolean = false,
-  val isEditorOpen: Boolean = false,
-  val editingLink: WebLink? = null,
-  val banner: InAppBanner? = null,
-)
-
 @HiltViewModel
 class WebLinksViewModel @Inject constructor(
   private val webLinksRepository: WebLinksRepository,
   private val preferencesRepository: PreferencesRepository,
 ) : ViewModel() {
 
-  private val localState = MutableStateFlow(WebLinksLocalState())
+  private val _uiState = MutableStateFlow(
+    WebLinksUiState(
+      profilesCatalog = webLinksRepository.profilesCatalog.value,
+    ),
+  )
+  val uiState: StateFlow<WebLinksUiState> = _uiState.asStateFlow()
+
+  private var latestPrefs: AppPreferences = AppPreferences()
+  private var reorderPersistJob: Job? = null
+  private var expectedReorderedLinkIds: List<String>? = null
 
   private val bannerController = InAppBannerController(scope = viewModelScope) { banner ->
-    localState.update { it.copy(banner = banner) }
+    _uiState.update { it.copy(banner = banner) }
   }
-
-  val uiState: StateFlow<WebLinksUiState> = combine(
-    webLinksRepository.observeWebLinks(),
-    webLinksRepository.profilesCatalog,
-    preferencesRepository.preferences,
-    localState,
-  ) { links, catalog, prefs, local ->
-    val resolvedProfileDir = resolveActiveProfileDir(prefs.selectedChromeProfile, catalog)
-    val resolvedProfileLabel = resolveProfileLabel(resolvedProfileDir, catalog.profiles)
-    val lastMode = WebOpenMode.fromWire(prefs.lastWebOpenMode)
-    val filtered = filterLinks(links, local.selectedCategory, local.searchQuery)
-
-    WebLinksUiState(
-      links = links,
-      filteredLinks = filtered,
-      profilesCatalog = catalog,
-      selectedCategory = local.selectedCategory,
-      searchQuery = local.searchQuery,
-      activeProfileDir = resolvedProfileDir,
-      activeProfileLabel = resolvedProfileLabel,
-      lastOpenMode = lastMode,
-      isRefreshingProfiles = local.isRefreshingProfiles,
-      pendingLaunchLink = local.pendingLaunchLink,
-      launchSheetProfileDir = local.launchSheetProfileDir,
-      launchSheetOpenMode = local.launchSheetOpenMode,
-      isLaunching = local.isLaunching,
-      isEditorOpen = local.isEditorOpen,
-      editingLink = local.editingLink,
-      banner = local.banner,
-    )
-  }.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(5_000L),
-    initialValue = WebLinksUiState(),
-  )
 
   init {
     viewModelScope.launch {
       runCatching { webLinksRepository.ensurePresetWebLinks() }
+      webLinksRepository.observeWebLinks().collect { observedLinks ->
+        val effectiveLinks = reconcileObservedLinksWithPendingReorder(observedLinks)
+        _uiState.update { current ->
+          current.copy(
+            links = effectiveLinks,
+            filteredLinks = filterLinks(effectiveLinks, current.selectedCategory, current.searchQuery),
+          )
+        }
+      }
     }
+
+    viewModelScope.launch {
+      webLinksRepository.profilesCatalog.collect { catalog ->
+        _uiState.update { current ->
+          val resolvedProfileDir = resolveActiveProfileDir(latestPrefs.selectedChromeProfile, catalog)
+          val resolvedProfileLabel = resolveProfileLabel(resolvedProfileDir, catalog.profiles)
+          current.copy(
+            profilesCatalog = catalog,
+            activeProfileDir = resolvedProfileDir,
+            activeProfileLabel = resolvedProfileLabel,
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      preferencesRepository.preferences.collect { prefs ->
+        latestPrefs = prefs
+        _uiState.update { current ->
+          val resolvedProfileDir = resolveActiveProfileDir(prefs.selectedChromeProfile, current.profilesCatalog)
+          val resolvedProfileLabel = resolveProfileLabel(resolvedProfileDir, current.profilesCatalog.profiles)
+          val lastMode = WebOpenMode.fromWire(prefs.lastWebOpenMode)
+          current.copy(
+            activeProfileDir = resolvedProfileDir,
+            activeProfileLabel = resolvedProfileLabel,
+            lastOpenMode = lastMode,
+          )
+        }
+      }
+    }
+
     refreshProfiles(silent = true)
   }
 
   fun refreshProfiles(silent: Boolean = false) {
-    if (localState.value.isRefreshingProfiles) return
+    if (_uiState.value.isRefreshingProfiles) return
     viewModelScope.launch {
-      localState.update { it.copy(isRefreshingProfiles = true) }
+      _uiState.update { it.copy(isRefreshingProfiles = true) }
       val result = webLinksRepository.fetchChromeProfiles()
-      localState.update { it.copy(isRefreshingProfiles = false) }
+      _uiState.update { it.copy(isRefreshingProfiles = false) }
       result.onSuccess { catalog ->
         if (!silent) {
           val msg = if (catalog.profiles.isNotEmpty()) {
@@ -147,17 +148,26 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun onSearchQueryChange(query: String) {
-    localState.update { it.copy(searchQuery = query) }
+    _uiState.update { current ->
+      current.copy(
+        searchQuery = query,
+        filteredLinks = filterLinks(current.links, current.selectedCategory, query),
+      )
+    }
   }
 
   fun selectCategory(category: WebCategory) {
-    localState.update { it.copy(selectedCategory = category) }
+    _uiState.update { current ->
+      current.copy(
+        selectedCategory = category,
+        filteredLinks = filterLinks(current.links, category, current.searchQuery),
+      )
+    }
   }
 
   fun openLaunchSheet(link: WebLink) {
-    val current = uiState.value
-    localState.update {
-      it.copy(
+    _uiState.update { current ->
+      current.copy(
         pendingLaunchLink = link,
         launchSheetProfileDir = current.activeProfileDir,
         launchSheetOpenMode = current.lastOpenMode,
@@ -166,36 +176,36 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun dismissLaunchSheet() {
-    if (localState.value.isLaunching) return
-    localState.update { it.copy(pendingLaunchLink = null) }
+    if (_uiState.value.isLaunching) return
+    _uiState.update { it.copy(pendingLaunchLink = null) }
   }
 
   fun selectLaunchProfile(profileDir: String) {
-    localState.update { it.copy(launchSheetProfileDir = profileDir) }
+    _uiState.update { it.copy(launchSheetProfileDir = profileDir) }
   }
 
   fun selectLaunchOpenMode(openMode: WebOpenMode) {
-    localState.update { it.copy(launchSheetOpenMode = openMode) }
+    _uiState.update { it.copy(launchSheetOpenMode = openMode) }
   }
 
   fun confirmLaunch() {
-    val state = localState.value
+    val state = _uiState.value
     val link = state.pendingLaunchLink ?: return
     if (state.isLaunching) return
 
     val chosenProfileDir = state.launchSheetProfileDir
     val chosenMode = state.launchSheetOpenMode
-    val profileLabel = resolveProfileLabel(chosenProfileDir, uiState.value.profilesCatalog.profiles)
+    val profileLabel = resolveProfileLabel(chosenProfileDir, state.profilesCatalog.profiles)
 
     viewModelScope.launch {
-      localState.update { it.copy(isLaunching = true) }
+      _uiState.update { it.copy(isLaunching = true) }
       preferencesRepository.setLastWebOpenMode(chosenMode.wireValue)
       val res = webLinksRepository.openWebLink(
         url = link.url,
         profileDir = chosenProfileDir,
         openMode = chosenMode,
       )
-      localState.update {
+      _uiState.update {
         it.copy(
           isLaunching = false,
           pendingLaunchLink = if (res.success) null else it.pendingLaunchLink,
@@ -216,15 +226,15 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun openAddLinkSheet() {
-    localState.update { it.copy(isEditorOpen = true, editingLink = null) }
+    _uiState.update { it.copy(isEditorOpen = true, editingLink = null) }
   }
 
   fun openEditLinkSheet(link: WebLink) {
-    localState.update { it.copy(isEditorOpen = true, editingLink = link) }
+    _uiState.update { it.copy(isEditorOpen = true, editingLink = link) }
   }
 
   fun dismissEditorSheet() {
-    localState.update { it.copy(isEditorOpen = false, editingLink = null) }
+    _uiState.update { it.copy(isEditorOpen = false, editingLink = null) }
   }
 
   fun saveLink(
@@ -241,7 +251,7 @@ class WebLinksViewModel @Inject constructor(
     val validatedUrl = WebLinkUtils.normalizeAndValidateUrl(rawUrl)
       .getOrElse { return it.message ?: "Invalid URL" }
 
-    val existing = localState.value.editingLink
+    val existing = _uiState.value.editingLink
     val safeCategory = if (category == WebCategory.ALL) WebCategory.OTHER else category
     val link = WebLink(
       id = existing?.id ?: "web-${UUID.randomUUID()}",
@@ -257,7 +267,7 @@ class WebLinksViewModel @Inject constructor(
 
     viewModelScope.launch {
       webLinksRepository.upsertWebLink(link)
-      localState.update { it.copy(isEditorOpen = false, editingLink = null) }
+      _uiState.update { it.copy(isEditorOpen = false, editingLink = null) }
       bannerController.show(
         if (existing != null) "Updated ${link.title}" else "Added ${link.title}",
         BannerSeverity.SUCCESS,
@@ -274,16 +284,67 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun reorderLinks(fromIndex: Int, toIndex: Int) {
-    val current = uiState.value
+    val current = _uiState.value
     if (!current.canReorder) return
     val list = current.links.toMutableList()
     if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
     val moved = list.removeAt(fromIndex)
     list.add(toIndex, moved)
-    val orderedIds = list.map { it.id }
-    viewModelScope.launch {
-      webLinksRepository.reorderWebLinks(orderedIds)
+    val reindexed = list.mapIndexed { idx, item -> item.copy(position = idx) }
+    val orderedIds = reindexed.map { it.id }
+
+    // Synchronously update UI state so sh.calvin.reorderable never sees stale positions across frames.
+    expectedReorderedLinkIds = orderedIds
+    _uiState.update { state ->
+      state.copy(
+        links = reindexed,
+        filteredLinks = filterLinks(reindexed, state.selectedCategory, state.searchQuery),
+      )
     }
+
+    scheduleReorderPersist(orderedIds, debounceMs = LINK_REORDER_DEBOUNCE_MS)
+  }
+
+  fun flushPendingReorder() {
+    val pending = expectedReorderedLinkIds ?: return
+    if (reorderPersistJob?.isActive != true) return
+    scheduleReorderPersist(pending, debounceMs = 0L)
+  }
+
+  private fun scheduleReorderPersist(orderedIds: List<String>, debounceMs: Long) {
+    reorderPersistJob?.cancel()
+    reorderPersistJob = viewModelScope.launch {
+      if (debounceMs > 0L) {
+        delay(debounceMs)
+      }
+      try {
+        webLinksRepository.reorderWebLinks(orderedIds)
+      } finally {
+        if (expectedReorderedLinkIds == orderedIds) {
+          expectedReorderedLinkIds = null
+        }
+        if (reorderPersistJob === coroutineContext[Job]) {
+          reorderPersistJob = null
+        }
+      }
+    }
+  }
+
+  private fun reconcileObservedLinksWithPendingReorder(observed: List<WebLink>): List<WebLink> {
+    val expected = expectedReorderedLinkIds ?: return observed
+    val observedIds = observed.map { it.id }
+    if (observedIds == expected) {
+      expectedReorderedLinkIds = null
+      return observed
+    }
+    if (observedIds.size == expected.size && observedIds.toSet() == expected.toSet()) {
+      val byId = observed.associateBy { it.id }
+      return expected.mapIndexedNotNull { idx, id ->
+        byId[id]?.copy(position = idx)
+      }
+    }
+    expectedReorderedLinkIds = null
+    return observed
   }
 
   fun dismissBanner() {
@@ -292,6 +353,7 @@ class WebLinksViewModel @Inject constructor(
 
   companion object {
     const val SYSTEM_DEFAULT_BROWSER_SENTINEL = "__system_default__"
+    const val LINK_REORDER_DEBOUNCE_MS = 120L
 
     fun resolveActiveProfileDir(storedPref: String, catalog: WebProfilesCatalog): String {
       if (storedPref == SYSTEM_DEFAULT_BROWSER_SENTINEL) return ""

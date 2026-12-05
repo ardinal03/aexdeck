@@ -18,11 +18,19 @@ import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
+import com.ucp.client.domain.model.FanReading
+import com.ucp.client.domain.model.FanState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.NightLightState
+import com.ucp.client.domain.model.PowerActionsCapabilities
+import com.ucp.client.domain.model.PowerProfile
+import com.ucp.client.domain.model.PowerState
+import com.ucp.client.domain.model.ThermalSensor
+import com.ucp.client.domain.model.ThermalState
 import com.ucp.client.domain.model.VolumeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -52,6 +60,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.Any
 import kotlin.Array
 import kotlin.Boolean
 import kotlin.Exception
@@ -62,25 +71,27 @@ import kotlin.String
 import kotlin.Throwable
 import kotlin.Unit
 import kotlin.arrayOf
+import kotlin.collections.filter
 import kotlin.collections.map
-import kotlin.collections.take
+import kotlin.collections.mapNotNull
+import kotlin.collections.toTypedArray
 import kotlin.emptyArray
-import kotlin.io.inputStream
-import kotlin.io.outputStream
 import kotlin.let
 import kotlin.math.abs
 import kotlin.runCatching
-import kotlin.sequences.take
+import kotlin.sequences.mapNotNull
+import kotlin.synchronized
 import kotlin.takeIf
 import kotlin.text.Charsets
 import kotlin.text.category
-import kotlin.text.compareTo
 import kotlin.text.ifBlank
 import kotlin.text.isBlank
 import kotlin.text.isNotBlank
+import kotlin.text.mapNotNull
 import kotlin.text.orEmpty
 import kotlin.text.take
 import kotlin.text.toByteArray
+import kotlin.text.trim
 
 @Singleton
 class UcpTlsClient @Inject constructor(
@@ -105,6 +116,9 @@ class UcpTlsClient @Inject constructor(
 
   private val _audioState = MutableStateFlow(AudioState())
   val audioState: StateFlow<AudioState> = _audioState.asStateFlow()
+
+  private val _powerState = MutableStateFlow(PowerState())
+  val powerState: StateFlow<PowerState> = _powerState.asStateFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -281,6 +295,7 @@ class UcpTlsClient @Inject constructor(
         _displayState.value = DisplayState()
         _batteryState.value = BatteryState()
         _audioState.value = AudioState()
+        _powerState.value = PowerState()
         _state.value = ConnectionState.Connected(host, resp.hostId)
         true
       }
@@ -321,6 +336,7 @@ class UcpTlsClient @Inject constructor(
                 UcpProtocol.parseDisplayStateJson(result.output)?.let(::publishDisplayDto)
                 UcpProtocol.parseBatteryStateJson(result.output)?.let(::publishBatteryDto)
                 UcpProtocol.parseAudioStateJson(result.output)?.let(::publishAudioDto)
+                UcpProtocol.parsePowerStateJson(result.output)?.let(::publishPowerDto)
               }
               pendingMacro?.complete(result)
             }
@@ -338,6 +354,9 @@ class UcpTlsClient @Inject constructor(
             }
             UcpProtocol.TYPE_AUDIO_STATE -> {
               UcpProtocol.parseAudioState(env.payload)?.let(::publishAudioDto)
+            }
+            UcpProtocol.TYPE_POWER_STATE -> {
+              UcpProtocol.parsePowerState(env.payload)?.let(::publishPowerDto)
             }
           }
         }
@@ -522,6 +541,47 @@ class UcpTlsClient @Inject constructor(
           muted = a.muted,
         )
       },
+      synced = true,
+    )
+  }
+
+  private fun publishPowerDto(dto: UcpProtocol.PowerStateDto) {
+    _powerState.value = PowerState(
+      available = dto.available,
+      profileAvailable = dto.profileAvailable,
+      activeProfile = PowerProfile.fromWire(dto.activeProfile),
+      availableProfiles = dto.availableProfiles.mapNotNull { PowerProfile.fromWire(it) },
+      performanceDegraded = dto.performanceDegraded,
+      actions = PowerActionsCapabilities(
+        canSuspend = dto.actions.canSuspend,
+        canRestart = dto.actions.canRestart,
+        canShutdown = dto.actions.canShutdown,
+      ),
+      fan = FanState(
+        supported = dto.fan.supported,
+        controllable = dto.fan.controllable,
+        setupRequired = dto.fan.setupRequired,
+        mode = FanMode.fromWire(dto.fan.mode),
+        driver = dto.fan.driver,
+        fans = dto.fan.fans.map { f ->
+          FanReading(
+            id = f.id,
+            label = f.label,
+            rpm = f.rpm.coerceAtLeast(0),
+          )
+        },
+      ),
+      thermal = ThermalState(
+        available = dto.thermal.available,
+        sensors = dto.thermal.sensors.map { s ->
+          ThermalSensor(
+            id = s.id,
+            label = s.label,
+            tempC = s.tempC,
+            source = s.source,
+          )
+        },
+      ),
       synced = true,
     )
   }

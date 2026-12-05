@@ -95,6 +95,14 @@ type webOpenURLParams struct {
 	OpenMode   string `json:"open_mode"`
 }
 
+type powerSetProfileParams struct {
+	Profile string `json:"profile"`
+}
+
+type fanSetModeParams struct {
+	Mode string `json:"mode"`
+}
+
 type macroControllers struct {
 	volume  *VolumeController
 	media   *MediaController
@@ -103,6 +111,7 @@ type macroControllers struct {
 	apps    *AppsController
 	audio   *AudioController
 	web     *WebController
+	power   *PowerController
 }
 
 func executeMacroWithControllers(
@@ -143,6 +152,7 @@ func executeMacroWithServices(
 	appsCtrl := ctrls.apps
 	audioCtrl := ctrls.audio
 	webCtrl := ctrls.web
+	powerCtrl := ctrls.power
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -675,6 +685,82 @@ func executeMacroWithServices(
 			return "", err
 		}
 		return string(data), nil
+
+	case "power_get":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		state := powerCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "power_refresh":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		state := powerCtrl.Refresh(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "power_set_profile":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		var req powerSetProfileParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid power_set_profile params: %w", err)
+		}
+		state, err := powerCtrl.SetProfile(ctx, req.Profile)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "fan_set_mode":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		var req fanSetModeParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid fan_set_mode params: %w", err)
+		}
+		state, err := powerCtrl.SetFanMode(ctx, req.Mode)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "power_suspend":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		return powerCtrl.ExecutePowerAction(ctx, PowerActionSuspend)
+
+	case "power_restart":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		return powerCtrl.ExecutePowerAction(ctx, PowerActionRestart)
+
+	case "power_shutdown":
+		if powerCtrl == nil {
+			return "", fmt.Errorf("power controller unavailable")
+		}
+		return powerCtrl.ExecutePowerAction(ctx, PowerActionShutdown)
 
 	default:
 		return "", fmt.Errorf("macro action %q is not allowlisted", action)

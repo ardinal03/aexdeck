@@ -104,6 +104,11 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     - `audio_toggle_mic_mute` / `audio_set_mic_mute` (`{"muted":bool}`) — toggles or sets default microphone mute state.
     - `audio_set_app_volume` (`{"stream_id":1382,"volume":0..100}`) & `audio_set_app_mute` (`{"stream_id":1382,"muted":bool}`) — controls per-app playback stream volume and mute.
     - `audio_move_app_sink` (`{"stream_id":1382,"sink_name":"..."}`) — routes an individual playback stream to a chosen output sink.
+  - Power, Thermal & Fan Control actions:
+    - `power_get` / `power_refresh` — returns cached or freshly queried `power_state` JSON in `output` (PowerProfiles, `logind` capabilities, `hwmon` fan RPM & mode, CPU/GPU temperatures).
+    - `power_set_profile` (`{"profile":"power-saver|balanced|performance"}`) — sets Ubuntu GNOME PowerProfile via `org.freedesktop.UPower.PowerProfiles` (fallback `net.hadess.PowerProfiles`), re-reads `hwmon`, and broadcasts updated `power_state`.
+    - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
+    - `power_suspend` / `power_restart` / `power_shutdown` — validates `logind` capability, flushes `macro_resp` (`success: true`), then invokes `org.freedesktop.login1.Manager` (`Suspend`/`Reboot`/`PowerOff`, fallback `systemctl`) after a `150ms` response flush delay (5s anti-double-trigger cooldown).
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**
@@ -227,5 +232,39 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     "app_streams": [
       {"id": 1382, "app_name": "Google Chrome", "stream_name": "Playback", "binary": "chrome", "sink_index": 965, "sink_name": "...", "volume": 75, "muted": false}
     ]
+  }
+  ```
+- **`power_state` (Host → Client push):**
+  Sent on session start, `org.freedesktop.UPower.PowerProfiles` / `net.hadess.PowerProfiles` `PropertiesChanged` signals, and `power_refresh` / `power_set_profile` / `fan_set_mode`:
+  ```json
+  {
+    "available": true,
+    "profile_available": true,
+    "active_profile": "balanced",
+    "available_profiles": ["power-saver", "balanced", "performance"],
+    "performance_degraded": "",
+    "actions": {
+      "can_suspend": true,
+      "can_restart": true,
+      "can_shutdown": true
+    },
+    "fan": {
+      "supported": true,
+      "controllable": true,
+      "setup_required": false,
+      "mode": "auto",
+      "driver": "hp",
+      "fans": [
+        {"id": "fan1", "label": "Fan 1", "rpm": 2576},
+        {"id": "fan2", "label": "Fan 2", "rpm": 2308}
+      ]
+    },
+    "thermal": {
+      "available": true,
+      "sensors": [
+        {"id": "cpu", "label": "CPU", "temp_c": 45.6, "source": "k10temp"},
+        {"id": "gpu", "label": "GPU", "temp_c": 45.0, "source": "amdgpu"}
+      ]
+    }
   }
   ```

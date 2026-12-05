@@ -161,25 +161,22 @@ Add two allowlisted `macro_cmd` actions (no arbitrary shell execution):
 - **Navigation (`UcpNavHost.kt`):**
   - `@Serializable data object WebLinksRoute` included in the disconnected/error auto-redirect check alongside `DashboardRoute`, `DisplayRoute`, `AppsRoute`, and `AudioRoute`.
   - In `DashboardScreen.kt`, `PinnedAppsHeader` renders a persistent **`Web`** pill (`Icons.Rounded.Language` + `"Web"`) beside **`All Apps`**, invoking `onOpenWebLinks()` → `WebLinksRoute`.
-- **`WebLinksScreen.kt`:**
-  1. **Top Bar:** Back button, `"Web Links"` + subtitle (`"<N> links · <Active Profile>"`), Refresh Profiles icon button, `+ Add` pill button.
+- **`WebLinksScreen.kt` & `WebBrandIcons.kt`** *(redesigned per `docs/web-links-redesign-spec.md`)*:
+  1. **Top Bar:** Aligned with `Apps`/`Display`/`Audio` (`headlineSmall` title + `labelSmall` subtitle, `38.dp` `12.dp`-radius Back, Refresh, and `+ Add` controls).
   2. **Header Chrome Profile Switcher Card (`ChromeProfileSwitcherCard`, `ucpGlassSurface`):**
-     - Shows detected Chrome profiles as selectable pills (e.g., `Personal`, `Work`, `Profile 3`) plus `"Default Browser"` (`"__system_default__"` sentinel), highlighting the active profile persisted in DataStore.
+     - Shows uniform fixed-height (`56.dp`, `widthIn(min = 132.dp, max = 204.dp)`) `UniformChromeProfileCard` items with circular initial/globe avatar, active `EmeraldConnected` dot badge, and guaranteed 2-line hierarchy (name + email, or `"Local profile"` / `"System default"` fallback), eliminating uneven card heights across detected Chrome profiles and `"Default Browser"`.
      - Displays a compact fallback notice if Chrome profiles are unavailable on Ubuntu (falls back to Default Browser).
   3. **Search + Category Chips:**
-     - Search text field (`WebLinksSearchBar`, `ucpGlassSurface`) + horizontal category chips (`All`, `Social`, `Video`, `Work`, `AI`, `Other`) with live counts.
+     - Search text field (`WebLinksSearchBar`, `ucpGlassSurface`, trailing circular clear button) + horizontal category chips (`All`, `Social`, `Video`, `Work`, `AI`, `Other`) with live counts.
   4. **Links Grid (`LazyVerticalGrid` + `UcpScrollbarOverlay`):**
-     - 2-column responsive grid (3-column in wide landscape with `windowWidthSizeClass != Compact && maxWidth > maxHeight`) of simple tonal `WebLinkCard` tiles with:
-       - Brand-color monogram rounded badge (`YT`, `FB`, `X`, etc.)
-       - Title + clean domain subtitle (`youtube.com`) + category pill
-       - Trailing `MoreVert` menu (`Edit`, `Delete`) and long-press drag-to-reorder handle (`sh.calvin.reorderable`) when showing all links without search filtering.
+     - 2-column responsive grid (3-column in wide landscape with `windowWidthSizeClass != Compact && maxWidth > maxHeight`) of uniform `142.dp` Ambient Brand `WebLinkCard` tiles featuring subtle brand-color corner ambient glow, spring press/drag micro-interaction, **100% offline Compose `Canvas` brand vector badges (`WebBrandBadge`)** with gradient monogram fallback, bold title + monospace host, colored-dot category strip, subtle trailing `MoreVert` menu (`Edit`, `Delete`), and long-press drag-to-reorder (`sh.calvin.reorderable`).
   5. **Launch Confirmation Bottom Sheet (`ModalBottomSheet`, triggered on every link tap):**
-     - Link header (monogram badge + title + URL).
-     - **Chrome Profile selector chips** (pre-selected to the Header Switcher's active profile, plus `"Default Browser"` fallback chip).
-     - **Open Mode selector chips** (`New Tab`, `New Window`, `Incognito`, `App Window` — pre-selected to DataStore's `lastWebOpenMode`).
+     - Link header (`WebBrandBadge` + title + URL).
+     - **Chrome Profile selector** reusing uniform `56.dp` `UniformChromeProfileCard` items (pre-selected to the Header Switcher's active profile, plus `"Default Browser"` fallback).
+     - **Open Mode selector chips** (`New Tab`, `New Window`, `Incognito`, `App Window` — uniform `40.dp` height, pre-selected to DataStore's `lastWebOpenMode`).
      - Primary CTA button dynamically labeled **`Open in Default Browser`** (when `selectedProfileDir.isBlank() && selectedOpenMode == NEW_TAB`) or **`Open in Chrome`** (updates DataStore `lastWebOpenMode`, sends `web_open_url`, and displays auto-dismissing `UcpFloatingBannerHost` feedback on success or error).
   6. **Add / Edit Link Sheet:**
-     - Fields: `Title`, `URL` (validates & normalizes `https://`), `Category` chips, editable `Monogram (optional, 1–2 chars)` field, and `Badge Color` swatches + live monogram preview.
+     - Fields: `Title`, `URL` (validates & normalizes `https://`), `Category` chips (with colored category dots), editable `Monogram (optional, 1–2 chars)` field, and `Badge Color` swatches + live `WebBrandBadge` preview (automatically matching offline brand vectors as the URL is typed).
 
 ---
 

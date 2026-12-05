@@ -16,6 +16,7 @@ const (
 	TypeDisplayState  = "display_state"
 	TypeBatteryState  = "battery_state"
 	TypeAudioState    = "audio_state"
+	TypePowerState    = "power_state"
 )
 
 const (
@@ -278,4 +279,48 @@ type WebOpenURLResultPayload struct {
 	Browser    string `json:"browser"`
 	ProfileDir string `json:"profile_dir,omitempty"`
 	OpenMode   string `json:"open_mode"`
+}
+
+type PowerActionsPayload struct {
+	CanSuspend  bool `json:"can_suspend"`
+	CanRestart  bool `json:"can_restart"`
+	CanShutdown bool `json:"can_shutdown"`
+}
+
+type FanReadingPayload struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	RPM   int    `json:"rpm"`
+}
+
+type FanStatePayload struct {
+	Supported     bool                `json:"supported"`
+	Controllable  bool                `json:"controllable"`
+	SetupRequired bool                `json:"setup_required"`
+	Mode          string              `json:"mode"`
+	Driver        string              `json:"driver,omitempty"`
+	Fans          []FanReadingPayload `json:"fans"`
+}
+
+type ThermalSensorPayload struct {
+	ID     string  `json:"id"`
+	Label  string  `json:"label"`
+	TempC  float64 `json:"temp_c"`
+	Source string  `json:"source,omitempty"`
+}
+
+type ThermalStatePayload struct {
+	Available bool                   `json:"available"`
+	Sensors   []ThermalSensorPayload `json:"sensors"`
+}
+
+type PowerStatePayload struct {
+	Available           bool                `json:"available"`
+	ProfileAvailable    bool                `json:"profile_available"`
+	ActiveProfile       string              `json:"active_profile,omitempty"`
+	AvailableProfiles   []string            `json:"available_profiles"`
+	PerformanceDegraded string              `json:"performance_degraded,omitempty"`
+	Actions             PowerActionsPayload `json:"actions"`
+	Fan                 FanStatePayload     `json:"fan"`
+	Thermal             ThermalStatePayload `json:"thermal"`
 }

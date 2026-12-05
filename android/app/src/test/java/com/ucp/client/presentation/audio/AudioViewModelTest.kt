@@ -5,7 +5,9 @@ import com.ucp.client.domain.model.AudioSink
 import com.ucp.client.domain.model.AudioSource
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.MacroResult
+import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AudioRepository
+import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.MoveAppSinkUseCase
 import com.ucp.client.domain.usecase.RefreshAudioStateUseCase
@@ -50,7 +52,9 @@ class AudioViewModelTest {
   private val chromeStream = AudioAppStream(100, "Google Chrome", "YouTube", "chrome", 1, "usb_sink", 70, false)
 
   private lateinit var audioFlow: MutableStateFlow<AudioState>
+  private lateinit var volumeFlow: MutableStateFlow<VolumeState>
   private lateinit var audioRepo: AudioRepository
+  private lateinit var macroRepo: MacroRepository
 
   @Before
   fun setUp() {
@@ -71,8 +75,20 @@ class AudioViewModelTest {
         synced = true,
       ),
     )
+    volumeFlow = MutableStateFlow(
+      VolumeState(
+        volume = 65,
+        muted = false,
+        available = true,
+        sinkName = "USB Audio",
+        lastNonZeroVolume = 65,
+        synced = true,
+      ),
+    )
     audioRepo = mockk(relaxed = true)
+    macroRepo = mockk(relaxed = true)
     every { audioRepo.audioState } returns audioFlow
+    every { macroRepo.volumeState } returns volumeFlow
     coEvery { audioRepo.getAudio() } returns MacroResult(success = true)
     coEvery { audioRepo.refreshAudio() } returns MacroResult(success = true)
     coEvery { audioRepo.setDefaultSink(any(), any()) } returns MacroResult(success = true)
@@ -82,6 +98,9 @@ class AudioViewModelTest {
     coEvery { audioRepo.setAppVolume(any(), any()) } returns MacroResult(success = true)
     coEvery { audioRepo.setAppMute(any(), any()) } returns MacroResult(success = true)
     coEvery { audioRepo.moveAppSink(any(), any()) } returns MacroResult(success = true)
+    coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
+    coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
+    coEvery { macroRepo.toggleMute() } returns MacroResult(success = true)
   }
 
   @After
@@ -91,6 +110,7 @@ class AudioViewModelTest {
 
   private fun createViewModel(): AudioViewModel = AudioViewModel(
     audioRepository = audioRepo,
+    macroRepository = macroRepo,
     getAudioStateUseCase = GetAudioStateUseCase(audioRepo),
     refreshAudioStateUseCase = RefreshAudioStateUseCase(audioRepo),
     setDefaultSinkUseCase = SetDefaultSinkUseCase(audioRepo),
@@ -128,6 +148,71 @@ class AudioViewModelTest {
     runCurrent()
     assertNull(vm.uiState.value.banner)
     assertEquals("", vm.uiState.value.statusMessage)
+  }
+
+  @Test
+  fun outputVolumeDragCoalescesResistsEchoAndSwitchClearsLastSent() = runTest(testDispatcher) {
+    val dispatched = mutableListOf<Int>()
+    coEvery { macroRepo.setVolume(any()) } coAnswers {
+      val vol = firstArg<Int>()
+      dispatched += vol
+      volumeFlow.value = volumeFlow.value.copy(volume = vol, muted = vol == 0)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Leading-edge drag to 0 auto-mutes optimistically and locks against stale echoes.
+    vm.onOutputVolumeChange(0)
+    assertEquals(0, vm.uiState.value.effectiveOutputVolume)
+    assertTrue(vm.uiState.value.isOutputMuted)
+
+    advanceTimeBy(15)
+    assertEquals(listOf(0), dispatched)
+
+    // Rapid intermediate drags inside 60ms throttle coalesce cleanly to final release value.
+    vm.onOutputVolumeChange(30)
+    vm.onOutputVolumeChange(55)
+    vm.onOutputVolumeChange(72)
+    assertEquals(72, vm.uiState.value.effectiveOutputVolume)
+    assertFalse(vm.uiState.value.isOutputMuted)
+
+    // Stale remote volume echo while dragging must not snap slider back.
+    volumeFlow.value = volumeFlow.value.copy(volume = 95, muted = false)
+    advanceTimeBy(10)
+    assertEquals(72, vm.uiState.value.effectiveOutputVolume)
+
+    vm.onOutputVolumeChangeFinished(72)
+    advanceTimeBy(20)
+    assertEquals(listOf(0, 72), dispatched)
+
+    // Stale remote echo during settle window must not override local target.
+    volumeFlow.value = volumeFlow.value.copy(volume = 92, muted = false)
+    advanceTimeBy(100)
+    assertEquals(72, vm.uiState.value.effectiveOutputVolume)
+
+    // After settle unlocks, remote updates apply normally.
+    advanceUntilIdle()
+    volumeFlow.value = volumeFlow.value.copy(volume = 48, muted = false)
+    advanceUntilIdle()
+    assertEquals(48, vm.uiState.value.effectiveOutputVolume)
+
+    // Switching output sink clears cached lastSentOutputVolume so setting the same % dispatches again.
+    vm.onOutputVolumeChangeFinished(72)
+    advanceUntilIdle()
+    assertEquals(listOf(0, 72, 72), dispatched)
+
+    vm.selectOutputSink(budsSink)
+    advanceUntilIdle()
+
+    vm.onOutputVolumeChangeFinished(72)
+    advanceUntilIdle()
+    assertEquals(listOf(0, 72, 72, 72), dispatched)
+
+    vm.toggleOutputMute()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { macroRepo.toggleMute() }
   }
 
   @Test

@@ -12,12 +12,15 @@ import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
+import com.ucp.client.domain.model.FanState
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.AudioRepository
@@ -26,6 +29,7 @@ import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.PowerRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
@@ -33,6 +37,7 @@ import com.ucp.client.domain.usecase.GetAudioStateUseCase
 import com.ucp.client.domain.usecase.GetBatteryStateUseCase
 import com.ucp.client.domain.usecase.GetDisplayStateUseCase
 import com.ucp.client.domain.usecase.GetMediaArtworkUseCase
+import com.ucp.client.domain.usecase.GetPowerStateUseCase
 import com.ucp.client.domain.usecase.LaunchAppUseCase
 import com.ucp.client.domain.usecase.MediaNextUseCase
 import com.ucp.client.domain.usecase.MediaPreviousUseCase
@@ -43,6 +48,7 @@ import com.ucp.client.domain.usecase.RefreshMediaUseCase
 import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
+import com.ucp.client.domain.usecase.SetFanModeUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
@@ -85,6 +91,7 @@ class DashboardViewModelTest {
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
   private lateinit var displayFlow: MutableStateFlow<DisplayState>
   private lateinit var batteryFlow: MutableStateFlow<BatteryState>
+  private lateinit var powerFlow: MutableStateFlow<PowerState>
   private lateinit var audioFlow: MutableStateFlow<AudioState>
   private lateinit var appsFlow: MutableStateFlow<AppsCatalogState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
@@ -94,6 +101,7 @@ class DashboardViewModelTest {
   private lateinit var mediaRepo: MediaRepository
   private lateinit var displayRepo: DisplayRepository
   private lateinit var batteryRepo: BatteryRepository
+  private lateinit var powerRepo: PowerRepository
   private lateinit var audioRepo: AudioRepository
   private lateinit var appsRepo: AppsRepository
 
@@ -107,6 +115,7 @@ class DashboardViewModelTest {
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
     displayFlow = MutableStateFlow(DisplayState(available = true, synced = true))
     batteryFlow = MutableStateFlow(BatteryState(available = true, synced = true))
+    powerFlow = MutableStateFlow(PowerState(available = true, synced = true))
     audioFlow = MutableStateFlow(AudioState(available = true, micAvailable = true, micVolume = 80, micMuted = false, synced = true))
     appsFlow = MutableStateFlow(AppsCatalogState(available = true, synced = true))
     tilesFlow = MutableStateFlow(
@@ -121,6 +130,7 @@ class DashboardViewModelTest {
     mediaRepo = mockk(relaxed = true)
     displayRepo = mockk(relaxed = true)
     batteryRepo = mockk(relaxed = true)
+    powerRepo = mockk(relaxed = true)
     audioRepo = mockk(relaxed = true)
     appsRepo = mockk(relaxed = true)
 
@@ -131,6 +141,7 @@ class DashboardViewModelTest {
     every { mediaRepo.mediaState } returns mediaFlow
     every { displayRepo.displayState } returns displayFlow
     every { batteryRepo.batteryState } returns batteryFlow
+    every { powerRepo.powerState } returns powerFlow
     every { audioRepo.audioState } returns audioFlow
     every { appsRepo.appsCatalog } returns appsFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
@@ -142,6 +153,8 @@ class DashboardViewModelTest {
     coEvery { displayRepo.getDisplay() } returns MacroResult(success = true)
     coEvery { batteryRepo.getBattery() } returns MacroResult(success = true)
     coEvery { batteryRepo.refreshBattery() } returns MacroResult(success = true)
+    coEvery { powerRepo.getPower() } returns MacroResult(success = true)
+    coEvery { powerRepo.setFanMode(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
     coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.toggleMute() } returns MacroResult(success = true)
@@ -165,6 +178,7 @@ class DashboardViewModelTest {
     mediaRepository = mediaRepo,
     displayRepository = displayRepo,
     batteryRepository = batteryRepo,
+    powerRepository = powerRepo,
     audioRepository = audioRepo,
     appsRepository = appsRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
@@ -183,6 +197,8 @@ class DashboardViewModelTest {
     getDisplayStateUseCase = GetDisplayStateUseCase(displayRepo),
     getBatteryStateUseCase = GetBatteryStateUseCase(batteryRepo),
     refreshBatteryStateUseCase = RefreshBatteryStateUseCase(batteryRepo),
+    getPowerStateUseCase = GetPowerStateUseCase(powerRepo),
+    setFanModeUseCase = SetFanModeUseCase(powerRepo),
     getAudioStateUseCase = GetAudioStateUseCase(audioRepo),
     toggleMicMuteUseCase = ToggleMicMuteUseCase(audioRepo),
     getAppsUseCase = GetAppsUseCase(appsRepo, macroRepo),
@@ -1054,5 +1070,31 @@ class DashboardViewModelTest {
 
     vm.clearSelectedBatteryDevice()
     assertNull(vm.uiState.value.selectedBatteryDeviceId)
+  }
+
+  @Test
+  fun toggleFanModeSwitchesBetweenAutoAndMaxAndRespectsSetupRequired() = runTest(testDispatcher) {
+    powerFlow.value = PowerState(
+      available = true,
+      fan = FanState(supported = true, controllable = true, setupRequired = false, mode = FanMode.AUTO),
+      synced = true,
+    )
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.toggleFanMode()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { powerRepo.setFanMode(FanMode.MAX) }
+
+    powerFlow.value = powerFlow.value.copy(
+      fan = FanState(supported = true, controllable = false, setupRequired = true, mode = FanMode.AUTO),
+    )
+    advanceUntilIdle()
+
+    vm.toggleFanMode()
+    runCurrent()
+    // Should surface setup banner instead of calling setFanMode when setupRequired=true.
+    coVerify(exactly = 1) { powerRepo.setFanMode(any()) }
+    assertEquals(BannerSeverity.INFO, vm.uiState.value.banner?.severity)
   }
 }

@@ -28,11 +28,15 @@ import com.ucp.client.domain.model.DesktopApp
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
 import com.ucp.client.domain.model.MacroResult
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.PowerProfile
+import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.SavedHost
+import com.ucp.client.domain.model.SystemPowerAction
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.model.WebCategory
 import com.ucp.client.domain.model.WebLink
@@ -46,11 +50,11 @@ import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.PowerRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import com.ucp.client.domain.repository.WebLinksRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -70,6 +74,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import org.bouncycastle.util.encoders.Base64
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -414,6 +419,43 @@ class BatteryRepositoryImpl @Inject constructor(
 
   override suspend fun refreshBattery(): MacroResult =
     tlsClient.sendMacro(macroId = "battery-refresh", action = "battery_refresh")
+}
+
+@Singleton
+class PowerRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+) : PowerRepository {
+  override val powerState: StateFlow<PowerState> = tlsClient.powerState
+
+  override suspend fun getPower(): MacroResult =
+    tlsClient.sendMacro(macroId = "power-get", action = "power_get")
+
+  override suspend fun refreshPower(): MacroResult =
+    tlsClient.sendMacro(macroId = "power-refresh", action = "power_refresh")
+
+  override suspend fun setPowerProfile(profile: PowerProfile): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "power-set-profile-${profile.wireValue}",
+      action = "power_set_profile",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.PowerSetProfileParamsDto(profile = profile.wireValue),
+      ),
+    )
+
+  override suspend fun setFanMode(mode: FanMode): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "fan-set-mode-${mode.wireValue}",
+      action = "fan_set_mode",
+      params = UcpProtocol.json.encodeToJsonElement(
+        UcpProtocol.FanSetModeParamsDto(mode = mode.wireValue),
+      ),
+    )
+
+  override suspend fun executePowerAction(action: SystemPowerAction): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "power-action-${action.wireAction}",
+      action = action.wireAction,
+    )
 }
 
 @Singleton

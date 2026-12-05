@@ -1,0 +1,2 @@
+# Allow members of the ucp-fan group to toggle hwmon fan auto/max mode (pwm*_enable) without root.
+ACTION=="add|change", SUBSYSTEM=="hwmon", TEST=="pwm1_enable", RUN+="/bin/sh -c 'chgrp ucp-fan /sys%p/pwm*_enable 2>/dev/null || true; chmod 0664 /sys%p/pwm*_enable 2>/dev/null || true'"

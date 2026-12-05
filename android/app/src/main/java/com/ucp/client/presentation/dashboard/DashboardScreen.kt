@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -55,12 +56,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +77,7 @@ import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.PowerState
 import com.ucp.client.presentation.apps.NativeAppIconBox
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
@@ -94,6 +92,7 @@ import sh.calvin.reorderable.rememberReorderableLazyGridState
 fun DashboardScreen(
   windowWidthSizeClass: WindowWidthSizeClass,
   onOpenPairingManage: () -> Unit,
+  onOpenPower: (String?) -> Unit,
   onOpenDisplay: () -> Unit,
   onOpenApps: () -> Unit,
   onOpenAudio: () -> Unit,
@@ -103,13 +102,6 @@ fun DashboardScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val connected = state.connectionState as? ConnectionState.Connected
-  var showBatterySheet by rememberSaveable { mutableStateOf(false) }
-
-  LaunchedEffect(state.connectionState) {
-    if (state.connectionState !is ConnectionState.Connected) {
-      showBatterySheet = false
-    }
-  }
 
   val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
 
@@ -121,15 +113,9 @@ fun DashboardScreen(
     }
   }
 
-  val openBatterySheet: (String?) -> Unit = { deviceId ->
-    if (deviceId != null) {
-      if (state.selectedBatteryDeviceId != deviceId) {
-        viewModel.selectBatteryDevice(deviceId)
-      }
-    } else {
-      viewModel.clearSelectedBatteryDevice()
-    }
-    showBatterySheet = true
+  val navigateToPower: (String?) -> Unit = { deviceId ->
+    viewModel.exitEditDeckMode()
+    onOpenPower(deviceId)
   }
 
   val navigateToDisplay: () -> Unit = {
@@ -153,9 +139,16 @@ fun DashboardScreen(
   }
 
   val handleDisconnect: () -> Unit = {
-    showBatterySheet = false
     onManualDisconnect()
     viewModel.disconnect()
+  }
+
+  val handleFanQuickClick: () -> Unit = {
+    if (state.powerState.fan.setupRequired) {
+      navigateToPower(null)
+    } else {
+      viewModel.toggleFanMode()
+    }
   }
 
   Box(
@@ -192,11 +185,12 @@ fun DashboardScreen(
         LandscapeDashboardContent(
           state = state,
           pinnedApps = pinnedApps,
-          onOpenBatterySheet = openBatterySheet,
+          onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
           onOpenDisplay = navigateToDisplay,
           onLockScreen = viewModel::lockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
+          onToggleFanMode = handleFanQuickClick,
           onOpenAudioStudio = navigateToAudio,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
@@ -221,11 +215,12 @@ fun DashboardScreen(
           state = state,
           pinnedApps = pinnedApps,
           pinnedColumns = portraitPinnedColumns,
-          onOpenBatterySheet = openBatterySheet,
+          onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
           onOpenDisplay = navigateToDisplay,
           onLockScreen = viewModel::lockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
+          onToggleFanMode = handleFanQuickClick,
           onOpenAudioStudio = navigateToAudio,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
@@ -256,19 +251,6 @@ fun DashboardScreen(
       )
     }
   }
-  }
-
-  if (showBatterySheet && state.connectionState is ConnectionState.Connected) {
-    BatteryDetailBottomSheet(
-      batteryState = state.batteryState,
-      focusedDeviceId = state.selectedBatteryDeviceId,
-      isRefreshing = state.isRefreshingBattery,
-      onRefresh = viewModel::refreshBattery,
-      onDismiss = {
-        showBatterySheet = false
-        viewModel.clearSelectedBatteryDevice()
-      },
-    )
   }
 }
 
@@ -392,11 +374,12 @@ private fun PortraitDashboardContent(
   state: DashboardUiState,
   pinnedApps: List<MacroTile>,
   pinnedColumns: Int,
-  onOpenBatterySheet: (String?) -> Unit,
+  onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
   onOpenDisplay: () -> Unit,
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
+  onToggleFanMode: () -> Unit,
   onOpenAudioStudio: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
@@ -452,15 +435,16 @@ private fun PortraitDashboardContent(
         )
       }
 
-      // 2. 2-Column Staggered Bento (Power left | Display + Lock/Mic right)
+      // 2. 2-Column Staggered Bento (Power left | Display + Lock/Mic/Fan right)
       item(key = "dashboard-bento", span = { GridItemSpan(maxLineSpan) }) {
         SystemBentoBlock(
           state = state,
-          onOpenBatterySheet = onOpenBatterySheet,
+          onOpenPower = onOpenPower,
           onRefreshBattery = onRefreshBattery,
           onOpenDisplay = onOpenDisplay,
           onLockScreen = onLockScreen,
           onToggleMicMute = onToggleMicMute,
+          onToggleFanMode = onToggleFanMode,
           onOpenAudioStudio = onOpenAudioStudio,
         )
       }
@@ -537,11 +521,12 @@ private fun PortraitDashboardContent(
 private fun LandscapeDashboardContent(
   state: DashboardUiState,
   pinnedApps: List<MacroTile>,
-  onOpenBatterySheet: (String?) -> Unit,
+  onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
   onOpenDisplay: () -> Unit,
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
+  onToggleFanMode: () -> Unit,
   onOpenAudioStudio: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
@@ -603,11 +588,12 @@ private fun LandscapeDashboardContent(
         )
         SystemBentoBlock(
           state = state,
-          onOpenBatterySheet = onOpenBatterySheet,
+          onOpenPower = onOpenPower,
           onRefreshBattery = onRefreshBattery,
           onOpenDisplay = onOpenDisplay,
           onLockScreen = onLockScreen,
           onToggleMicMute = onToggleMicMute,
+          onToggleFanMode = onToggleFanMode,
           onOpenAudioStudio = onOpenAudioStudio,
         )
         MediaControlCard(
@@ -707,11 +693,12 @@ private fun LandscapeDashboardContent(
 @Composable
 private fun SystemBentoBlock(
   state: DashboardUiState,
-  onOpenBatterySheet: (String?) -> Unit,
+  onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
   onOpenDisplay: () -> Unit,
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
+  onToggleFanMode: () -> Unit,
   onOpenAudioStudio: () -> Unit,
 ) {
   Row(
@@ -720,18 +707,19 @@ private fun SystemBentoBlock(
       .height(IntrinsicSize.Min),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Left Lane: Tall Compact Power & Peripherals Card (opens Bottom Sheet)
+    // Left Lane: Tall Compact Power & Peripherals Card (opens PowerScreen)
     PeripheralBatteryCard(
       batteryState = state.batteryState,
       isRefreshing = state.isRefreshingBattery,
-      onOpenDetails = onOpenBatterySheet,
+      activeProfileLabel = state.powerState.activeProfile?.shortLabel,
+      onOpenDetails = onOpenPower,
       onRefresh = onRefreshBattery,
       modifier = Modifier
         .weight(1f)
         .fillMaxHeight(),
     )
 
-    // Right Lane: Display Card stacked over Quick Actions Row (Lock + Mic/Audio)
+    // Right Lane: Display Card stacked over Quick Actions Row (Lock + Mic/Audio + optional Fan)
     Column(
       modifier = Modifier.weight(1f),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -742,9 +730,12 @@ private fun SystemBentoBlock(
       )
       QuickActionsBentoRow(
         audioState = state.audioState,
+        powerState = state.powerState,
         isLockExecuting = state.isLockScreenExecuting,
+        isTogglingFan = state.isTogglingFan,
         onLockScreen = onLockScreen,
         onToggleMicMute = onToggleMicMute,
+        onToggleFanMode = onToggleFanMode,
         onOpenAudioStudio = onOpenAudioStudio,
       )
     }
@@ -919,18 +910,23 @@ private fun DisplayBentoCard(
 @Composable
 private fun QuickActionsBentoRow(
   audioState: AudioState,
+  powerState: PowerState,
   isLockExecuting: Boolean,
+  isTogglingFan: Boolean,
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
+  onToggleFanMode: () -> Unit,
   onOpenAudioStudio: () -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
   val hasMic = audioState.synced && audioState.micAvailable
   val micMuted = audioState.micMuted || audioState.micVolume == 0
+  val hasFan = powerState.fan.supported
+  val isCompact = hasFan
 
   Row(
     modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 7.dp else 10.dp),
   ) {
     BentoQuickActionTile(
       icon = Icons.Rounded.Lock,
@@ -940,6 +936,7 @@ private fun QuickActionsBentoRow(
       surfaceTint = UcpColors.SlateSurface,
       borderColor = Color.White.copy(alpha = 0.07f),
       isLoading = isLockExecuting,
+      compact = isCompact,
       onClick = {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         onLockScreen()
@@ -975,6 +972,7 @@ private fun QuickActionsBentoRow(
         } else {
           null
         },
+        compact = isCompact,
         onClick = {
           haptics.performHapticFeedback(HapticFeedbackType.LongPress)
           onToggleMicMute()
@@ -989,7 +987,42 @@ private fun QuickActionsBentoRow(
         iconBgColor = UcpColors.SlateBg.copy(alpha = 0.72f),
         surfaceTint = UcpColors.SlateSurface,
         borderColor = Color.White.copy(alpha = 0.07f),
+        compact = isCompact,
         onClick = onOpenAudioStudio,
+        modifier = Modifier.weight(1f),
+      )
+    }
+
+    if (hasFan) {
+      val fan = powerState.fan
+      val isMax = fan.isMaxBoost
+      val fanAccent = when {
+        isMax -> UcpColors.AmberPending
+        fan.setupRequired -> UcpColors.TextSecondary
+        else -> UcpColors.AccentSky
+      }
+      val fanBg = when {
+        isMax -> UcpColors.AmberPending.copy(alpha = 0.18f)
+        else -> UcpColors.SlateBg.copy(alpha = 0.72f)
+      }
+      val fanBorder = when {
+        isMax -> UcpColors.AmberPending.copy(alpha = 0.48f)
+        else -> Color.White.copy(alpha = 0.07f)
+      }
+      BentoQuickActionTile(
+        icon = Icons.Rounded.Air,
+        label = if (isMax) "Max" else "Auto",
+        iconTint = fanAccent,
+        iconBgColor = fanBg,
+        surfaceTint = UcpColors.SlateSurface,
+        borderColor = fanBorder,
+        isLoading = isTogglingFan,
+        badgeDotColor = if (fan.setupRequired) UcpColors.AmberPending else null,
+        compact = true,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          onToggleFanMode()
+        },
         modifier = Modifier.weight(1f),
       )
     }
@@ -1008,6 +1041,7 @@ private fun BentoQuickActionTile(
   modifier: Modifier = Modifier,
   isLoading: Boolean = false,
   badgeDotColor: Color? = null,
+  compact: Boolean = false,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
@@ -1030,7 +1064,7 @@ private fun BentoQuickActionTile(
         indication = null,
         onClick = onClick,
       )
-      .padding(10.dp),
+      .padding(horizontal = if (compact) 5.dp else 10.dp, vertical = 10.dp),
   ) {
     if (badgeDotColor != null) {
       Box(
