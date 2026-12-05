@@ -22,7 +22,8 @@ case "$(uname -m)" in
 esac
 
 CACHE_DIR="${UCP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ubuntu-control-panel/tools}"
-mkdir -p -m 0700 "$CACHE_DIR"
+(umask 077 && mkdir -p "$CACHE_DIR")
+chmod 0700 "$CACHE_DIR"
 LINT_BIN="${CACHE_DIR}/golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${ARCH}"
 LINT_BIN_SHA="${LINT_BIN}.sha256"
 

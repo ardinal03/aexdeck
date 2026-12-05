@@ -21,7 +21,7 @@ if [ "${#PIDS[@]}" -gt 0 ]; then
 fi
 
 LOG_DIR="${XDG_RUNTIME_DIR:-$HOME/.local/state/ubuntu-control-panel-dev}"
-mkdir -p -m 0700 "$LOG_DIR"
+(umask 077 && mkdir -p "$LOG_DIR")
 LOG_FILE="${LOG_DIR}/ubuntu-control-panel-dev.log"
 (
   umask 077
