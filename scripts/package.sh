@@ -17,6 +17,11 @@ mkdir -p \
   packaging/root/DEBIAN \
   packaging/root/usr/bin \
   packaging/root/usr/share/applications \
+  packaging/root/usr/share/icons/hicolor/scalable/apps \
+  packaging/root/usr/share/icons/hicolor/48x48/apps \
+  packaging/root/usr/share/icons/hicolor/64x64/apps \
+  packaging/root/usr/share/icons/hicolor/128x128/apps \
+  packaging/root/usr/share/icons/hicolor/256x256/apps \
   packaging/root/usr/share/ubuntu-control-panel/scripts \
   packaging/root/usr/lib/systemd/user/graphical-session.target.wants \
   packaging/root/usr/lib/udev/rules.d \
@@ -26,6 +31,11 @@ cp build/ubuntu-control-panel packaging/root/usr/bin/ubuntu-control-panel
 chmod 0755 packaging/root/usr/bin/ubuntu-control-panel
 
 cp packaging/ubuntu-control-panel.desktop packaging/root/usr/share/applications/ubuntu-control-panel.desktop
+cp packaging/icons/ubuntu-control-panel.svg packaging/root/usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg
+for sz in 48x48 64x64 128x128 256x256; do
+  cp "packaging/icons/hicolor/${sz}/apps/ubuntu-control-panel.png" \
+    "packaging/root/usr/share/icons/hicolor/${sz}/apps/ubuntu-control-panel.png"
+done
 cp packaging/ubuntu-control-panel.service packaging/root/usr/lib/systemd/user/ubuntu-control-panel.service
 ln -sf ../ubuntu-control-panel.service packaging/root/usr/lib/systemd/user/graphical-session.target.wants/ubuntu-control-panel.service
 
@@ -39,6 +49,11 @@ cp scripts/setup-fan-control.sh packaging/root/usr/share/ubuntu-control-panel/sc
 
 chmod 0644 \
   packaging/root/usr/share/applications/ubuntu-control-panel.desktop \
+  packaging/root/usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg \
+  packaging/root/usr/share/icons/hicolor/48x48/apps/ubuntu-control-panel.png \
+  packaging/root/usr/share/icons/hicolor/64x64/apps/ubuntu-control-panel.png \
+  packaging/root/usr/share/icons/hicolor/128x128/apps/ubuntu-control-panel.png \
+  packaging/root/usr/share/icons/hicolor/256x256/apps/ubuntu-control-panel.png \
   packaging/root/usr/lib/systemd/user/ubuntu-control-panel.service \
   packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules \
   packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules \
@@ -60,6 +75,9 @@ case "$1" in
     rm -f /etc/xdg/autostart/ubuntu-control-panel.desktop
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -f -t -q /usr/share/icons/hicolor || true
     fi
     if ! getent group i2c >/dev/null 2>&1; then
       groupadd --system i2c || true
@@ -114,6 +132,9 @@ case "$1" in
     fi
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -f -t -q /usr/share/icons/hicolor || true
     fi
     ;;
 esac

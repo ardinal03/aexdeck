@@ -33,6 +33,8 @@ test -f "$DEB_FILE"
 CONTENTS="$(dpkg-deb --contents "$DEB_FILE")"
 for required in \
   "./usr/bin/ubuntu-control-panel" \
+  "./usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg" \
+  "./usr/share/icons/hicolor/256x256/apps/ubuntu-control-panel.png" \
   "./usr/lib/systemd/user/ubuntu-control-panel.service" \
   "./usr/lib/systemd/user/graphical-session.target.wants/ubuntu-control-panel.service" \
   "./usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh" \

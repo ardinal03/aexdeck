@@ -4,6 +4,15 @@ All notable changes to **Ubuntu Control Panel** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses **Unified Semantic Versioning** across the Ubuntu Host daemon (`.deb`) and Android Client (`.apk`).
 
+## [1.0.1] - 2026-12-05
+
+### Added
+- **Unified Cross-Platform App Icon & Desktop Integration:** Added a single master Dark Slate + Sky Blue 2×2 Macropad & Radar vector icon (`ubuntu-control-panel.svg`) across all surfaces: freedesktop `hicolor` SVG + `48`–`256px` PNG icons in the Ubuntu `.deb` package (with `gtk-update-icon-cache` hooks), embedded GTK3 default window/dialog icon & AppIndicator tray icon (with user-private `0700` XDG cache fallback for uninstalled dev builds), Android 13+ Material You `<monochrome>` themed launcher icon, dedicated monochrome foreground-service status bar silhouette (`ic_stat_ucp`), `README.md` hero emblem, and web favicons.
+- **Official Product Showcase Site & GitHub Pages Pipeline:** Added static `site/` landing page featuring an interactive 7-screen `2560×1600` tablet showcase, full-resolution lightbox, `ucp-1` security architecture overview, copyable CLI install snippets, OpenGraph preview card, and automated `.github/workflows/pages.yml` deployment.
+
+### Changed
+- Aligned Android Adaptive/legacy launcher icons and splash screen background (`#0D1017` `SlateBg`) with the unified Dark Slate + Periwinkle Sky Blue design system, and switched `ubuntu-control-panel.desktop` from `Icon=applications-system` to `Icon=ubuntu-control-panel`.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added

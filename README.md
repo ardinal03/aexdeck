@@ -1,9 +1,12 @@
 <div align="center">
 
+<img src="packaging/icons/ubuntu-control-panel.svg" alt="Ubuntu Control Panel Icon" width="88" height="88" />
+
 # Ubuntu Control Panel (UCP)
 
 **Turn your Android device into a real-time, Stream Deck–style control surface for your Ubuntu GNOME desktop over local Wi-Fi/LAN.**
 
+[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v1.0.1-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/ubuntu-control-panel/)
 [![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
@@ -16,6 +19,22 @@
 ---
 
 Ubuntu Control Panel pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no background polling storms, and zero arbitrary shell execution.
+
+## 📸 Interface Preview (`v1.0.1`)
+
+<p align="center">
+  <a href="https://ardinal03.github.io/ubuntu-control-panel/">
+    <img src="site/assets/screenshots/01-dashboard.webp" alt="Ubuntu Control Panel v1.0.1 2-Pane Dashboard & Macro Deck" width="100%" />
+  </a>
+</p>
+
+| Audio Studio & Per-App Mixer | Multi-Monitor & Night Light | Power, Thermal & Fan Control |
+| :---: | :---: | :---: |
+| ![Audio Studio](site/assets/screenshots/02-audio-studio.webp) | ![Display & Night Light](site/assets/screenshots/03-display-nightlight.webp) | ![Power & Thermal](site/assets/screenshots/04-power-thermal.webp) |
+| **Hybrid XDG App Launcher** | **Web Links & Chrome Profiles** | **Trusted Host Bridge (`ucp-1`)** |
+| ![Apps Launcher](site/assets/screenshots/05-apps-launcher.webp) | ![Web Links](site/assets/screenshots/06-web-links.webp) | ![Host Bridge](site/assets/screenshots/07-connected-bridge.webp) |
+
+> 🌐 **Explore the full interactive `v1.0.1` showcase:** [https://ardinal03.github.io/ubuntu-control-panel/](https://ardinal03.github.io/ubuntu-control-panel/)
 
 ## ✨ Key Features
 

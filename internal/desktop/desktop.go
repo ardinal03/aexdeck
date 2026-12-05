@@ -13,10 +13,39 @@ static void ucp_set_menu(AppIndicator *indicator, uintptr_t menu) {
 	app_indicator_set_menu(indicator, GTK_MENU((void*)menu));
 }
 
-static void ucp_create(const char *id, uintptr_t menu) {
+static void ucp_set_default_window_icon(const unsigned char *png_bytes, size_t png_len) {
+	gtk_window_set_default_icon_name("ubuntu-control-panel");
+	if (!png_bytes || png_len == 0) {
+		return;
+	}
+	GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+	if (!loader) {
+		return;
+	}
+	GError *err = NULL;
+	if (gdk_pixbuf_loader_write(loader, (const guchar *)png_bytes, (gsize)png_len, &err)) {
+		gdk_pixbuf_loader_close(loader, NULL);
+		GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+		if (pixbuf) {
+			gtk_window_set_default_icon(pixbuf);
+		}
+	} else {
+		if (err) {
+			g_error_free(err);
+		}
+		gdk_pixbuf_loader_close(loader, NULL);
+	}
+	g_object_unref(loader);
+}
+
+static void ucp_create(const char *id, uintptr_t menu, const char *theme_path) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-	ucp_indicator = app_indicator_new(id, "applications-system", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+	if (theme_path && theme_path[0] != '\0') {
+		ucp_indicator = app_indicator_new_with_path(id, "ubuntu-control-panel", APP_INDICATOR_CATEGORY_APPLICATION_STATUS, theme_path);
+	} else {
+		ucp_indicator = app_indicator_new(id, "ubuntu-control-panel", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+	}
 #pragma GCC diagnostic pop
 	if (ucp_indicator) {
 		app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_ACTIVE);
@@ -126,6 +155,9 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 	defer runtime.UnlockOSThread()
 
 	gtk.Init(nil)
+	if len(embeddedIconPNG) > 0 {
+		C.ucp_set_default_window_icon((*C.uchar)(unsafe.Pointer(&embeddedIconPNG[0])), C.size_t(len(embeddedIconPNG)))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Desktop{
 		connMgr:       connMgr,
@@ -578,7 +610,12 @@ func (d *Desktop) createTray(runtimeName string) {
 
 	id := C.CString(runtimeName)
 	defer C.free(unsafe.Pointer(id))
-	C.ucp_create(id, C.uintptr_t(menu.Native()))
+	var cThemePath *C.char
+	if themePath := resolveTrayIconThemePath(runtimeName); themePath != "" {
+		cThemePath = C.CString(themePath)
+		defer C.free(unsafe.Pointer(cThemePath))
+	}
+	C.ucp_create(id, C.uintptr_t(menu.Native()), cThemePath)
 }
 
 func (d *Desktop) quit() {

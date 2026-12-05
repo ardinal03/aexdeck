@@ -168,7 +168,7 @@ class UcpConnectionService : Service() {
     )
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.drawable.ic_launcher_foreground)
+      .setSmallIcon(R.drawable.ic_stat_ucp)
       .setContentTitle("Connected to $hostName")
       .setContentText("Ubuntu Macropad session active")
       .setOngoing(true)

@@ -29,8 +29,8 @@ val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
   !releaseKeyAlias.isNullOrBlank() &&
   !releaseKeyPassword.isNullOrBlank()
 
-val ucpVersionName = (findProperty("ucpVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
-val ucpVersionCode = (findProperty("ucpVersionCode") as String?)?.toIntOrNull() ?: 10000
+val ucpVersionName = (findProperty("ucpVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.1"
+val ucpVersionCode = (findProperty("ucpVersionCode") as String?)?.toIntOrNull() ?: 10001
 
 android {
   namespace = "com.ucp.client"

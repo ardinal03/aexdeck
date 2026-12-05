@@ -68,6 +68,7 @@ jobs:
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/ubuntu-control-panel.service"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf"
