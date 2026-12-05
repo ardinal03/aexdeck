@@ -28,13 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,9 +40,9 @@ import androidx.compose.ui.unit.dp
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.presentation.common.UcpTactilePillSlider
+import com.ucp.client.presentation.common.rememberUcpSteppedSliderState
 import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UcpColors
-import kotlin.math.roundToInt
 
 /**
  * Selects the volume icon matching docs/volume-control-spec.md:
@@ -82,21 +75,15 @@ fun VolumeControlCard(
   onOpenAudioStudio: () -> Unit = {},
 ) {
   val haptics = LocalHapticFeedback.current
-  var isLocalDragging by remember { mutableStateOf(false) }
-  var localSliderPosition by remember { mutableFloatStateOf(volumeState.displayVolume.toFloat()) }
-  var lastEmittedLevel by remember { mutableIntStateOf(volumeState.displayVolume) }
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = volumeState.displayVolume,
+    valueRange = 0f..100f,
+    step = 1,
+    enabled = volumeState.available,
+  )
+  val isLocalDragging = sliderState.isDragging
 
-  LaunchedEffect(volumeState.displayVolume, volumeState.muted, volumeState.available) {
-    if (!volumeState.available) {
-      isLocalDragging = false
-    }
-    if (!isLocalDragging) {
-      localSliderPosition = volumeState.displayVolume.toFloat()
-      lastEmittedLevel = volumeState.displayVolume
-    }
-  }
-
-  val effectiveLevel = localSliderPosition.roundToInt().coerceIn(0, 100)
+  val effectiveLevel = sliderState.displayValue
   val isMuted = effectiveLevel == 0 ||
     (!isLocalDragging && volumeState.muted && volumeState.displayVolume == effectiveLevel)
 
@@ -229,7 +216,7 @@ fun VolumeControlCard(
             )
             .clickable(enabled = volumeState.available) {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-              isLocalDragging = false
+              sliderState.clearPending()
               onToggleMute()
             },
           contentAlignment = Alignment.Center,
@@ -243,7 +230,7 @@ fun VolumeControlCard(
         }
 
         UcpTactilePillSlider(
-          value = localSliderPosition,
+          value = sliderState.position,
           valueRange = 0f..100f,
           valueLabel = when {
             !volumeState.available -> "--"
@@ -252,28 +239,16 @@ fun VolumeControlCard(
           },
           enabled = volumeState.available,
           isMuted = isMuted,
-          onDragStateChanged = { dragging ->
-            isLocalDragging = dragging
-          },
+          onDragStateChanged = sliderState::onDragStateChanged,
           onValueChange = { raw ->
-            val clamped = raw.coerceIn(0f, 100f)
-            val rounded = clamped.roundToInt()
-            val wasDragging = isLocalDragging
-            localSliderPosition = clamped
-            if (!wasDragging || rounded != lastEmittedLevel) {
-              lastEmittedLevel = rounded
-              onSliderChange(rounded)
-            }
+            sliderState.onRawValueChange(raw, onSliderChange)
           },
           onValueChangeFinished = { raw ->
-            val finalLevel = raw.coerceIn(0f, 100f).roundToInt()
-            localSliderPosition = finalLevel.toFloat()
-            if (finalLevel != lastEmittedLevel) {
-              lastEmittedLevel = finalLevel
-              onSliderChange(finalLevel)
-            }
-            isLocalDragging = false
-            onSliderChangeFinished()
+            sliderState.onRawValueChangeFinished(
+              raw = raw,
+              onStepChange = onSliderChange,
+              onStepFinished = { onSliderChangeFinished() },
+            )
           },
           modifier = Modifier.weight(1f),
         )

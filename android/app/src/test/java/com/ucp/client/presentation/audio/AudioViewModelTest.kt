@@ -365,4 +365,30 @@ class AudioViewModelTest {
     advanceUntilIdle()
     coVerify(exactly = 2) { audioRepo.setMicVolume(55) }
   }
+
+  @Test
+  fun settleWindowExpiryPreservesTargetsWhenRemoteSnapshotIsStillStale() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Drag mic (80 -> 45) and app stream (70 -> 35) without remote echo yet.
+    vm.onMicVolumeChange(45)
+    vm.onMicVolumeChangeFinished(45)
+    vm.onAppVolumeChange(chromeStream, 35)
+    vm.onAppVolumeChangeFinished(chromeStream, 35)
+    advanceUntilIdle()
+
+    // After 260ms settle window expires while remote still reports old values, UI stays at committed targets.
+    assertEquals(45, vm.uiState.value.audioState.micVolume)
+    assertEquals(35, vm.uiState.value.audioState.appStreams.first { it.id == 100 }.volume)
+
+    // Later external remote update applies normally.
+    audioFlow.value = audioFlow.value.copy(
+      micVolume = 60,
+      appStreams = listOf(chromeStream.copy(volume = 50)),
+    )
+    advanceUntilIdle()
+    assertEquals(60, vm.uiState.value.audioState.micVolume)
+    assertEquals(50, vm.uiState.value.audioState.appStreams.first { it.id == 100 }.volume)
+  }
 }

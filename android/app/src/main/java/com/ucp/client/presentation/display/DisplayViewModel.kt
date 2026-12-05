@@ -95,10 +95,12 @@ class DisplayViewModel @Inject constructor(
   private var nightLightTempWakeSignal: CompletableDeferred<Unit>? = null
   private var pendingNightLightTemp: Int? = null
   private var lastSentNightLightTemp: Int? = null
+  private var lastNightLightTempFailed: Boolean = false
   private var isNightLightTempLocked: Boolean = false
   private var isDraggingNightLightTemp: Boolean = false
   private var nightLightTempGen: Long = 0L
   private var nightLightTempSettleJob: Job? = null
+  private val lastBrightnessFailed = mutableMapOf<String, Boolean>()
 
   init {
     viewModelScope.launch {
@@ -303,9 +305,11 @@ class DisplayViewModel @Inject constructor(
             val res = setNightLightUseCase(temperature = target)
             if (res.success) {
               lastSentNightLightTemp = target
+              lastNightLightTempFailed = false
               bannerController.dismiss()
             } else {
               lastSentNightLightTemp = null
+              lastNightLightTempFailed = true
               bannerController.show(
                 message = res.error.ifBlank { "Failed to set Night Light temperature" },
                 severity = BannerSeverity.ERROR,
@@ -352,9 +356,22 @@ class DisplayViewModel @Inject constructor(
         return@launch
       }
       isNightLightTempLocked = false
+      val shouldForceRemote = lastNightLightTempFailed
+      lastNightLightTempFailed = false
       nightLightTempSettleJob = null
-      _uiState.update { current ->
-        current.copy(displayState = mergeRemoteDisplayState(current.displayState, displayRepository.displayState.value))
+      if (shouldForceRemote) {
+        _uiState.update { current ->
+          val remote = displayRepository.displayState.value
+          if (remote.synced) {
+            current.copy(
+              displayState = current.displayState.copy(
+                nightLight = current.displayState.nightLight.copy(temperature = remote.nightLight.temperature),
+              ),
+            )
+          } else {
+            current
+          }
+        }
       }
     }
   }
@@ -436,6 +453,7 @@ class DisplayViewModel @Inject constructor(
     }
     if (res.success) {
       lastSentBrightness[key] = level
+      lastBrightnessFailed[key] = false
       if (key == TARGET_ALL) {
         lastSentBrightness.keys.retainAll(setOf(TARGET_ALL))
       } else {
@@ -444,6 +462,7 @@ class DisplayViewModel @Inject constructor(
       bannerController.dismiss()
     } else {
       lastSentBrightness.remove(key)
+      lastBrightnessFailed[key] = true
       bannerController.show(
         message = res.error.ifBlank { "Brightness update failed" },
         severity = BannerSeverity.ERROR,
@@ -463,9 +482,24 @@ class DisplayViewModel @Inject constructor(
         return@launch
       }
       activeBrightnessLocks.remove(key)
+      val shouldForceRemote = lastBrightnessFailed.remove(key) == true
       settleJobs.remove(key)
-      _uiState.update { current ->
-        current.copy(displayState = mergeRemoteDisplayState(current.displayState, displayRepository.displayState.value))
+      if (shouldForceRemote) {
+        _uiState.update { current ->
+          val remote = displayRepository.displayState.value
+          if (!remote.synced) return@update current
+          val remoteById = remote.displays.associateBy { it.id }
+          val reconciledDisplays = current.displayState.displays.map { localDisp ->
+            val affectedByKey = key == TARGET_ALL || localDisp.id == key
+            val remoteDisp = remoteById[localDisp.id]
+            if (affectedByKey && remoteDisp != null && remoteDisp.available) {
+              localDisp.copy(brightness = remoteDisp.brightness)
+            } else {
+              localDisp
+            }
+          }
+          current.copy(displayState = current.displayState.copy(displays = reconciledDisplays))
+        }
       }
     }
   }
@@ -531,6 +565,7 @@ class DisplayViewModel @Inject constructor(
     activeBrightnessLocks.clear()
     brightnessThrottleMs.clear()
     brightnessSettleMs.clear()
+    lastBrightnessFailed.clear()
   }
 
   private fun cancelAllPendingInteractions() {
@@ -546,6 +581,7 @@ class DisplayViewModel @Inject constructor(
     isDraggingNightLightTemp = false
     isNightLightTempLocked = false
     lastSentNightLightTemp = null
+    lastNightLightTempFailed = false
   }
 
   override fun onCleared() {

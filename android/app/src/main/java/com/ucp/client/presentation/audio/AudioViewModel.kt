@@ -484,12 +484,6 @@ class AudioViewModel @Inject constructor(
       if (isDraggingOutput || outputInteractionGen != generation) return@launch
       isOutputLocked = false
       outputSettleJob = null
-      _uiState.update { current ->
-        current.copy(
-          volumeState = mergeRemoteVolumeState(current.volumeState, macroRepository.volumeState.value),
-          audioState = mergeRemoteAudioState(current.audioState, audioRepository.audioState.value),
-        )
-      }
     }
   }
 
@@ -571,9 +565,6 @@ class AudioViewModel @Inject constructor(
       if (isDraggingMic || micInteractionGen != generation) return@launch
       isMicLocked = false
       micSettleJob = null
-      _uiState.update { current ->
-        current.copy(audioState = mergeRemoteAudioState(current.audioState, audioRepository.audioState.value))
-      }
     }
   }
 
@@ -657,9 +648,6 @@ class AudioViewModel @Inject constructor(
       }
       activeAppLocks.remove(streamId)
       appSettleJobs.remove(streamId)
-      _uiState.update { current ->
-        current.copy(audioState = mergeRemoteAudioState(current.audioState, audioRepository.audioState.value))
-      }
     }
   }
 

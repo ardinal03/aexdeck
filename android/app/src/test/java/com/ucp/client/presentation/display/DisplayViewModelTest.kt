@@ -433,4 +433,25 @@ class DisplayViewModelTest {
     assertNull(vm.uiState.value.banner)
     assertEquals("", vm.uiState.value.statusMessage)
   }
+
+  @Test
+  fun settleWindowExpiryPreservesLocalTargetIfRemoteSnapshotIsStillStale() = runTest {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // External display brightness is 65; drag to 30 and release without remote echo yet.
+    vm.onDisplayBrightnessChange("ext:DP-1", isBuiltin = false, level = 30)
+    vm.onDisplayBrightnessFinished("ext:DP-1", isBuiltin = false)
+    advanceUntilIdle()
+
+    // Even after the 450ms settle window expires while remote still reports 65, UI must NOT jump back.
+    assertEquals(30, vm.uiState.value.displayState.displays.first { it.id == "ext:DP-1" }.brightness)
+
+    // Subsequent remote update after settle applies normally.
+    displayFlow.value = displayFlow.value.copy(
+      displays = displayFlow.value.displays.map { d -> if (d.id == "ext:DP-1") d.copy(brightness = 42) else d },
+    )
+    advanceUntilIdle()
+    assertEquals(42, vm.uiState.value.displayState.displays.first { it.id == "ext:DP-1" }.brightness)
+  }
 }

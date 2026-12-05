@@ -46,7 +46,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,12 +68,12 @@ import com.ucp.client.domain.model.AudioState
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.common.UcpTactilePillSlider
+import com.ucp.client.presentation.common.rememberUcpSteppedSliderState
 import com.ucp.client.presentation.common.ucpAmbientBackdrop
 import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.dashboard.volumeIconFor
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
-import kotlin.math.roundToInt
 
 fun audioOutputIconFor(deviceType: String): ImageVector = when (deviceType.lowercase()) {
   "bluetooth" -> Icons.Rounded.BluetoothAudio
@@ -333,17 +332,16 @@ private fun OutputSection(
   val haptics = LocalHapticFeedback.current
   val sinks = state.audioState.sinks
   val hasOutput = state.hasControllableOutput
-  var isDragging by remember { mutableStateOf(false) }
-  var sliderPos by remember { mutableFloatStateOf(state.effectiveOutputVolume.toFloat()) }
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = state.effectiveOutputVolume,
+    valueRange = 0f..100f,
+    step = 1,
+    enabled = hasOutput,
+    resetKey = state.audioState.defaultSinkName,
+  )
 
-  LaunchedEffect(state.effectiveOutputVolume, state.isOutputMuted, state.audioState.defaultSinkName) {
-    if (!isDragging) {
-      sliderPos = state.effectiveOutputVolume.toFloat()
-    }
-  }
-
-  val level = sliderPos.roundToInt().coerceIn(0, 100)
-  val isMuted = level == 0 || (!isDragging && state.isOutputMuted)
+  val level = sliderState.displayValue
+  val isMuted = level == 0 || (!sliderState.isDragging && state.isOutputMuted)
 
   Column(
     modifier = Modifier
@@ -409,7 +407,7 @@ private fun OutputSection(
             .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.16f))
             .clickable {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-              isDragging = false
+              sliderState.clearPending()
               onToggleOutputMute()
             },
           contentAlignment = Alignment.Center,
@@ -423,22 +421,22 @@ private fun OutputSection(
         }
 
         UcpTactilePillSlider(
-          value = sliderPos,
+          value = sliderState.position,
           valueRange = 0f..100f,
           valueLabel = if (isMuted) "MUTED" else "$level%",
           isMuted = isMuted,
           height = 46.dp,
           cornerRadius = 14.dp,
-          onDragStateChanged = { isDragging = it },
-          onValueChange = { next ->
-            sliderPos = next
-            onOutputVolumeChange(next.roundToInt().coerceIn(0, 100))
+          onDragStateChanged = sliderState::onDragStateChanged,
+          onValueChange = { raw ->
+            sliderState.onRawValueChange(raw, onOutputVolumeChange)
           },
           onValueChangeFinished = { raw ->
-            val finalLevel = raw.roundToInt().coerceIn(0, 100)
-            sliderPos = finalLevel.toFloat()
-            onOutputVolumeFinished(finalLevel)
-            isDragging = false
+            sliderState.onRawValueChangeFinished(
+              raw = raw,
+              onStepChange = onOutputVolumeChange,
+              onStepFinished = onOutputVolumeFinished,
+            )
           },
           modifier = Modifier.weight(1f),
         )
@@ -522,17 +520,16 @@ private fun MicrophoneSection(
   onSelectSource: (AudioSource) -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
-  var isDragging by remember { mutableStateOf(false) }
-  var sliderPos by remember { mutableFloatStateOf(audioState.effectiveMicVolume.toFloat()) }
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = audioState.effectiveMicVolume,
+    valueRange = 0f..100f,
+    step = 1,
+    enabled = audioState.micAvailable,
+    resetKey = audioState.defaultSourceName,
+  )
 
-  LaunchedEffect(audioState.effectiveMicVolume, audioState.micMuted) {
-    if (!isDragging) {
-      sliderPos = audioState.effectiveMicVolume.toFloat()
-    }
-  }
-
-  val level = sliderPos.roundToInt().coerceIn(0, 100)
-  val isMuted = level == 0 || (!isDragging && audioState.micMuted)
+  val level = sliderState.displayValue
+  val isMuted = level == 0 || (!sliderState.isDragging && audioState.micMuted)
 
   Column(
     modifier = Modifier
@@ -614,7 +611,7 @@ private fun MicrophoneSection(
             .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.16f))
             .clickable {
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-              isDragging = false
+              sliderState.clearPending()
               onToggleMicMute()
             },
           contentAlignment = Alignment.Center,
@@ -628,22 +625,22 @@ private fun MicrophoneSection(
         }
 
         UcpTactilePillSlider(
-          value = sliderPos,
+          value = sliderState.position,
           valueRange = 0f..100f,
           valueLabel = if (isMuted) "MUTED" else "$level%",
           isMuted = isMuted,
           height = 46.dp,
           cornerRadius = 14.dp,
-          onDragStateChanged = { isDragging = it },
-          onValueChange = { next ->
-            sliderPos = next
-            onMicVolumeChange(next.roundToInt().coerceIn(0, 100))
+          onDragStateChanged = sliderState::onDragStateChanged,
+          onValueChange = { raw ->
+            sliderState.onRawValueChange(raw, onMicVolumeChange)
           },
           onValueChangeFinished = { raw ->
-            val finalLevel = raw.roundToInt().coerceIn(0, 100)
-            sliderPos = finalLevel.toFloat()
-            onMicVolumeFinished(finalLevel)
-            isDragging = false
+            sliderState.onRawValueChangeFinished(
+              raw = raw,
+              onStepChange = onMicVolumeChange,
+              onStepFinished = onMicVolumeFinished,
+            )
           },
           modifier = Modifier.weight(1f),
         )
@@ -797,23 +794,21 @@ private fun AppStreamCard(
   onMoveToSink: (AudioSink) -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
-  var isDragging by remember(stream.id) { mutableStateOf(false) }
-  val initialVal = if (stream.muted) 0f else stream.volume.coerceIn(0, 100).toFloat()
-  var sliderPos by remember(stream.id) { mutableFloatStateOf(initialVal) }
+  val remoteLevel = if (stream.muted) 0 else stream.volume.coerceIn(0, 100)
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = remoteLevel,
+    valueRange = 0f..100f,
+    step = 1,
+    resetKey = stream.id,
+  )
   var sinkMenuExpanded by remember(stream.id) { mutableStateOf(false) }
-
-  LaunchedEffect(stream.id, stream.volume, stream.muted) {
-    if (!isDragging) {
-      sliderPos = if (stream.muted) 0f else stream.volume.coerceIn(0, 100).toFloat()
-    }
-  }
 
   LaunchedEffect(sinks.size) {
     if (sinks.size <= 1) sinkMenuExpanded = false
   }
 
-  val effective = sliderPos.roundToInt().coerceIn(0, 100)
-  val isMuted = effective == 0 || (!isDragging && stream.muted)
+  val effective = sliderState.displayValue
+  val isMuted = effective == 0 || (!sliderState.isDragging && stream.muted)
   val currentSink = sinks.firstOrNull { it.name == stream.sinkName || it.index == stream.sinkIndex }
 
   Column(
@@ -932,7 +927,7 @@ private fun AppStreamCard(
           .background(if (isMuted) UcpColors.RoseError.copy(alpha = 0.16f) else UcpColors.AccentBlue.copy(alpha = 0.14f))
           .clickable {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            isDragging = false
+            sliderState.clearPending()
             onToggleMute()
           },
         contentAlignment = Alignment.Center,
@@ -946,23 +941,23 @@ private fun AppStreamCard(
       }
 
       UcpTactilePillSlider(
-        value = sliderPos,
+        value = sliderState.position,
         valueRange = 0f..100f,
         valueLabel = if (isMuted) "MUTED" else "$effective%",
         isMuted = isMuted,
         height = 40.dp,
         cornerRadius = 12.dp,
         trackColor = UcpColors.SlateSurface.copy(alpha = 0.92f),
-        onDragStateChanged = { isDragging = it },
-        onValueChange = { next ->
-          sliderPos = next
-          onVolumeChange(next.roundToInt().coerceIn(0, 100))
+        onDragStateChanged = sliderState::onDragStateChanged,
+        onValueChange = { raw ->
+          sliderState.onRawValueChange(raw, onVolumeChange)
         },
         onValueChangeFinished = { raw ->
-          val finalLevel = raw.roundToInt().coerceIn(0, 100)
-          sliderPos = finalLevel.toFloat()
-          onVolumeFinished(finalLevel)
-          isDragging = false
+          sliderState.onRawValueChangeFinished(
+            raw = raw,
+            onStepChange = onVolumeChange,
+            onStepFinished = onVolumeFinished,
+          )
         },
         modifier = Modifier.weight(1f),
       )

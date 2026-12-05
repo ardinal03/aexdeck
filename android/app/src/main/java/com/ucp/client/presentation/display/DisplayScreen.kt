@@ -44,14 +44,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,11 +64,11 @@ import com.ucp.client.domain.model.NightLightState
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.common.UcpTactilePillSlider
+import com.ucp.client.presentation.common.rememberUcpSteppedSliderState
 import com.ucp.client.presentation.common.ucpAmbientBackdrop
 import com.ucp.client.presentation.common.ucpGlassSurface
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
-import kotlin.math.roundToInt
 
 fun brightnessIconFor(level: Int): ImageVector = when {
   level <= 33 -> Icons.Rounded.BrightnessLow
@@ -566,21 +560,15 @@ private fun BrightnessSliderCard(
   onSliderChangeFinished: () -> Unit,
   onRetry: (() -> Unit)?,
 ) {
-  var isLocalDragging by remember { mutableStateOf(false) }
-  var localPosition by remember { mutableFloatStateOf(brightness.toFloat()) }
-  var lastEmitted by remember { mutableIntStateOf(brightness) }
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = brightness,
+    valueRange = 0f..100f,
+    step = 1,
+    enabled = available,
+    confirmTimeoutMs = 1200L,
+  )
 
-  LaunchedEffect(brightness, available) {
-    if (!available) {
-      isLocalDragging = false
-    }
-    if (!isLocalDragging) {
-      localPosition = brightness.toFloat()
-      lastEmitted = brightness
-    }
-  }
-
-  val effectiveLevel = localPosition.roundToInt().coerceIn(0, 100)
+  val effectiveLevel = sliderState.displayValue
 
   Column(
     modifier = Modifier
@@ -693,31 +681,21 @@ private fun BrightnessSliderCard(
         }
 
         UcpTactilePillSlider(
-          value = localPosition,
+          value = sliderState.position,
           valueRange = 0f..100f,
           valueLabel = "$effectiveLevel%",
           height = 46.dp,
           cornerRadius = 14.dp,
-          onDragStateChanged = { isLocalDragging = it },
+          onDragStateChanged = sliderState::onDragStateChanged,
           onValueChange = { raw ->
-            val clamped = raw.coerceIn(0f, 100f)
-            val rounded = clamped.roundToInt()
-            val wasDragging = isLocalDragging
-            localPosition = clamped
-            if (!wasDragging || rounded != lastEmitted) {
-              lastEmitted = rounded
-              onSliderChange(rounded)
-            }
+            sliderState.onRawValueChange(raw, onSliderChange)
           },
           onValueChangeFinished = { raw ->
-            val finalLevel = raw.coerceIn(0f, 100f).roundToInt()
-            localPosition = finalLevel.toFloat()
-            if (finalLevel != lastEmitted) {
-              lastEmitted = finalLevel
-              onSliderChange(finalLevel)
-            }
-            isLocalDragging = false
-            onSliderChangeFinished()
+            sliderState.onRawValueChangeFinished(
+              raw = raw,
+              onStepChange = onSliderChange,
+              onStepFinished = { onSliderChangeFinished() },
+            )
           },
           modifier = Modifier.weight(1f),
         )
@@ -823,22 +801,14 @@ private fun NightLightCard(
   val minTemp = nightLight.minTemperature.coerceAtLeast(1000)
   val maxTemp = nightLight.maxTemperature.coerceAtLeast(minTemp + 100)
 
-  var isLocalDragging by remember { mutableStateOf(false) }
-  var localTemp by remember { mutableFloatStateOf(nightLight.temperature.coerceIn(minTemp, maxTemp).toFloat()) }
-  var lastEmitted by remember { mutableIntStateOf(nightLight.temperature.coerceIn(minTemp, maxTemp)) }
+  val sliderState = rememberUcpSteppedSliderState(
+    remoteValue = nightLight.temperature,
+    valueRange = minTemp.toFloat()..maxTemp.toFloat(),
+    step = 50,
+    enabled = nightLight.supported && nightLight.enabled,
+  )
 
-  LaunchedEffect(nightLight.temperature, nightLight.enabled, nightLight.supported) {
-    if (!nightLight.supported) {
-      isLocalDragging = false
-    }
-    if (!isLocalDragging) {
-      val clamped = nightLight.temperature.coerceIn(minTemp, maxTemp)
-      localTemp = clamped.toFloat()
-      lastEmitted = clamped
-    }
-  }
-
-  val displayTemp = ((localTemp / 50f).roundToInt() * 50).coerceIn(minTemp, maxTemp)
+  val displayTemp = sliderState.displayValue
 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(
@@ -939,7 +909,7 @@ private fun NightLightCard(
           )
 
           UcpTactilePillSlider(
-            value = localTemp,
+            value = sliderState.position,
             valueRange = minTemp.toFloat()..maxTemp.toFloat(),
             valueLabel = "${displayTemp}K",
             height = 46.dp,
@@ -948,27 +918,16 @@ private fun NightLightCard(
               UcpColors.AmberPending.copy(alpha = 0.88f),
               Color(0xFFFBBF24),
             ),
-            onDragStateChanged = { isLocalDragging = it },
+            onDragStateChanged = sliderState::onDragStateChanged,
             onValueChange = { raw ->
-              val clamped = raw.coerceIn(minTemp.toFloat(), maxTemp.toFloat())
-              val stepped = ((clamped / 50f).roundToInt() * 50).coerceIn(minTemp, maxTemp)
-              val wasDragging = isLocalDragging
-              localTemp = clamped
-              if (!wasDragging || stepped != lastEmitted) {
-                lastEmitted = stepped
-                onTemperatureChange(stepped)
-              }
+              sliderState.onRawValueChange(raw, onTemperatureChange)
             },
             onValueChangeFinished = { raw ->
-              val finalTemp = ((raw.coerceIn(minTemp.toFloat(), maxTemp.toFloat()) / 50f).roundToInt() * 50)
-                .coerceIn(minTemp, maxTemp)
-              localTemp = finalTemp.toFloat()
-              if (finalTemp != lastEmitted) {
-                lastEmitted = finalTemp
-                onTemperatureChange(finalTemp)
-              }
-              isLocalDragging = false
-              onTemperatureFinished()
+              sliderState.onRawValueChangeFinished(
+                raw = raw,
+                onStepChange = onTemperatureChange,
+                onStepFinished = { onTemperatureFinished() },
+              )
             },
             modifier = Modifier.fillMaxWidth(),
           )
