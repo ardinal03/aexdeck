@@ -50,8 +50,8 @@ func Load() Config {
 	dataDir := filepath.Join(dataRoot, base)
 	_ = os.MkdirAll(cfgDir, 0700)
 	_ = os.Chmod(cfgDir, 0700)
-	_ = os.MkdirAll(dataDir, 0700)
-	_ = os.Chmod(dataDir, 0700)
+	_ = os.MkdirAll(dataDir, 0700) //nolint:gosec // G703: XDG_DATA_HOME comes from the daemon's own local user environment
+	_ = os.Chmod(dataDir, 0700)    //nolint:gosec // G703: XDG_DATA_HOME comes from the daemon's own local user environment
 
 	httpsPort := 8443
 	if dev {

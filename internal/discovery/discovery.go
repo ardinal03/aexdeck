@@ -579,10 +579,7 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 
 	seen := make(map[string]Endpoint)
 	buf := make([]byte, 2048)
-	for {
-		if ctx.Err() != nil {
-			break
-		}
+	for ctx.Err() == nil {
 		n, remote, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			break

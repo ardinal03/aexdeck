@@ -1,52 +1,71 @@
+version: "2"
+
 run:
-  timeout: 5m
   tests: true
 
 linters:
-  disable-all: true
+  default: none
   enable:
-    - govet
-    - staticcheck
-    - ineffassign
-    - unused
-    - misspell
     - bodyclose
     - errcheck
     - gosec
-
-linters-settings:
-  govet:
-    enable:
-      - nilness
-      - unusedwrite
-  misspell:
-    locale: US
-  errcheck:
-    exclude-functions:
-      - (io.Closer).Close
-      - (*os.File).Close
-      - (net.Conn).Close
-      - (net.Listener).Close
-      - (*net.UDPConn).Close
-      - (*github.com/godbus/dbus/v5.Conn).Close
-  gosec:
-    excludes:
-      - G104 # Covered by errcheck with targeted excludes
-      - G115 # Bounded integer conversions in protocol framing, audio/display metrics, and CGO
-      - G204 # Audited allowlisted subprocess invocations (enforced by audit-invariants.sh)
-      - G304 # Audited sysfs, XDG desktop/icon, and config file reads
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*net.UDPConn).Close
+        - (*github.com/godbus/dbus/v5.Conn).Close
+    gosec:
+      excludes:
+        - G104 # Covered by errcheck with targeted excludes
+        - G115 # Bounded integer conversions in protocol framing, audio/display metrics, and CGO
+        - G204 # Audited allowlisted subprocess invocations (enforced by audit-invariants.sh)
+        - G304 # Audited sysfs, XDG desktop/icon, and config file reads
+    govet:
+      enable:
+        - nilness
+        - unusedwrite
+    misspell:
+      locale: US
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters:
+          - bodyclose
+          - errcheck
+          - gosec
+          - unused
+        path: _test\.go
+      - linters:
+          - gosec
+        path: internal/transport/ip/ip_transport\.go
+        text: G402
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 
 issues:
   max-issues-per-linter: 50
   max-same-issues: 5
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - bodyclose
-        - unused
-        - errcheck
-        - gosec
-    - path: internal/transport/ip/ip_transport\.go
-      linters:
-        - gosec
-      text: "G402"
+
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

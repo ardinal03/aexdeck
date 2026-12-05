@@ -140,7 +140,6 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 	}
 
 	var outboundErr error
-	outboundDone := !canOutbound
 
 	for {
 		select {
@@ -148,7 +147,6 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 			cancelSub()
 			return sess, nil
 		case res := <-outboundCh:
-			outboundDone = true
 			if res.err == nil && res.sess != nil {
 				cancelSub()
 				return res.sess, nil
@@ -167,9 +165,6 @@ func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout ti
 			return nil, fmt.Errorf("could not connect to device %s: %w", deviceID, ctx.Err())
 		case <-m.stopCh:
 			return nil, fmt.Errorf("connection manager closed")
-		}
-		if outboundDone && !canWake {
-			return nil, outboundErr
 		}
 	}
 }

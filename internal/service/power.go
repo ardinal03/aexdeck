@@ -218,7 +218,7 @@ func (c *PowerController) ExecutePowerAction(ctx context.Context, action string)
 	delay := c.actionDelay
 	c.mu.Unlock()
 
-	go func() {
+	go func() { //nolint:gosec // G118: delayed suspend/reboot/poweroff must outlive the macro RPC context so response flushes first
 		if delay > 0 {
 			time.Sleep(delay)
 		}

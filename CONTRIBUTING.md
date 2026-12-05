@@ -5,7 +5,7 @@ Thank you for your interest in contributing to Ubuntu Control Panel!
 ## Development Prerequisites
 
 ### Ubuntu Host (Ubuntu 24.04 LTS+)
-- **Go 1.24+**
+- **Go 1.26+**
 - Native GTK3 / GdkPixbuf / PipeWire / Avahi packages:
   ```bash
   sudo apt update
@@ -27,6 +27,7 @@ Before opening a pull request, run:
 
 ```bash
 # 1. Ubuntu Host (Go)
+./scripts/golangci-lint.sh
 go vet ./...
 go test -race ./...
 ./scripts/package.sh

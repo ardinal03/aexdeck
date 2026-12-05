@@ -14,7 +14,7 @@ import (
 const (
 	audioCmdTimeout      = 4 * time.Second
 	audioEventDebounce   = 120 * time.Millisecond
-	audioWatcherRetrySec = 3 * time.Second
+	audioWatcherRetryDelay = 3 * time.Second
 )
 
 // AudioSnapshot is the raw PipeWire/PulseAudio state read from AudioBackend.
@@ -442,7 +442,7 @@ func (c *AudioController) StartWatcher(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(audioWatcherRetrySec):
+			case <-time.After(audioWatcherRetryDelay):
 			}
 		}
 	}()

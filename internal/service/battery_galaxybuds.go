@@ -634,7 +634,7 @@ func decodeGalaxyBudsBatteryFrame(
 	// Case battery is unavailable when firmware reports >100 (typically 101), or 0 while
 	// neither earbud is docked in the case and the case is not charging.
 	anyBudInCase := isPlacementInCase(plL) || isPlacementInCase(plR) || leftCharging || rightCharging
-	caseLiveValid := rawBatCase >= 0 && rawBatCase <= 100 && !(rawBatCase == 0 && !anyBudInCase && !caseCharging)
+	caseLiveValid := rawBatCase >= 0 && rawBatCase <= 100 && (rawBatCase != 0 || anyBudInCase || caseCharging)
 
 	casePct := -1
 	caseStale := false

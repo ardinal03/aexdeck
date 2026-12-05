@@ -526,7 +526,7 @@ func (c *DisplayController) applyDisplayBrightness(
 	worker.mu.Unlock()
 
 	if shouldStart {
-		go c.runBrightnessWorker(worker, disp)
+		go c.runBrightnessWorker(worker, disp) //nolint:gosec // G118: shared coalescing worker must outlive individual caller request contexts
 	}
 
 	select {
@@ -700,7 +700,7 @@ func (c *DisplayController) SetNightLight(
 
 	// Re-read state cleanly and reflect the newly requested values immediately even if
 	// GNOME's D-Bus NightLightActive property takes a few milliseconds to transition.
-	updated := c.SyncFast(ctx)
+	c.SyncFast(ctx)
 	c.mu.Lock()
 	c.mutationSeq++
 	if enabled != nil {
@@ -716,7 +716,7 @@ func (c *DisplayController) SetNightLight(
 	}
 	c.mu.Unlock()
 
-	updated = c.publishCurrentState()
+	updated := c.publishCurrentState()
 	c.scheduleSoftwareBrightnessReapply()
 	return updated, nil
 }

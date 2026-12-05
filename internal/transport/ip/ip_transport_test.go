@@ -242,6 +242,6 @@ func TestDialerClonesTLSConfigAndDialContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := dialer.DialContext(ctx, "127.0.0.1:1"); err == nil {
-		t.Fatalf("expected DialContext to fail immediately on cancelled context")
+		t.Fatalf("expected DialContext to fail immediately on canceled context")
 	}
 }

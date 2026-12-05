@@ -1,6 +1,6 @@
 # AGENTS.md — Ubuntu Control Panel
 
-Local-first Ubuntu 24.04+ GNOME desktop control daemon (**Go 1.24 + GTK3**) paired with an Android client (**Kotlin + Jetpack Compose + Hilt + Room**) over LAN TLS 1.2+ (`ucp-1` with mutual Ed25519 key-pinning). Zero cloud relay, zero arbitrary shell execution.
+Local-first Ubuntu 24.04+ GNOME desktop control daemon (**Go 1.26 + GTK3**) paired with an Android client (**Kotlin + Jetpack Compose + Hilt + Room**) over LAN TLS 1.2+ (`ucp-1` with mutual Ed25519 key-pinning). Zero cloud relay, zero arbitrary shell execution.
 
 ## Context Routing (Read Only What Your Task Needs)
 
@@ -17,7 +17,8 @@ Local-first Ubuntu 24.04+ GNOME desktop control daemon (**Go 1.24 + GTK3**) pair
 ## Build & Verification Commands
 
 ```bash
-# Ubuntu Host (Go 1.24 + CGO/GTK3)
+# Ubuntu Host (Go 1.26 + CGO/GTK3)
+./scripts/golangci-lint.sh
 go vet ./...
 go test -race -cover ./...
 ./scripts/build.sh                   # -> build/ubuntu-control-panel (stamps buildinfo via -ldflags)

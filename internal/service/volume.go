@@ -409,12 +409,6 @@ func (c *VolumeController) updateCacheLocked(volume int, muted bool, sinkName st
 	c.cacheUpdatedAt = time.Now()
 }
 
-func (c *VolumeController) unavailableState() transport.VolumeStatePayload {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.unavailableStateLocked()
-}
-
 func (c *VolumeController) markUnavailableLocked() (transport.VolumeStatePayload, bool, func(transport.VolumeStatePayload)) {
 	c.hasCachedState = false
 	unavail := c.unavailableStateLocked()

@@ -168,6 +168,6 @@ func TestStopIdempotencyAndDiscoverUDPValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := DiscoverUDP(ctx, 8444); err == nil {
-		t.Fatalf("expected DiscoverUDP to fail immediately on cancelled context")
+		t.Fatalf("expected DiscoverUDP to fail immediately on canceled context")
 	}
 }

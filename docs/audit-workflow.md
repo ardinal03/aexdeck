@@ -26,6 +26,7 @@ Run baseline automated checks before diving into code review:
 ./.agents/skills/ucp-protocol-feature/scripts/verify-protocol-lockstep.sh
 
 # 3. Go static analysis, race tests, and script linting
+./scripts/golangci-lint.sh
 go vet ./...
 go test -race -count=1 ./...
 bash -n scripts/*.sh
@@ -74,7 +75,7 @@ Checklist:
 **Scope:** `packaging/`, `scripts/`, `.github/workflows/`, `.golangci.yml`, `.gitignore`, `SECURITY.md`
 
 Checklist:
-- **GitHub Actions security:** Verify minimal `permissions` (`contents: read` at workflow level), no `${{ ... }}` interpolation inside `run:` scripts (pass via `env:`), pinned tool versions (`govulncheck@v1.1.4`), and SHA-256 verification of downloaded binaries/JARs.
+- **GitHub Actions security:** Verify minimal `permissions` (`contents: read` at workflow level), no `${{ ... }}` interpolation inside `run:` scripts (pass via `env:`), pinned tool versions (`govulncheck@v1.10.0`), and SHA-256 verification of downloaded binaries/JARs.
 - **Root setup & Debian packaging:** Verify `#!/bin/bash`, safe `PATH`, `SUDO_USER` validation, `DEBIAN_FRONTEND=noninteractive`, atomic `/etc/bluetooth/main.conf` edits, scoped udev rules (GPU `ATTRS{class}=="0x03*"` for I2C, quoted args for fan PWM), and `$1` branching in `postinst`/`prerm`/`postrm`.
 - **Systemd & `.deb` contents:** Verify `StartLimit*`, `KillMode=process`, and `dpkg-deb --contents` layout in `/usr/lib/{systemd/user,udev/rules.d,modules-load.d}`.
 
@@ -102,7 +103,7 @@ rg -n '\$\{\{' .github/workflows/
 
 1. **Phase 2 (Cross-Stack Correlation):** Confirm host and Android enforce symmetric constraints (e.g., 64-char hex challenge validation on both sides, matching `ucp-1` timestamps/framing, mutual unpairing/revocation behavior).
 2. **Phase 3 (Lockstep Hardening & Regression Tests):** Fix verified issues in small, backward-compatible changes and add targeted regression tests for every High/Medium finding.
-3. **Phase 4 (Full-Stack Verification Gate):** Re-run all Phase 0 gates (`audit-invariants.sh`, `verify-protocol-lockstep.sh`, `go vet`, `go test -race -count=1 ./...`, `scripts/package.sh`, `shellcheck`, `scripts/detekt.sh`, and Android `testDebugUnitTest lintDebug assembleRelease`) and inspect `git diff` before tagging.
+3. **Phase 4 (Full-Stack Verification Gate):** Re-run all Phase 0 gates (`audit-invariants.sh`, `verify-protocol-lockstep.sh`, `scripts/golangci-lint.sh`, `go vet`, `go test -race -count=1 ./...`, `scripts/package.sh`, `shellcheck`, `scripts/detekt.sh`, and Android `testDebugUnitTest lintDebug assembleRelease`) and inspect `git diff` before tagging.
 
 ---
 

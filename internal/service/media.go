@@ -915,7 +915,7 @@ func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, ar
 		return id, trimmed, false
 
 	case strings.HasPrefix(lower, "file://"):
-		key := trimmed
+		var key string
 		if localPath, err := fileURLToPath(trimmed); err == nil {
 			if st, err := os.Stat(localPath); err == nil && st.Mode().IsRegular() {
 				key = fmt.Sprintf("%s|%d|%d", trimmed, st.Size(), st.ModTime().UnixNano())

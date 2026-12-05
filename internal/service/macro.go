@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-func executeMacro(action, macroID string) (string, error) {
-	return executeMacroWithControllers(action, macroID, nil, nil, nil)
-}
-
 func executeMacroWithVolume(action, macroID string, params json.RawMessage, volumeCtrl *VolumeController) (string, error) {
 	return executeMacroWithControllers(action, macroID, params, volumeCtrl, nil)
 }

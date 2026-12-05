@@ -4,7 +4,7 @@
 
 **Turn your Android device into a real-time, Stream Deck–style control surface for your Ubuntu GNOME desktop over local Wi-Fi/LAN.**
 
-[![Go](https://img.shields.io/badge/Host-Go%201.24%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Protocol](https://img.shields.io/badge/Protocol-ucp--1%20(TLS%20%2B%20Ed25519)-10B981)](docs/android-server-protocol.md)
@@ -124,7 +124,7 @@ sudo apt install -y golang-go pkg-config libgtk-3-dev libayatana-appindicator3-d
   libgdk-pixbuf-2.0-dev librsvg2-common libglib2.0-bin avahi-daemon pulseaudio-utils
 ```
 
-> **Note:** Building from source requires **Go 1.24+** (`go.mod`). If your Ubuntu release's `golang-go` package is older than 1.24, install Go 1.24+ directly from [go.dev](https://go.dev/dl/).
+> **Note:** Building from source requires **Go 1.26+** (`go.mod`). If your Ubuntu release's `golang-go` package is older than 1.26, install Go 1.26+ directly from [go.dev](https://go.dev/dl/).
 
 Optional hardware enhancements:
 - **External Monitor Brightness (DDC/CI):**

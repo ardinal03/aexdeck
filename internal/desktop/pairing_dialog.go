@@ -53,8 +53,8 @@ func ShowPairingDialog(parent *gtk.Window, deviceName, deviceID string, onApprov
 		dialog.SetTitle("Device Pairing Request")
 		dialog.FormatSecondaryText("Device '%s' (ID: %s...) is requesting connection.\nDo you want to trust and allow this device?", safeName, safeID)
 
-		dialog.AddButton("Reject", gtk.RESPONSE_REJECT)
-		dialog.AddButton("Approve Device", gtk.RESPONSE_ACCEPT)
+		_, _ = dialog.AddButton("Reject", gtk.RESPONSE_REJECT)
+		_, _ = dialog.AddButton("Approve Device", gtk.RESPONSE_ACCEPT)
 
 		entry := &activePairingDialog{dialog: dialog}
 		pairingDialogsMu.Lock()
