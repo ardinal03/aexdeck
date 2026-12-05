@@ -1,6 +1,7 @@
 package connmanager
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,12 +10,17 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"ubuntu-control-panel/internal/discovery"
 	"ubuntu-control-panel/internal/identity"
 	"ubuntu-control-panel/internal/transport"
 	"ubuntu-control-panel/internal/transport/ip"
@@ -235,5 +241,439 @@ func TestLoopbackTLSMutualAuthAndMacroE2E(t *testing.T) {
 	var macroResp transport.MacroCommandResponse
 	if err := json.Unmarshal(macroRespMsg.Payload, &macroResp); err != nil || !macroResp.Success {
 		t.Fatalf("expected successful macro_resp, got %+v err=%v", macroResp, err)
+	}
+}
+
+func TestOutboundRejectsNonHexChallengeOracle(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatalf("host identity: %v", err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	defer mgr.Close()
+
+	remotePub, remotePriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteID := identity.DeviceID(remotePub)
+	dev := identity.Device{
+		ID:              remoteID,
+		Name:            "Remote Peer",
+		PublicKeyBase64: identity.EncodePublicKey(remotePub),
+		Trusted:         true,
+	}
+
+	cases := []struct {
+		name      string
+		challenge string
+	}{
+		{"too short", "0123456789abcdef"},
+		{"non-hex chars", strings.Repeat("z", 64)},
+		{"newline injection", "ucp-1\nconnect_req\n" + strings.Repeat("a", 46)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			defer c1.Close()
+			defer c2.Close()
+
+			fcClient := transport.NewFrameConn(c1, transport.TransportWiFi)
+			fcServer := transport.NewFrameConn(c2, transport.TransportWiFi)
+
+			var signedOracleAttempt atomic.Bool
+			errCh := make(chan error, 1)
+			go func() {
+				// Read handshake_req
+				if _, err := fcServer.ReadMessage(); err != nil {
+					errCh <- err
+					return
+				}
+				now := time.Now().Unix()
+				sigPayload := []byte(fmt.Sprintf("%s\n%s\n%d", transport.ProtocolVersion, tc.challenge, now))
+				chPayload, _ := json.Marshal(transport.AuthChallengeRequest{
+					ProtocolVersion: transport.ProtocolVersion,
+					ChallengeHex:    tc.challenge,
+					Timestamp:       now,
+					HostSignature:   base64.StdEncoding.EncodeToString(identity.Sign(remotePriv, sigPayload)),
+				})
+				chEnv, _ := json.Marshal(transport.Message{Type: transport.TypeChallengeReq, Payload: chPayload})
+				if err := fcServer.WriteMessage(chEnv); err != nil {
+					errCh <- err
+					return
+				}
+				// Client must NOT reply with a signed challenge_resp.
+				_ = c2.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+				if _, err := fcServer.ReadMessage(); err == nil {
+					signedOracleAttempt.Store(true)
+				}
+				errCh <- nil
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, authErr := mgr.authenticateOutbound(ctx, fcClient, dev, remotePub, discovery.Endpoint{Address: "127.0.0.1", Port: 8443})
+			if authErr == nil {
+				t.Fatalf("expected authenticateOutbound to reject invalid challenge %q", tc.challenge)
+			}
+			<-errCh
+			if signedOracleAttempt.Load() {
+				t.Fatalf("client sent challenge_resp for non-hex challenge %q", tc.challenge)
+			}
+		})
+	}
+}
+
+func TestRemoveDeviceRevokesSessionFiresOnSessionEndAndBlocksRegister(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID := identity.DeviceID(pub)
+	devPubB64 := identity.EncodePublicKey(pub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              devID,
+		Name:            "Phone",
+		PublicKeyBase64: devPubB64,
+		Trusted:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ended := make(chan string, 4)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnSessionEnd: func(id string) {
+			ended <- id
+		},
+	})
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	sess := &Session{
+		DeviceID:        devID,
+		DeviceName:      "Phone",
+		PublicKeyBase64: devPubB64,
+		ActiveTransport: transport.TransportWiFi,
+		Conn:            transport.NewFrameConn(c1, transport.TransportWiFi),
+		ConnectedAt:     time.Now(),
+	}
+	if !mgr.registerSession(sess) {
+		t.Fatalf("expected initial registerSession to succeed")
+	}
+
+	if err := mgr.RemoveDevice(devID); err != nil {
+		t.Fatalf("RemoveDevice failed: %v", err)
+	}
+	select {
+	case id := <-ended:
+		if id != devID {
+			t.Fatalf("OnSessionEnd id = %q, want %q", id, devID)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected OnSessionEnd to fire on RemoveDevice")
+	}
+
+	// Revoked device must not be allowed back via registerSession or registerSessionIfAbsent.
+	c3, c4 := net.Pipe()
+	defer c4.Close()
+	revokedSess := &Session{
+		DeviceID:        devID,
+		DeviceName:      "Phone",
+		PublicKeyBase64: devPubB64,
+		ActiveTransport: transport.TransportWiFi,
+		Conn:            transport.NewFrameConn(c3, transport.TransportWiFi),
+	}
+	if mgr.registerSession(revokedSess) {
+		t.Fatalf("expected registerSession to reject revoked device")
+	}
+	c5, c6 := net.Pipe()
+	defer c6.Close()
+	revokedSess2 := &Session{
+		DeviceID:        devID,
+		DeviceName:      "Phone",
+		PublicKeyBase64: devPubB64,
+		ActiveTransport: transport.TransportWiFi,
+		Conn:            transport.NewFrameConn(c5, transport.TransportWiFi),
+	}
+	if got, started := mgr.registerSessionIfAbsent(revokedSess2); got != nil || started {
+		t.Fatalf("expected registerSessionIfAbsent to reject revoked device")
+	}
+
+	mgr.Close()
+	if err := mgr.ApprovePairing(devID); err == nil {
+		t.Fatalf("expected ApprovePairing on closed manager to fail")
+	}
+}
+
+func TestInboundRejectsOversizedDeviceNameAndSanitizesControlChars(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pendingCh := make(chan PendingPairing, 2)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnPendingPairing: func(p PendingPairing) {
+			pendingCh <- p
+		},
+	})
+	defer mgr.Close()
+
+	// 1. Oversized DeviceName (> 128 bytes) must be rejected before challenge.
+	pub1, priv1, _ := ed25519.GenerateKey(rand.Reader)
+	id1 := identity.DeviceID(pub1)
+	b64_1 := identity.EncodePublicKey(pub1)
+	s1, c1 := net.Pipe()
+	defer c1.Close()
+	go mgr.handleIncomingConn(transport.NewFrameConn(s1, transport.TransportWiFi))
+
+	fc1 := transport.NewFrameConn(c1, transport.TransportWiFi)
+	req1 := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        id1,
+		DeviceName:      strings.Repeat("X", maxDeviceNameLen+1),
+		PublicKeyBase64: b64_1,
+		Timestamp:       time.Now().Unix(),
+	}
+	req1.Signature = base64.StdEncoding.EncodeToString(identity.Sign(priv1, handshakeRequestSigningPayload(req1)))
+	p1, _ := json.Marshal(req1)
+	e1, _ := json.Marshal(transport.Message{Type: transport.TypeHandshakeReq, Payload: p1})
+	if err := fc1.WriteMessage(e1); err != nil {
+		t.Fatal(err)
+	}
+	rawResp, err := fc1.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected error handshake_resp for oversized DeviceName, got err=%v", err)
+	}
+	var respMsg transport.Message
+	_ = json.Unmarshal(rawResp, &respMsg)
+	var hsResp transport.HandshakeResponse
+	_ = json.Unmarshal(respMsg.Payload, &hsResp)
+	if hsResp.Status != transport.StatusError {
+		t.Fatalf("expected StatusError, got %+v", hsResp)
+	}
+
+	// 2. Valid length with control/Bidi chars must be sanitized before OnPendingPairing & Store.
+	pub2, priv2, _ := ed25519.GenerateKey(rand.Reader)
+	id2 := identity.DeviceID(pub2)
+	b64_2 := identity.EncodePublicKey(pub2)
+	s2, c2 := net.Pipe()
+	defer c2.Close()
+	go mgr.handleIncomingConn(transport.NewFrameConn(s2, transport.TransportWiFi))
+
+	fc2 := transport.NewFrameConn(c2, transport.TransportWiFi)
+	req2 := transport.HandshakeRequest{
+		ProtocolVersion: transport.ProtocolVersion,
+		DeviceID:        id2,
+		DeviceName:      "Pixel\x00\u202e\n9",
+		PublicKeyBase64: b64_2,
+		Timestamp:       time.Now().Unix(),
+	}
+	req2.Signature = base64.StdEncoding.EncodeToString(identity.Sign(priv2, handshakeRequestSigningPayload(req2)))
+	p2, _ := json.Marshal(req2)
+	e2, _ := json.Marshal(transport.Message{Type: transport.TypeHandshakeReq, Payload: p2})
+	if err := fc2.WriteMessage(e2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Complete challenge
+	rawCh, err := fc2.ReadMessage()
+	if err != nil {
+		t.Fatalf("read challenge: %v", err)
+	}
+	var chMsg transport.Message
+	_ = json.Unmarshal(rawCh, &chMsg)
+	var chReq transport.AuthChallengeRequest
+	_ = json.Unmarshal(chMsg.Payload, &chReq)
+	chResp, _ := json.Marshal(transport.AuthChallengeResponse{
+		ProtocolVersion: transport.ProtocolVersion,
+		SignatureBase64: base64.StdEncoding.EncodeToString(identity.Sign(priv2, []byte(chReq.ChallengeHex))),
+	})
+	chRespEnv, _ := json.Marshal(transport.Message{Type: transport.TypeChallengeResp, Payload: chResp})
+	if err := fc2.WriteMessage(chRespEnv); err != nil {
+		t.Fatal(err)
+	}
+	// Read pending_approval
+	if _, err := fc2.ReadMessage(); err != nil {
+		t.Fatalf("read pending_approval: %v", err)
+	}
+
+	select {
+	case p := <-pendingCh:
+		if p.DeviceName != "Pixel9" {
+			t.Fatalf("expected sanitized DeviceName %q, got %q", "Pixel9", p.DeviceName)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for OnPendingPairing")
+	}
+}
+
+type blockingWriteConn struct {
+	mu       sync.Mutex
+	closed   bool
+	blockCh  chan struct{}
+	deadline atomic.Int64
+}
+
+func newBlockingWriteConn() *blockingWriteConn {
+	return &blockingWriteConn{blockCh: make(chan struct{})}
+}
+
+func (b *blockingWriteConn) ReadMessage() ([]byte, error)     { <-b.blockCh; return nil, errors.New("closed") }
+func (b *blockingWriteConn) RemoteAddr() string               { return "127.0.0.1:9999" }
+func (b *blockingWriteConn) TransportType() transport.TransportType { return transport.TransportWiFi }
+func (b *blockingWriteConn) SetReadDeadline(time.Time) error  { return nil }
+func (b *blockingWriteConn) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		b.deadline.Store(0)
+	} else {
+		b.deadline.Store(t.UnixNano())
+	}
+	return nil
+}
+func (b *blockingWriteConn) WriteMessage([]byte) error {
+	d := b.deadline.Load()
+	if d == 0 {
+		<-b.blockCh
+		return errors.New("closed")
+	}
+	wait := time.Until(time.Unix(0, d))
+	if wait > 50*time.Millisecond {
+		wait = 50 * time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-b.blockCh:
+		return errors.New("closed")
+	case <-timer.C:
+		return net.ErrClosed
+	}
+}
+func (b *blockingWriteConn) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.closed {
+		b.closed = true
+		close(b.blockCh)
+	}
+	return nil
+}
+
+func TestSlowMacroDoesNotBlockPongAndBroadcastEvictsStalledPeer(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	macroStarted := make(chan struct{})
+	releaseMacro := make(chan struct{})
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	devID := identity.DeviceID(pub)
+	devPubB64 := identity.EncodePublicKey(pub)
+	_ = store.AddOrUpdate(identity.Device{ID: devID, Name: "Client", PublicKeyBase64: devPubB64, Trusted: true})
+
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnMacroCommand: func(_ string, _ transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
+			close(macroStarted)
+			<-releaseMacro
+			return &transport.MacroCommandResponse{Success: true}, nil
+		},
+	})
+	defer mgr.Close()
+
+	s, c := net.Pipe()
+	defer c.Close()
+	sess := &Session{
+		DeviceID:        devID,
+		DeviceName:      "Client",
+		PublicKeyBase64: devPubB64,
+		ActiveTransport: transport.TransportWiFi,
+		Conn:            transport.NewFrameConn(s, transport.TransportWiFi),
+		ConnectedAt:     time.Now(),
+	}
+	if !mgr.registerSession(sess) {
+		t.Fatal("registerSession failed")
+	}
+	mgr.runSessionLoop(sess, true)
+
+	fc := transport.NewFrameConn(c, transport.TransportWiFi)
+	macroPayload, _ := json.Marshal(transport.MacroCommandRequest{MacroID: "slow-1", Action: "display_refresh"})
+	macroEnv, _ := json.Marshal(transport.Message{Type: transport.TypeMacroCmd, Payload: macroPayload})
+	if err := fc.WriteMessage(macroEnv); err != nil {
+		t.Fatal(err)
+	}
+	<-macroStarted
+
+	// While slow macro is blocked, ping must still receive pong immediately.
+	pingEnv, _ := json.Marshal(transport.Message{Type: transport.TypePing})
+	if err := fc.WriteMessage(pingEnv); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(1 * time.Second))
+	pongRaw, err := fc.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected pong while slow macro is running: %v", err)
+	}
+	var pongMsg transport.Message
+	_ = json.Unmarshal(pongRaw, &pongMsg)
+	if pongMsg.Type != transport.TypePong {
+		t.Fatalf("expected TypePong, got %q", pongMsg.Type)
+	}
+	close(releaseMacro)
+	// Drain macro_resp and disconnect first session cleanly before testing BroadcastMessage eviction.
+	_, _ = fc.ReadMessage()
+	_ = mgr.DisconnectSession(devID)
+
+	// BroadcastMessage with a stalled peer must hit write deadline and close the stalled conn.
+	stalledConn := newBlockingWriteConn()
+	pub2, _, _ := ed25519.GenerateKey(rand.Reader)
+	id2 := identity.DeviceID(pub2)
+	b64_2 := identity.EncodePublicKey(pub2)
+	_ = store.AddOrUpdate(identity.Device{ID: id2, Name: "Stalled", PublicKeyBase64: b64_2, Trusted: true})
+	stalledSess := &Session{
+		DeviceID:        id2,
+		DeviceName:      "Stalled",
+		PublicKeyBase64: b64_2,
+		ActiveTransport: transport.TransportWiFi,
+		Conn:            stalledConn,
+	}
+	if !mgr.registerSession(stalledSess) {
+		t.Fatal("registerSession stalled failed")
+	}
+	start := time.Now()
+	mgr.BroadcastMessage(transport.TypePong, struct{}{})
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("BroadcastMessage took too long: %v", time.Since(start))
+	}
+	stalledConn.mu.Lock()
+	closed := stalledConn.closed
+	stalledConn.mu.Unlock()
+	if !closed {
+		t.Fatalf("expected stalled peer connection to be closed on write timeout")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -116,12 +117,14 @@ type nightLightScheduleOverride struct {
 type DisplayController struct {
 	mu                 sync.Mutex
 	cbMu               sync.Mutex
+	nightLightMu       sync.Mutex
 	sysBackend         DisplaySystemBackend
 	extBackend         ExternalDisplayBackend
 	stateDir           string
 	onChange           func(transport.DisplayStatePayload)
 	synced             bool
 	mutationSeq        uint64
+	displayMutSeq      map[string]uint64
 	currentState       transport.DisplayStatePayload
 	lastPublished      *transport.DisplayStatePayload
 	nightLightOverride *nightLightScheduleOverride
@@ -157,11 +160,12 @@ func NewDisplayController(
 	onChange func(transport.DisplayStatePayload),
 ) *DisplayController {
 	ctrl := &DisplayController{
-		sysBackend: sysBackend,
-		extBackend: extBackend,
-		stateDir:   stateDir,
-		onChange:   onChange,
-		workers:    make(map[string]*brightnessWorker),
+		sysBackend:    sysBackend,
+		extBackend:    extBackend,
+		stateDir:      stateDir,
+		onChange:      onChange,
+		displayMutSeq: make(map[string]uint64),
+		workers:       make(map[string]*brightnessWorker),
 		currentState: transport.DisplayStatePayload{
 			Available: false,
 			Displays:  []transport.DisplayInfoPayload{},
@@ -285,13 +289,19 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 	// If Night Light was turned off externally while a daytime schedule override is saved,
 	// automatically restore the user's original schedule and clear the backup on success.
 	if nlErr == nil && !nlSnap.Enabled {
+		c.nightLightMu.Lock()
 		if orig, ok := c.peekNightLightOverride(); ok {
-			if err := c.sysBackend.SetNightLightSchedule(ctx, orig); err != nil {
-				log.Printf("Warning: failed to auto-restore original night light schedule: %v", err)
-			} else {
-				c.clearNightLightOverride()
+			// Re-verify Night Light is still disabled under nightLightMu so a concurrent
+			// SetNightLight(true) cannot have its freshly-saved override clobbered.
+			if latestNL, latestErr := c.sysBackend.GetNightLight(ctx); latestErr == nil && !latestNL.Enabled {
+				if err := c.sysBackend.SetNightLightSchedule(ctx, orig); err != nil {
+					log.Printf("Warning: failed to auto-restore original night light schedule: %v", err)
+				} else {
+					c.clearNightLightOverride()
+				}
 			}
 		}
+		c.nightLightMu.Unlock()
 	}
 
 	displays := make([]transport.DisplayInfoPayload, 0, len(monitors)+len(backlights))
@@ -388,6 +398,22 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 	}
 
 	c.mu.Lock()
+	// Preserve any newer brightness mutations (built-in or external) that completed
+	// while syncState / DetectExternal was in flight.
+	if c.mutationSeq != startSeq {
+		curByID := make(map[string]int, len(c.currentState.Displays))
+		for _, d := range c.currentState.Displays {
+			curByID[d.ID] = d.Brightness
+		}
+		for i := range nextState.Displays {
+			id := nextState.Displays[i].ID
+			if c.displayMutSeq[id] > startSeq {
+				if newerBrightness, ok := curByID[id]; ok {
+					nextState.Displays[i].Brightness = newerBrightness
+				}
+			}
+		}
+	}
 	c.currentState = cloneDisplayState(nextState)
 	c.synced = true
 	c.mu.Unlock()
@@ -537,6 +563,7 @@ func (c *DisplayController) runBrightnessWorker(worker *brightnessWorker, disp t
 		if err == nil {
 			c.mu.Lock()
 			c.mutationSeq++
+			c.displayMutSeq[disp.ID] = c.mutationSeq
 			for i := range c.currentState.Displays {
 				if c.currentState.Displays[i].ID == disp.ID {
 					c.currentState.Displays[i].Brightness = job.percent
@@ -595,17 +622,21 @@ func (c *DisplayController) SetNightLight(
 		return c.GetState(ctx), fmt.Errorf("enabled or temperature is required")
 	}
 
+	c.nightLightMu.Lock()
 	snap, err := c.sysBackend.GetNightLight(ctx)
 	if err != nil {
+		c.nightLightMu.Unlock()
 		return c.GetState(ctx), fmt.Errorf("read night light state: %w", err)
 	}
 	if !snap.Supported {
+		c.nightLightMu.Unlock()
 		return c.GetState(ctx), fmt.Errorf("night light is not supported on this desktop session")
 	}
 
 	if temperature != nil {
 		clampedTemp := clampInt(*temperature, nightLightMinTemp, nightLightMaxTemp)
 		if err := c.sysBackend.SetNightLightTemperature(ctx, clampedTemp); err != nil {
+			c.nightLightMu.Unlock()
 			return c.GetState(ctx), fmt.Errorf("set night light temperature: %w", err)
 		}
 	}
@@ -618,8 +649,15 @@ func (c *DisplayController) SetNightLight(
 			hasOverride := c.nightLightOverride != nil && c.nightLightOverride.Active
 			c.mu.Unlock()
 
+			overrodeSchedule := false
+			var origSchedule NightLightSchedule
 			if !hasOverride && !isFullDaySchedule(snap.Schedule) {
-				if err := c.saveNightLightOverride(snap.Schedule); err != nil {
+				if sanitized, ok := sanitizeNightLightSchedule(snap.Schedule); ok {
+					origSchedule = sanitized
+				} else {
+					origSchedule = NightLightSchedule{Automatic: true, From: 20.0, To: 6.0}
+				}
+				if err := c.saveNightLightOverride(origSchedule); err != nil {
 					log.Printf("Warning: failed to persist night light schedule backup: %v", err)
 				}
 				fullDay := NightLightSchedule{
@@ -628,15 +666,25 @@ func (c *DisplayController) SetNightLight(
 					To:        nightLightFullDayTo,
 				}
 				if err := c.sysBackend.SetNightLightSchedule(ctx, fullDay); err != nil {
+					c.clearNightLightOverride()
+					c.nightLightMu.Unlock()
 					return c.GetState(ctx), fmt.Errorf("override night light schedule: %w", err)
 				}
+				overrodeSchedule = true
 			}
 			_ = c.sysBackend.ClearNightLightDisabledUntilTomorrow(ctx)
 			if err := c.sysBackend.SetNightLightEnabled(ctx, true); err != nil {
+				if overrodeSchedule {
+					if restoreErr := c.sysBackend.SetNightLightSchedule(ctx, origSchedule); restoreErr == nil {
+						c.clearNightLightOverride()
+					}
+				}
+				c.nightLightMu.Unlock()
 				return c.GetState(ctx), fmt.Errorf("enable night light: %w", err)
 			}
 		} else {
 			if err := c.sysBackend.SetNightLightEnabled(ctx, false); err != nil {
+				c.nightLightMu.Unlock()
 				return c.GetState(ctx), fmt.Errorf("disable night light: %w", err)
 			}
 			if orig, ok := c.peekNightLightOverride(); ok {
@@ -648,6 +696,7 @@ func (c *DisplayController) SetNightLight(
 			}
 		}
 	}
+	c.nightLightMu.Unlock()
 
 	// Re-read state cleanly and reflect the newly requested values immediately even if
 	// GNOME's D-Bus NightLightActive property takes a few milliseconds to transition.
@@ -843,12 +892,38 @@ func (c *DisplayController) overrideFilePath() string {
 	return filepath.Join(c.stateDir, nightLightOverrideFilename)
 }
 
+func sanitizeNightLightSchedule(s NightLightSchedule) (NightLightSchedule, bool) {
+	if math.IsNaN(s.From) || math.IsInf(s.From, 0) || math.IsNaN(s.To) || math.IsInf(s.To, 0) {
+		return NightLightSchedule{}, false
+	}
+	if s.From < 0 {
+		s.From = 0
+	} else if s.From > 24 {
+		s.From = 24
+	}
+	if s.To < 0 {
+		s.To = 0
+	} else if s.To > 24 {
+		s.To = 24
+	}
+	return s, true
+}
+
 func (c *DisplayController) loadNightLightOverrideLocked() {
 	path := c.overrideFilePath()
 	if path == "" {
 		return
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 64*1024))
 	if err != nil {
 		return
 	}
@@ -856,10 +931,18 @@ func (c *DisplayController) loadNightLightOverrideLocked() {
 	if err := json.Unmarshal(raw, &saved); err != nil || !saved.Active {
 		return
 	}
+	sanitized, ok := sanitizeNightLightSchedule(saved.Original)
+	if !ok {
+		return
+	}
+	saved.Original = sanitized
 	c.nightLightOverride = &saved
 }
 
 func (c *DisplayController) saveNightLightOverride(orig NightLightSchedule) error {
+	if sanitized, ok := sanitizeNightLightSchedule(orig); ok {
+		orig = sanitized
+	}
 	override := &nightLightScheduleOverride{
 		Active:   true,
 		Original: orig,
@@ -876,7 +959,7 @@ func (c *DisplayController) saveNightLightOverride(orig NightLightSchedule) erro
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return writePrivateFileAtomic(path, data)
 }
 
 func (c *DisplayController) peekNightLightOverride() (NightLightSchedule, bool) {

@@ -3,20 +3,27 @@ package singleinstance
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const (
-	messageOpen     = "OPEN"
-	openReadTimeout = 2 * time.Second
+	messageOpen               = "OPEN"
+	openDialTimeout           = 1 * time.Second
+	openWriteTimeout          = 1 * time.Second
+	openReadTimeout           = 2 * time.Second
+	maxOpenMessageBytes       = 64
+	maxConcurrentOpenHandlers = 8
 )
 
 type Instance struct {
 	listener  net.Listener
+	lockFile  *os.File
 	path      string
 	closeOnce sync.Once
 }
@@ -25,52 +32,89 @@ func socketPath(configDir, runtimeName string) string {
 	return filepath.Join(configDir, runtimeName+".sock")
 }
 
+func lockPath(configDir, runtimeName string) string {
+	return filepath.Join(configDir, runtimeName+".lock")
+}
+
 func Acquire(configDir, runtimeName string) (*Instance, error) {
-	path := socketPath(configDir, runtimeName)
-	listener, err := net.Listen("unix", path)
-	if err == nil {
-		_ = os.Chmod(path, 0600)
-		return &Instance{listener: listener, path: path}, nil
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return nil, fmt.Errorf("create config dir: %w", err)
 	}
-	if conn, dialErr := net.Dial("unix", path); dialErr == nil {
-		_ = conn.Close()
+	_ = os.Chmod(configDir, 0700)
+
+	lf, err := os.OpenFile(lockPath(configDir, runtimeName), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open lock file: %w", err)
+	}
+	_ = lf.Chmod(0600)
+
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lf.Close()
 		return nil, fmt.Errorf("instance already running")
 	}
-	// A stale socket has no listener; remove it and try once more.
-	_ = os.Remove(path)
-	listener, err = net.Listen("unix", path)
+	releaseLock := func() {
+		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		_ = lf.Close()
+	}
+
+	path := socketPath(configDir, runtimeName)
+	listener, err := net.Listen("unix", path)
 	if err != nil {
-		return nil, err
+		// Check whether a legacy process without flock is still listening.
+		if conn, dialErr := net.DialTimeout("unix", path, openDialTimeout); dialErr == nil {
+			_ = conn.Close()
+			releaseLock()
+			return nil, fmt.Errorf("instance already running")
+		}
+		// Under exclusive flock, a stale socket can be safely unlinked and recreated.
+		_ = os.Remove(path)
+		listener, err = net.Listen("unix", path)
+		if err != nil {
+			releaseLock()
+			return nil, err
+		}
 	}
 	_ = os.Chmod(path, 0600)
-	return &Instance{listener: listener, path: path}, nil
+	return &Instance{listener: listener, lockFile: lf, path: path}, nil
 }
 
 func TryOpen(configDir, runtimeName string) bool {
-	conn, err := net.Dial("unix", socketPath(configDir, runtimeName))
+	conn, err := net.DialTimeout("unix", socketPath(configDir, runtimeName), openDialTimeout)
 	if err != nil {
 		return false
 	}
-	_ = json.NewEncoder(conn).Encode(messageOpen)
-	_ = conn.Close()
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(openWriteTimeout))
+	if err := json.NewEncoder(conn).Encode(messageOpen); err != nil {
+		return false
+	}
 	return true
 }
 
 func (i *Instance) ReceiveOpen(onOpen func()) {
+	sem := make(chan struct{}, maxConcurrentOpenHandlers)
 	go func() {
 		for {
 			conn, err := i.listener.Accept()
 			if err != nil {
 				return
 			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_ = c.SetReadDeadline(time.Now().Add(openReadTimeout))
-				var message string
-				if json.NewDecoder(c).Decode(&message) == nil && message == messageOpen {
-					onOpen()
-				}
-			}(conn)
+			select {
+			case sem <- struct{}{}:
+				go func(c net.Conn) {
+					defer func() {
+						<-sem
+						_ = c.Close()
+					}()
+					_ = c.SetReadDeadline(time.Now().Add(openReadTimeout))
+					var message string
+					if json.NewDecoder(io.LimitReader(c, maxOpenMessageBytes)).Decode(&message) == nil && message == messageOpen {
+						onOpen()
+					}
+				}(conn)
+			default:
+				_ = conn.Close()
+			}
 		}
 	}()
 }
@@ -81,6 +125,10 @@ func (i *Instance) Close() error {
 		if i.listener != nil {
 			// Go's UnixListener.Close() automatically unlinks its own socket file once.
 			err = i.listener.Close()
+		}
+		if i.lockFile != nil {
+			_ = syscall.Flock(int(i.lockFile.Fd()), syscall.LOCK_UN)
+			_ = i.lockFile.Close()
 		}
 	})
 	return err

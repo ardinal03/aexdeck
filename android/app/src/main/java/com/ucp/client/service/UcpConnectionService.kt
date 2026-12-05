@@ -46,9 +46,29 @@ class UcpConnectionService : Service() {
     ensureNotificationChannel()
   }
 
+  private fun foregroundServiceType(): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+    } else {
+      0
+    }
+
+  private fun stopGracefullyAfterForegroundStart(hostName: String, startId: Int) {
+    val notification = buildNotification(hostName)
+    runCatching {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundServiceType())
+    }.onFailure { err ->
+      Timber.w(err, "Unable to promote UcpConnectionService to foreground before stopping")
+    }
+    runCatching {
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+    stopSelf(startId)
+  }
+
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent == null) {
-      stopSelf()
+      stopGracefullyAfterForegroundStart(hostName = "Ubuntu Host", startId = startId)
       return START_NOT_STICKY
     }
 
@@ -58,38 +78,32 @@ class UcpConnectionService : Service() {
         connectionRepository.markManualDisconnect()
         serviceScope.launch {
           connectionRepository.disconnect()
-          stopSelf()
+          stopSelf(startId)
         }
         return START_NOT_STICKY
       }
       ACTION_STOP -> {
-        stopSelf()
+        stopSelf(startId)
         return START_NOT_STICKY
       }
     }
 
+    val hostName = intent.getStringExtra(EXTRA_HOST_NAME).orEmpty().ifBlank { "Ubuntu Host" }
     if (connectionRepository.connectionState.value !is ConnectionState.Connected) {
-      stopSelf()
+      stopGracefullyAfterForegroundStart(hostName = hostName, startId = startId)
       return START_NOT_STICKY
     }
 
-    val hostName = intent.getStringExtra(EXTRA_HOST_NAME).orEmpty().ifBlank { "Ubuntu Host" }
     val notification = buildNotification(hostName)
-
     val promoted = runCatching {
-      val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-      } else {
-        0
-      }
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundServiceType())
       true
     }.onFailure { err ->
       Timber.w(err, "Unable to promote UcpConnectionService to foreground; stopping service")
     }.getOrDefault(false)
 
     if (!promoted) {
-      stopSelf()
+      stopSelf(startId)
       return START_NOT_STICKY
     }
 
@@ -99,7 +113,7 @@ class UcpConnectionService : Service() {
 
   override fun onTimeout(startId: Int, fgsType: Int) {
     Timber.w("UcpConnectionService hit Android FGS timeout (type=%d); stopping cleanly", fgsType)
-    stopSelf()
+    stopSelf(startId)
   }
 
   private fun observeConnectionState() {

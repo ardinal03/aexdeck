@@ -144,6 +144,8 @@ type BatteryController struct {
 	galaxyBuds              GalaxyBudsBatteryProvider
 	onChange                func(transport.BatteryStatePayload)
 	synced                  bool
+	syncSeq                 uint64
+	appliedSeq              uint64
 	currentState            transport.BatteryStatePayload
 	lastPublished           *transport.BatteryStatePayload
 	bluezExperimentalCached bool
@@ -256,9 +258,13 @@ func (c *BatteryController) StartWatcher(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			startedAt := time.Now()
 			err := c.backend.Subscribe(ctx, trigger)
 			if ctx.Err() != nil {
 				return
+			}
+			if time.Since(startedAt) > 30*time.Second {
+				backoff = batteryWatcherMinRetry
 			}
 			if err != nil {
 				log.Printf("Battery watcher disconnected (retrying in %s): %v", backoff, err)
@@ -292,6 +298,8 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 	}
 
 	c.mu.Lock()
+	c.syncSeq++
+	gen := c.syncSeq
 	needBlueZCheck := forceRefresh || !c.bluezExperimentalKnown
 	bluezExp := c.bluezExperimentalCached
 	c.mu.Unlock()
@@ -329,6 +337,12 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 	var onChange func(transport.BatteryStatePayload)
 
 	c.mu.Lock()
+	if gen < c.appliedSeq {
+		current := cloneBatteryState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
+	c.appliedSeq = gen
 	c.currentState = cloneBatteryState(state)
 	c.synced = true
 	if c.onChange != nil {
@@ -419,7 +433,7 @@ func buildBatteryStateWithBuds(
 				seenMACs[mac] = true
 
 				isCoarse, coarseLevel := mapUPowerBatteryLevel(dev.BatteryLevel)
-				pct := clampBatteryPercent(int(math.Round(dev.Percentage)))
+				pct := clampBatteryPercentFloat(dev.Percentage)
 				if pct == 0 && hasBT && bt.HasBattery && bt.BatteryPercentage > 0 {
 					pct = clampBatteryPercent(bt.BatteryPercentage)
 					isCoarse = false
@@ -478,7 +492,7 @@ func buildBatteryStateWithBuds(
 				Category:        category,
 				ConnectionType:  connType,
 				IsHostBattery:   isHostBattery,
-				Percentage:      clampBatteryPercent(int(math.Round(dev.Percentage))),
+				Percentage:      clampBatteryPercentFloat(dev.Percentage),
 				IsCoarse:        isCoarse,
 				CoarseLevel:     coarseLevel,
 				State:           mapUPowerState(dev.State),
@@ -975,6 +989,13 @@ func mapUPowerBatteryLevel(level uint32) (bool, string) {
 	default:
 		return false, ""
 	}
+}
+
+func clampBatteryPercentFloat(val float64) int {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0
+	}
+	return clampBatteryPercent(int(math.Round(val)))
 }
 
 func clampBatteryPercent(val int) int {

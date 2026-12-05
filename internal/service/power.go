@@ -69,6 +69,8 @@ type PowerController struct {
 	onChange        func(transport.PowerStatePayload)
 	actionDelay     time.Duration
 	synced          bool
+	syncSeq         uint64
+	appliedSeq      uint64
 	currentState    transport.PowerStatePayload
 	lastPublished   *transport.PowerStatePayload
 	lastPowerAction time.Time
@@ -207,7 +209,12 @@ func (c *PowerController) ExecutePowerAction(ctx context.Context, action string)
 	}
 
 	c.mu.Lock()
-	c.lastPowerAction = time.Now()
+	if !c.lastPowerAction.IsZero() && time.Since(c.lastPowerAction) < powerActionCooldown {
+		c.mu.Unlock()
+		return "", fmt.Errorf("a power action is already in progress")
+	}
+	actionTS := time.Now()
+	c.lastPowerAction = actionTS
 	delay := c.actionDelay
 	c.mu.Unlock()
 
@@ -220,7 +227,9 @@ func (c *PowerController) ExecutePowerAction(ctx context.Context, action string)
 		if err := c.powerBackend.ExecutePowerAction(execCtx, normalized); err != nil {
 			log.Printf("Power action %s failed: %v", normalized, err)
 			c.mu.Lock()
-			c.lastPowerAction = time.Time{}
+			if c.lastPowerAction.Equal(actionTS) {
+				c.lastPowerAction = time.Time{}
+			}
 			c.mu.Unlock()
 		}
 	}()
@@ -282,13 +291,24 @@ func (c *PowerController) StartWatcher(ctx context.Context) {
 		}()
 
 		backoff := powerWatcherMinRetry
+		firstAttempt := true
 		for {
 			if ctx.Err() != nil {
 				return
 			}
+			if !firstAttempt {
+				syncCtx, cancelSync := context.WithTimeout(ctx, powerCmdTimeout)
+				c.sync(syncCtx, false)
+				cancelSync()
+			}
+			firstAttempt = false
+			startedAt := time.Now()
 			err := c.powerBackend.SubscribeProfileChanges(ctx, trigger)
 			if ctx.Err() != nil {
 				return
+			}
+			if time.Since(startedAt) > 30*time.Second {
+				backoff = powerWatcherMinRetry
 			}
 			if err != nil {
 				log.Printf("PowerProfiles watcher stopped: %v (retrying in %v)", err, backoff)
@@ -309,6 +329,11 @@ func (c *PowerController) StartWatcher(ctx context.Context) {
 }
 
 func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport.PowerStatePayload {
+	c.mu.Lock()
+	c.syncSeq++
+	gen := c.syncSeq
+	c.mu.Unlock()
+
 	state := defaultPowerState()
 
 	if c.powerBackend != nil {
@@ -333,6 +358,12 @@ func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport
 		state.Fan.Supported || len(state.Fan.Fans) > 0 || state.Thermal.Available
 
 	c.mu.Lock()
+	if gen < c.appliedSeq {
+		current := clonePowerState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
+	c.appliedSeq = gen
 	c.synced = true
 	c.currentState = clonePowerState(state)
 	shouldPublish := forcePublish || c.lastPublished == nil || !powerStatesEqual(*c.lastPublished, state)

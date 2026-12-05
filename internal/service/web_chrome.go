@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,10 @@ import (
 	"ubuntu-control-panel/internal/transport"
 )
 
-const webLaunchWaitTimeout = 800 * time.Millisecond
+const (
+	webLaunchWaitTimeout     = 800 * time.Millisecond
+	chromeLocalStateMaxBytes = 10 << 20 // 10 MiB cap for Chrome Local State
+)
 
 // ChromeWebBackend discovers Google Chrome profiles from Local State and
 // launches URLs via google-chrome or xdg-open/gio open without invoking a shell.
@@ -32,11 +36,37 @@ func NewChromeWebBackend() *ChromeWebBackend {
 	return &ChromeWebBackend{
 		homeDir:    home,
 		lookPathFn: exec.LookPath,
-		readFileFn: os.ReadFile,
+		readFileFn: readChromeLocalStateBounded,
 		launchCmdFn: func(binary string, args ...string) error {
 			return startDetachedCommandWithWait(binary, webLaunchWaitTimeout, args...)
 		},
 	}
+}
+
+func readChromeLocalStateBounded(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("chrome local state is not a regular file")
+	}
+	if st.Size() > chromeLocalStateMaxBytes {
+		return nil, fmt.Errorf("chrome local state exceeds size cap (%d bytes)", st.Size())
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, chromeLocalStateMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > chromeLocalStateMaxBytes {
+		return nil, fmt.Errorf("chrome local state exceeds size cap")
+	}
+	return raw, nil
 }
 
 func (b *ChromeWebBackend) effectiveLocalStatePath() string {
@@ -91,7 +121,11 @@ func (b *ChromeWebBackend) DiscoverProfiles(_ context.Context) (transport.WebPro
 		return payload, nil
 	}
 
-	raw, err := b.readFileFn(statePath)
+	readFn := b.readFileFn
+	if readFn == nil {
+		readFn = readChromeLocalStateBounded
+	}
+	raw, err := readFn(statePath)
 	if err != nil {
 		// Missing or unreadable Local State is non-fatal; Chrome/xdg-open fallback still works.
 		return payload, nil
@@ -201,7 +235,7 @@ func (b *ChromeWebBackend) OpenURL(_ context.Context, validURL, profileDir, open
 	}
 
 	if gioPath, err := b.lookPathFn("gio"); err == nil && strings.TrimSpace(gioPath) != "" {
-		if err := b.launchCmdFn(gioPath, "open", validURL); err == nil {
+		if err := b.launchCmdFn(gioPath, "open", "--", validURL); err == nil {
 			return transport.WebOpenURLResultPayload{
 				Opened:     true,
 				Browser:    "gio",

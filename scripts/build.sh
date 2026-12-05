@@ -5,6 +5,10 @@ mkdir -p build
 
 VERSION="${UCP_VERSION:-$(sed -n 's/^Version: //p' packaging/debian/control | head -n1)}"
 VERSION="${VERSION#v}"
+if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+~-]+$ ]]; then
+  echo "Invalid VERSION: ${VERSION}" >&2
+  exit 1
+fi
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

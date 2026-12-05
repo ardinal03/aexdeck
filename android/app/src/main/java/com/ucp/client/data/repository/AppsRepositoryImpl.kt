@@ -176,10 +176,14 @@ class AppsRepositoryImpl @Inject constructor(
             if (dto == null || rawBase64.isBlank()) {
               isExplicitlyMissing = true
               null
+            } else if (rawBase64.length > MAX_DISK_ICON_BYTES * 2L) {
+              null
             } else {
               val bytes = runCatching { Base64.decode(rawBase64) }.getOrNull()
               if (bytes == null || bytes.isEmpty()) {
                 isExplicitlyMissing = true
+                null
+              } else if (bytes.size > MAX_DISK_ICON_BYTES) {
                 null
               } else {
                 bytes
@@ -188,12 +192,26 @@ class AppsRepositoryImpl @Inject constructor(
           }
         }
 
-        if (fetched != null) {
+        if (fetched != null && fetched.size <= MAX_DISK_ICON_BYTES) {
           putMemCache(cleanId, fetched)
           withContext(ioDispatcher) {
             runCatching {
               val out = File(iconCacheDir, "$cleanId.png")
-              out.writeBytes(fetched)
+              val tmp = File.createTempFile("$cleanId.", ".tmp", iconCacheDir)
+              try {
+                tmp.writeBytes(fetched)
+                if (!tmp.renameTo(out)) {
+                  if (out.exists()) {
+                    out.delete()
+                  }
+                  if (!tmp.renameTo(out)) {
+                    tmp.delete()
+                  }
+                }
+              } catch (e: Throwable) {
+                tmp.delete()
+                throw e
+              }
               pruneDiskCache()
             }
           }
@@ -237,6 +255,7 @@ class AppsRepositoryImpl @Inject constructor(
   }
 
   private fun putMemCache(iconId: String, bytes: ByteArray) {
+    if (bytes.size > MAX_DISK_ICON_BYTES) return
     synchronized(cacheLock) {
       memCache[iconId] = bytes
       while (memCache.size > MAX_MEM_ICON_ENTRIES) {
@@ -247,7 +266,7 @@ class AppsRepositoryImpl @Inject constructor(
   }
 
   private fun pruneDiskCache() {
-    val files = iconCacheDir.listFiles()?.filter { it.isFile } ?: return
+    val files = iconCacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".png") } ?: return
     if (files.size <= MAX_DISK_ICON_FILES) return
     files.sortedBy { it.lastModified() }
       .take(files.size - MAX_DISK_ICON_FILES)

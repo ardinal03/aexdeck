@@ -1,5 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 
 # One-time Ubuntu setup to enable BlueZ Experimental battery reporting (org.bluez.Battery1)
 # for Bluetooth headsets, earbuds, mice, keyboards, and controllers.
@@ -16,14 +17,14 @@ if [ ! -f "$CONF_FILE" ]; then
   exit 1
 fi
 
-if [ ! -f "$BACKUP_FILE" ]; then
-  cp -p "$CONF_FILE" "$BACKUP_FILE"
+if [ ! -e "$BACKUP_FILE" ] && [ ! -L "$BACKUP_FILE" ]; then
+  cp -a -- "$CONF_FILE" "$BACKUP_FILE"
   echo "Backed up original config to $BACKUP_FILE"
 fi
 
-# Idempotently set Experimental = true under [General].
-TMP_FILE="$(mktemp)"
-trap 'rm -f "$TMP_FILE"' EXIT
+# Idempotently set Experimental = true under [General] using a same-filesystem atomic replace.
+TMP_FILE="$(mktemp /etc/bluetooth/.main.conf.ucp.XXXXXX)"
+trap 'rm -f -- "${TMP_FILE:-}"' EXIT
 
 awk '
 BEGIN {
@@ -66,8 +67,9 @@ END {
 }
 ' "$CONF_FILE" > "$TMP_FILE"
 
-chmod 0644 "$TMP_FILE"
-mv "$TMP_FILE" "$CONF_FILE"
+chown --reference="$CONF_FILE" -- "$TMP_FILE"
+chmod --reference="$CONF_FILE" -- "$TMP_FILE"
+mv -f -- "$TMP_FILE" "$CONF_FILE"
 
 echo "Restarting bluetooth.service..."
 systemctl restart bluetooth.service

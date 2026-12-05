@@ -7,8 +7,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -16,7 +19,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"ubuntu-control-panel/internal/buildinfo"
 	"ubuntu-control-panel/internal/connmanager"
@@ -41,12 +46,30 @@ type Background struct {
 	audioCtrl    *AudioController
 	webCtrl      *WebController
 	powerCtrl    *PowerController
+	closers      []io.Closer
 	cancelBg     context.CancelFunc
 }
 
 const certRenewalLeadTime = 30 * 24 * time.Hour
 
+func validatePrivateKeyFileMode(keyPath string) error {
+	info, err := os.Lstat(keyPath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("private key path %s is not a regular file", keyPath)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("private key %s has overly permissive mode %04o (expected 0600)", keyPath, info.Mode().Perm())
+	}
+	return nil
+}
+
 func isValidLocalCertificate(certPath, keyPath string, now time.Time) bool {
+	if err := validatePrivateKeyFileMode(keyPath); err != nil {
+		return false
+	}
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil || len(pair.Certificate) == 0 {
 		return false
@@ -65,53 +88,88 @@ func isValidLocalCertificate(certPath, keyPath string, now time.Time) bool {
 }
 
 func writePrivateFileAtomic(path string, data []byte) error {
-	tmpPath := path + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".ucp-tmp-*")
 	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		cleanup()
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		cleanup()
 		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		cleanup()
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
-		_ = os.Remove(tmpPath)
+		cleanup()
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+		cleanup()
 		return err
 	}
+	if dirFile, err := os.Open(dir); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
+	}
 	return nil
+}
+
+func newRandomCertSerial() (*big.Int, error) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return nil, err
+	}
+	if serial.Sign() <= 0 {
+		return big.NewInt(1), nil
+	}
+	return serial, nil
 }
 
 func ensureCertificate(dir string) (string, string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return "", "", err
+	}
 	certPath := filepath.Join(dir, "cert.pem")
 	keyPath := filepath.Join(dir, "key.pem")
+	if err := validatePrivateKeyFileMode(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
 	if isValidLocalCertificate(certPath, keyPath, time.Now()) {
-		_ = os.Chmod(certPath, 0600)
-		_ = os.Chmod(keyPath, 0600)
+		if err := os.Chmod(certPath, 0600); err != nil {
+			return "", "", err
+		}
+		if err := os.Chmod(keyPath, 0600); err != nil {
+			return "", "", err
+		}
 		return certPath, keyPath, nil
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return "", "", err
 	}
+	serial, err := newRandomCertSerial()
+	if err != nil {
+		return "", "", err
+	}
 	template := x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "Ubuntu Control Panel"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
@@ -126,6 +184,7 @@ func ensureCertificate(dir string) (string, string, error) {
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	defer clear(keyPEM)
 	if err := writePrivateFileAtomic(certPath, certPEM); err != nil {
 		return "", "", err
 	}
@@ -191,7 +250,8 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeVolumeState, state)
 		}
 	})
-	b.mediaCtrl = NewMediaController(NewDBusMPRISBackend(), func(state transport.MediaStatePayload) {
+	mediaBackend := NewDBusMPRISBackend()
+	b.mediaCtrl = NewMediaController(mediaBackend, func(state transport.MediaStatePayload) {
 		if b.connManager != nil {
 			b.connManager.BroadcastMessage(transport.TypeMediaState, state)
 		}
@@ -203,7 +263,8 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeDisplayState, state)
 		}
 	})
-	b.batteryCtrl = NewBatteryController(NewDBusBatteryBackend(), func(state transport.BatteryStatePayload) {
+	batteryBackend := NewDBusBatteryBackend()
+	b.batteryCtrl = NewBatteryController(batteryBackend, func(state transport.BatteryStatePayload) {
 		if b.connManager != nil {
 			b.connManager.BroadcastMessage(transport.TypeBatteryState, state)
 		}
@@ -216,11 +277,13 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypeAudioState, state)
 		}
 	})
-	b.powerCtrl = NewPowerController(NewDBusPowerBackend(), NewSysfsHwmonBackend(), func(state transport.PowerStatePayload) {
+	powerBackend := NewDBusPowerBackend()
+	b.powerCtrl = NewPowerController(powerBackend, NewSysfsHwmonBackend(), func(state transport.PowerStatePayload) {
 		if b.connManager != nil {
 			b.connManager.BroadcastMessage(transport.TypePowerState, state)
 		}
 	})
+	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -247,7 +310,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			)
 		},
 		OnSessionStart: func(sess *connmanager.Session) {
-			log.Printf("Device connected: %s (%s) via %s", sess.DeviceName, sess.DeviceID[:8], sess.ActiveTransport)
+			log.Printf("Device connected: %q (%s) via %s", truncateForLog(sess.DeviceName, 128), shortID(sess.DeviceID, 8), sess.ActiveTransport)
 			desktop.RefreshCurrent()
 			desktop.OpenCurrent()
 			go func(deviceID string) {
@@ -288,12 +351,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
-			log.Printf("Device disconnected: %s", deviceID)
+			log.Printf("Device disconnected: %s", shortID(deviceID, 8))
 			desktop.RefreshCurrent()
 			desktop.OpenCurrent()
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
-			log.Printf("Received macro command from device %s: action=%s, macroID=%s", deviceID, cmd.Action, cmd.MacroID)
+			log.Printf("Received macro command from device %s: action=%q, macroID=%q", shortID(deviceID, 8), truncateForLog(cmd.Action, 64), truncateForLog(cmd.MacroID, 64))
 			output, err := executeMacroWithServices(cmd.Action, cmd.MacroID, cmd.Params, macroControllers{
 				volume:  b.volumeCtrl,
 				media:   b.mediaCtrl,
@@ -335,11 +398,22 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"running","service":"ubuntu-control-panel","version":"%s","host_id":"%s"}`, buildinfo.Version, hostIdent.ID)))
+		_ = json.NewEncoder(w).Encode(struct {
+			Status  string `json:"status"`
+			Service string `json:"service"`
+			Version string `json:"version"`
+			HostID  string `json:"host_id"`
+		}{
+			Status:  "running",
+			Service: "ubuntu-control-panel",
+			Version: buildinfo.Version,
+			HostID:  hostIdent.ID,
+		})
 	})
 	b.server = &http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort+1000)),
 		Handler:           mux,
+		TLSConfig:         tlsCfg.Clone(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -347,7 +421,6 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}
 
 	go func() {
-		b.server.TLSConfig = tlsCfg
 		if err := b.server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 			log.Printf("HTTP status server stopped: %v", err)
 		}
@@ -407,4 +480,32 @@ func (b *Background) Shutdown() {
 	if b.server != nil {
 		_ = b.server.Shutdown(ctx)
 	}
+	for _, c := range b.closers {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
+func shortID(id string, maxLen int) string {
+	if maxLen <= 0 || len(id) <= maxLen {
+		return id
+	}
+	return id[:maxLen]
+}
+
+func truncateForLog(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
 }

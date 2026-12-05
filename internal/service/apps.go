@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"ubuntu-control-panel/internal/transport"
 )
@@ -319,11 +320,16 @@ func isValidDesktopID(id string) bool {
 	if id == "" || len(id) > 256 {
 		return false
 	}
-	if !strings.HasSuffix(id, ".desktop") {
+	if strings.HasPrefix(id, "-") || !strings.HasSuffix(id, ".desktop") {
 		return false
 	}
 	if strings.Contains(id, "..") || strings.ContainsAny(id, "/\\\x00") {
 		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return false
+		}
 	}
 	return true
 }

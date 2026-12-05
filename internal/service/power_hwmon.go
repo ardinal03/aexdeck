@@ -19,6 +19,7 @@ const defaultHwmonRoot = "/sys/class/hwmon"
 var (
 	fanInputRegex  = regexp.MustCompile(`^fan([0-9]+)_input$`)
 	tempInputRegex = regexp.MustCompile(`^temp([0-9]+)_input$`)
+	pwmEnableRegex = regexp.MustCompile(`^pwm([0-9]+)_enable$`)
 )
 
 // SysfsHwmonBackend reads Linux /sys/class/hwmon fan RPM, pwm*_enable control mode,
@@ -238,16 +239,28 @@ func findPWMEnablePath(dir string) string {
 	if err != nil {
 		return ""
 	}
-	var matches []string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, "pwm") && strings.HasSuffix(name, "_enable") && !e.IsDir() {
-			matches = append(matches, filepath.Join(dir, name))
-		}
+	type pwmCandidate struct {
+		num  int
+		path string
 	}
-	sort.Strings(matches)
+	var matches []pwmCandidate
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		m := pwmEnableRegex.FindStringSubmatch(e.Name())
+		if len(m) != 2 {
+			continue
+		}
+		num, err := strconv.Atoi(m[1])
+		if err != nil || num <= 0 {
+			continue
+		}
+		matches = append(matches, pwmCandidate{num: num, path: filepath.Join(dir, e.Name())})
+	}
+	sort.Slice(matches, func(i, j int) bool { return matches[i].num < matches[j].num })
 	if len(matches) > 0 {
-		return matches[0]
+		return matches[0].path
 	}
 	return ""
 }
@@ -318,7 +331,7 @@ func readBestHwmonTemp(dir string, preferredLabels []string) (float64, bool) {
 		}
 		raw := readTrimmedFile(filepath.Join(dir, e.Name()))
 		milliC, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(milliC) || math.IsInf(milliC, 0) {
 			continue
 		}
 		tempC := math.Round((milliC/1000.0)*10.0) / 10.0

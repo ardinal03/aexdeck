@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 
@@ -42,13 +43,24 @@ func (b *DBusMPRISBackend) getConn() (*dbus.Conn, error) {
 	return conn, nil
 }
 
-func (b *DBusMPRISBackend) resetConn() {
+func (b *DBusMPRISBackend) resetConn(failed *dbus.Conn) {
 	b.mu.Lock()
-	if b.conn != nil {
+	if b.conn != nil && (failed == nil || b.conn == failed) {
 		_ = b.conn.Close()
 		b.conn = nil
 	}
 	b.mu.Unlock()
+}
+
+func (b *DBusMPRISBackend) Close() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.conn = nil
+	b.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
 }
 
 func (b *DBusMPRISBackend) ListPlayers(ctx context.Context) ([]string, error) {
@@ -60,7 +72,7 @@ func (b *DBusMPRISBackend) ListPlayers(ctx context.Context) ([]string, error) {
 	call := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.ListNames", 0)
 	if err := call.Store(&names); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return nil, fmt.Errorf("list dbus names: %w", err)
 	}
@@ -96,7 +108,7 @@ func (b *DBusMPRISBackend) GetPlayerSnapshot(ctx context.Context, busName string
 	var playerProps map[string]dbus.Variant
 	if err := obj.CallWithContext(ctx, dbusPropsIface+".GetAll", 0, mprisPlayIface).Store(&playerProps); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return MediaPlayerSnapshot{}, fmt.Errorf("get player properties for %s: %w", busName, err)
 	}
@@ -124,6 +136,9 @@ func (b *DBusMPRISBackend) GetPosition(ctx context.Context, busName string) (int
 	obj := conn.Object(busName, mprisObjectPath)
 	var posVariant dbus.Variant
 	if err := obj.CallWithContext(ctx, dbusPropsIface+".Get", 0, mprisPlayIface, "Position").Store(&posVariant); err != nil {
+		if !conn.Connected() {
+			b.resetConn(conn)
+		}
 		return 0, err
 	}
 	pos, ok := variantInt64(posVariant)
@@ -166,7 +181,7 @@ func (b *DBusMPRISBackend) callPlayerMethod(ctx context.Context, busName, method
 	call := obj.CallWithContext(ctx, mprisPlayIface+"."+method, 0, args...)
 	if call.Err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return call.Err
 	}
@@ -321,6 +336,9 @@ func anyInt64(raw interface{}) (int64, bool) {
 	case int:
 		return int64(val), true
 	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < float64(math.MinInt64) || val >= float64(math.MaxInt64) {
+			return 0, false
+		}
 		return int64(val), true
 	default:
 		return 0, false

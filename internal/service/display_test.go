@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -677,5 +678,37 @@ func TestDisplayControllerNightLightOverridePreservedOnFailureAndAutoRestored(t 
 	}
 	if _, err := os.Stat(overrideFile); !os.IsNotExist(err) {
 		t.Fatalf("expected override file removed after successful auto-restore")
+	}
+}
+
+func TestDisplaySanitizeNightLightScheduleAndRollback(t *testing.T) {
+	if _, ok := sanitizeNightLightSchedule(NightLightSchedule{From: math.NaN(), To: 6}); ok {
+		t.Fatalf("expected NaN From to be rejected")
+	}
+	if _, ok := sanitizeNightLightSchedule(NightLightSchedule{From: 20, To: math.Inf(1)}); ok {
+		t.Fatalf("expected Inf To to be rejected")
+	}
+	clamped, ok := sanitizeNightLightSchedule(NightLightSchedule{Automatic: false, From: -5, To: 30})
+	if !ok || clamped.From != 0 || clamped.To != 24 {
+		t.Fatalf("expected clamped [0,24], got %+v ok=%v", clamped, ok)
+	}
+
+	dir := t.TempDir()
+	sys := &fakeDisplaySystemBackend{
+		nightLight: NightLightSnapshot{
+			Supported: true,
+			Enabled:   false,
+			Schedule:  NightLightSchedule{Automatic: false, From: 21.0, To: 7.0},
+		},
+		setScheduleErr: errors.New("dbus schedule write failed"),
+	}
+	ctrl := NewDisplayController(sys, nil, dir, nil)
+	enable := true
+	if _, err := ctrl.SetNightLight(context.Background(), &enable, nil); err == nil {
+		t.Fatalf("expected SetNightLight to fail when SetNightLightSchedule fails")
+	}
+	overrideFile := filepath.Join(dir, nightLightOverrideFilename)
+	if _, err := os.Stat(overrideFile); !os.IsNotExist(err) {
+		t.Fatalf("expected override file rolled back on SetNightLightSchedule failure")
 	}
 }

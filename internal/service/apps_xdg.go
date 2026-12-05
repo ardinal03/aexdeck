@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -15,12 +16,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
-	gsettingsCmdTimeout  = 2 * time.Second
-	gioLaunchWaitTimeout = 2 * time.Second
-	selfDesktopID        = "ubuntu-control-panel.desktop"
+	gsettingsCmdTimeout        = 2 * time.Second
+	gioLaunchWaitTimeout       = 2 * time.Second
+	selfDesktopID              = "ubuntu-control-panel.desktop"
+	desktopEntryMaxReadBytes   = 1 << 20         // 1 MiB cap for .desktop & index.theme
+	appIconMaxRasterInputBytes = 4 * 1024 * 1024 // 4 MiB cap for raster icons
+	appIconMaxSVGInputBytes    = 1 * 1024 * 1024 // 1 MiB cap for SVG icons
+	appIconMaxCGOOutBytes      = 4 * 1024 * 1024 // 4 MiB cap on CGO PNG output
 )
 
 type xdgAppDir struct {
@@ -82,14 +88,13 @@ func startDetachedCommandWithWait(binary string, waitTimeout time.Duration, args
 		}
 		return err
 	}
+	if devNull != nil {
+		_ = devNull.Close()
+	}
 
 	waitCh := make(chan error, 1)
 	go func() {
-		waitErr := cmd.Wait()
-		if devNull != nil {
-			_ = devNull.Close()
-		}
-		waitCh <- waitErr
+		waitCh <- cmd.Wait()
 	}()
 
 	if waitTimeout <= 0 {
@@ -261,7 +266,7 @@ func (b *XDGAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopA
 				continue
 			}
 			desktopID := strings.ReplaceAll(filepath.ToSlash(rel), "/", "-")
-			if desktopID == "" || seenDesktopIDs[desktopID] {
+			if !isValidDesktopID(desktopID) || seenDesktopIDs[desktopID] {
 				continue
 			}
 
@@ -335,14 +340,14 @@ func (b *XDGAppsBackend) LaunchDesktopApp(_ context.Context, app DiscoveredDeskt
 	}
 
 	if gioPath, err := b.lookPathFn("gio"); err == nil && gioPath != "" {
-		if err := b.launchCmdFn(gioPath, "launch", app.DesktopFilePath); err == nil {
+		if err := b.launchCmdFn(gioPath, "launch", "--", app.DesktopFilePath); err == nil {
 			return nil
 		}
 	}
 
 	if gtkLaunchPath, err := b.lookPathFn("gtk-launch"); err == nil && gtkLaunchPath != "" {
 		target := strings.TrimSuffix(app.DesktopID, ".desktop")
-		return b.launchCmdFn(gtkLaunchPath, target)
+		return b.launchCmdFn(gtkLaunchPath, "--", target)
 	}
 
 	return fmt.Errorf("neither gio nor gtk-launch is available on host")
@@ -374,10 +379,18 @@ func parseDesktopEntryFile(path string) (parsedDesktopEntry, error) {
 	}
 	defer f.Close()
 
+	st, err := f.Stat()
+	if err != nil {
+		return parsedDesktopEntry{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return parsedDesktopEntry{}, fmt.Errorf("desktop entry is not a regular file")
+	}
+
 	var entry parsedDesktopEntry
 	inDesktopEntry := false
 
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(io.LimitReader(f, desktopEntryMaxReadBytes))
 	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -764,15 +777,27 @@ func (b *XDGAppsBackend) buildIconThemeChain(ctx context.Context) []string {
 }
 
 func readThemeInherits(theme string, baseDirs []string) []string {
+	if !isSafeSinglePathToken(theme) {
+		return nil
+	}
 	for _, base := range baseDirs {
 		idxPath := filepath.Join(base, theme, "index.theme")
+		if !isPathWithinDir(base, idxPath) {
+			continue
+		}
 		f, err := os.Open(idxPath)
 		if err != nil {
 			continue
 		}
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			_ = f.Close()
+			continue
+		}
 		var parents []string
 		inHeader := false
-		scanner := bufio.NewScanner(f)
+		scanner := bufio.NewScanner(io.LimitReader(f, desktopEntryMaxReadBytes))
+		scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" || strings.HasPrefix(line, "#") {
@@ -791,7 +816,7 @@ func readThemeInherits(theme string, baseDirs []string) []string {
 			if inHeader && strings.HasPrefix(line, "Inherits=") {
 				for _, item := range strings.Split(strings.TrimPrefix(line, "Inherits="), ",") {
 					p := strings.TrimSpace(item)
-					if p != "" {
+					if isSafeSinglePathToken(p) {
 						parents = append(parents, p)
 					}
 				}
@@ -837,7 +862,7 @@ func resolveIconPathAndID(iconName string, themeChain []string, iconBaseDirs []s
 		return resolvedIconMeta{}
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return resolvedIconMeta{}
 	}
 	id := computeIconID(path, info.ModTime().Unix(), info.Size())
@@ -853,17 +878,84 @@ func computeIconID(absPath string, mtimeUnix, sizeBytes int64) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func isSafeSinglePathToken(token string) bool {
+	if token == "" || token == "." || token == ".." || len(token) > 256 {
+		return false
+	}
+	if strings.HasPrefix(token, "-") || strings.Contains(token, "..") || strings.ContainsAny(token, "/\\\x00") {
+		return false
+	}
+	for _, r := range token {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPathWithinDir(baseDir, candidate string) bool {
+	cleanBase := filepath.Clean(baseDir)
+	cleanCandidate := filepath.Clean(candidate)
+	rel, err := filepath.Rel(cleanBase, cleanCandidate)
+	if err != nil || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func validateIconInputFile(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("empty icon path")
+	}
+	for _, r := range path {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("icon path contains control characters")
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("icon path is not a regular file")
+	}
+	size := info.Size()
+	if size <= 0 {
+		return fmt.Errorf("icon file is empty")
+	}
+	lower := strings.ToLower(path)
+	limit := int64(appIconMaxRasterInputBytes)
+	if strings.HasSuffix(lower, ".svg") || strings.HasSuffix(lower, ".svgz") {
+		limit = int64(appIconMaxSVGInputBytes)
+	}
+	if size > limit {
+		return fmt.Errorf("icon file size %d exceeds limit %d", size, limit)
+	}
+	return nil
+}
+
 func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []string) string {
 	iconName = strings.TrimSpace(iconName)
 	if iconName == "" {
 		return ""
 	}
+	for _, r := range iconName {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
 
 	// 1. Direct absolute path (e.g., Snap icons /snap/.../icon.png).
 	if filepath.IsAbs(iconName) {
-		if isReadableRegularFile(iconName) {
-			return iconName
+		clean := filepath.Clean(iconName)
+		if isReadableRegularFile(clean) {
+			return clean
 		}
+		return ""
+	}
+
+	// Non-absolute icon names must be a single safe path token (no traversal or separators).
+	if !isSafeSinglePathToken(iconName) {
 		return ""
 	}
 
@@ -875,11 +967,20 @@ func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []st
 			break
 		}
 	}
+	if !isSafeSinglePathToken(baseName) {
+		return ""
+	}
 
 	// 2. Search across icon theme hierarchy.
 	for _, theme := range themeChain {
+		if !isSafeSinglePathToken(theme) {
+			continue
+		}
 		for _, baseDir := range iconBaseDirs {
 			themeDir := filepath.Join(baseDir, theme)
+			if !isPathWithinDir(baseDir, themeDir) {
+				continue
+			}
 			if st, err := os.Stat(themeDir); err != nil || !st.IsDir() {
 				continue
 			}
@@ -888,7 +989,7 @@ func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []st
 					dir := filepath.Join(themeDir, sizeDir, ctxDir)
 					for _, ext := range preferredIconExts {
 						candidate := filepath.Join(dir, baseName+ext)
-						if isReadableRegularFile(candidate) {
+						if isPathWithinDir(baseDir, candidate) && isReadableRegularFile(candidate) {
 							return candidate
 						}
 					}
@@ -900,7 +1001,7 @@ func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []st
 					dir := filepath.Join(themeDir, ctxDir, sizeDir)
 					for _, ext := range preferredIconExts {
 						candidate := filepath.Join(dir, baseName+ext)
-						if isReadableRegularFile(candidate) {
+						if isPathWithinDir(baseDir, candidate) && isReadableRegularFile(candidate) {
 							return candidate
 						}
 					}
@@ -910,15 +1011,16 @@ func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []st
 	}
 
 	// 3. Fallback to /usr/share/pixmaps.
+	const pixmapsDir = "/usr/share/pixmaps"
 	for _, ext := range preferredIconExts {
-		candidate := filepath.Join("/usr/share/pixmaps", baseName+ext)
-		if isReadableRegularFile(candidate) {
+		candidate := filepath.Join(pixmapsDir, baseName+ext)
+		if isPathWithinDir(pixmapsDir, candidate) && isReadableRegularFile(candidate) {
 			return candidate
 		}
 	}
 	if baseName != iconName {
-		candidate := filepath.Join("/usr/share/pixmaps", iconName)
-		if isReadableRegularFile(candidate) {
+		candidate := filepath.Join(pixmapsDir, iconName)
+		if isPathWithinDir(pixmapsDir, candidate) && isReadableRegularFile(candidate) {
 			return candidate
 		}
 	}
@@ -927,6 +1029,5 @@ func resolveIconFilePath(iconName string, themeChain []string, iconBaseDirs []st
 }
 
 func isReadableRegularFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir() && info.Size() > 0
+	return validateIconInputFile(path) == nil
 }

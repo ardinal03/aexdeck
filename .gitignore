@@ -2,10 +2,10 @@
 # Ubuntu Control Panel - Root .gitignore
 # ==========================================
 
-# Task & AI Agent Artifacts
+# Task & AI Agent Artifacts (keep .agents/skills/ tracked in Git)
 .artifacts/
-.agents/
-/.agents/
+.agents/*
+!.agents/skills/
 .claude/
 
 # JetBrains IDEs (Android Studio / IntelliJ / GoLand)
@@ -89,6 +89,9 @@ captures/
 *.class
 *.keystore
 *.jks
+*.p12
+*.pfx
+keystore.properties
 
 # ------------------------------------------
 # Environment & Logs

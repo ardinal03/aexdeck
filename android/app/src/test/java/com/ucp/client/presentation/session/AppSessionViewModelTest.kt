@@ -15,6 +15,7 @@ import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
+import com.ucp.client.domain.repository.WebLinksRepository
 import com.ucp.client.domain.usecase.ConnectHostUseCase
 import com.ucp.client.domain.usecase.HandleHostWakeUseCase
 import com.ucp.client.domain.usecase.ObserveHostWakeRequestsUseCase
@@ -33,6 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -56,6 +58,7 @@ class AppSessionViewModelTest {
   private lateinit var connectionRepo: ConnectionRepository
   private lateinit var macroRepo: MacroRepository
   private lateinit var appsRepo: AppsRepository
+  private lateinit var webLinksRepo: WebLinksRepository
   private lateinit var prefsRepo: PreferencesRepository
   private lateinit var savedHostRepo: SavedHostRepository
   private lateinit var discoveryRepo: DiscoveryRepository
@@ -82,6 +85,7 @@ class AppSessionViewModelTest {
     connectionRepo = mockk(relaxed = true)
     macroRepo = mockk(relaxed = true)
     appsRepo = mockk(relaxed = true)
+    webLinksRepo = mockk(relaxed = true)
     prefsRepo = mockk(relaxed = true)
     savedHostRepo = mockk(relaxed = true)
     discoveryRepo = mockk(relaxed = true)
@@ -106,6 +110,7 @@ class AppSessionViewModelTest {
     connectionRepository = connectionRepo,
     macroRepository = macroRepo,
     appsRepository = appsRepo,
+    webLinksRepository = webLinksRepo,
     preferencesRepository = prefsRepo,
     savedHostRepository = savedHostRepo,
     observeHostWakeRequestsUseCase = ObserveHostWakeRequestsUseCase(discoveryRepo),
@@ -144,7 +149,7 @@ class AppSessionViewModelTest {
   }
 
   @Test
-  fun clearsAppsSessionCacheOnDisconnectErrorAndHostSwitch() = runTest(testDispatcher) {
+  fun clearsAppsAndWebSessionCachesOnDisconnectErrorAndHostSwitch() = runTest(testDispatcher) {
     val hostA = DiscoveredHost("host-a", "192.168.1.10", 18443, "udp", "Host A")
     val hostB = DiscoveredHost("host-b", "192.168.1.20", 18443, "udp", "Host B")
     connectionFlow.value = ConnectionState.Connected(hostA, "host-a")
@@ -152,20 +157,36 @@ class AppSessionViewModelTest {
     createViewModel()
     advanceUntilIdle()
     verify(exactly = 0) { appsRepo.clearSessionCache() }
+    verify(exactly = 0) { webLinksRepo.clearSessionCache() }
+    coVerify(exactly = 0) { macroRepo.refreshVolume() }
 
-    // Switching directly to a different host clears session cache.
+    // Switching directly to a different host clears session caches.
     connectionFlow.value = ConnectionState.Connected(hostB, "host-b")
     advanceUntilIdle()
     verify(exactly = 1) { appsRepo.clearSessionCache() }
+    verify(exactly = 1) { webLinksRepo.clearSessionCache() }
 
-    // Transitioning to Error clears session cache.
+    // Transitioning to Error clears session caches.
     connectionFlow.value = ConnectionState.Error("TLS dropped")
     advanceUntilIdle()
     verify(exactly = 2) { appsRepo.clearSessionCache() }
+    verify(exactly = 2) { webLinksRepo.clearSessionCache() }
 
-    // Transitioning to Disconnected clears session cache.
+    // Transitioning to Disconnected clears session caches.
     connectionFlow.value = ConnectionState.Disconnected
     advanceUntilIdle()
     verify(exactly = 3) { appsRepo.clearSessionCache() }
+    verify(exactly = 3) { webLinksRepo.clearSessionCache() }
+  }
+
+  @Test
+  fun wakeListenerFailureDoesNotCrashViewModel() = runTest(testDispatcher) {
+    every { discoveryRepo.observeHostWakeRequests(any()) } returns flow {
+      throw java.net.BindException("Address already in use")
+    }
+
+    createViewModel()
+    advanceUntilIdle()
+    // Should complete cleanly without propagating uncaught exception.
   }
 }

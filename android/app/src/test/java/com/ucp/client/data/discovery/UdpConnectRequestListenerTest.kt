@@ -6,6 +6,11 @@ import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.protocol.UcpProtocol
 import io.mockk.every
 import io.mockk.mockk
+import java.net.BindException
+import java.net.DatagramSocket
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -109,5 +114,32 @@ class UdpConnectRequestListenerTest {
 
     val boundaryPacket = signedPacket(timestampSec = nowSec - 30L, hostIp = "192.168.1.50")
     assertTrue(listener.verifyConnectRequest(boundaryPacket, "192.168.1.50", myDeviceId, nowMs = nowMs))
+  }
+
+  @Test
+  fun listenExitsGracefullyOnBindExceptionAndSecurityException() = runTest {
+    listener.bindRetryDelayMs = 1L
+
+    var bindAttempts = 0
+    listener.socketFactory = {
+      bindAttempts++
+      mockk<DatagramSocket>(relaxed = true).also { sock ->
+        every { sock.bind(any()) } throws BindException("Address already in use")
+      }
+    }
+    val bindResults = listener.listen(18444).toList()
+    assertTrue(bindResults.isEmpty())
+    assertEquals(UdpConnectRequestListener.MAX_BIND_ATTEMPTS, bindAttempts)
+
+    var secAttempts = 0
+    listener.socketFactory = {
+      secAttempts++
+      mockk<DatagramSocket>(relaxed = true).also { sock ->
+        every { sock.bind(any()) } throws SecurityException("Permission denied")
+      }
+    }
+    val secResults = listener.listen(18444).toList()
+    assertTrue(secResults.isEmpty())
+    assertEquals(1, secAttempts)
   }
 }

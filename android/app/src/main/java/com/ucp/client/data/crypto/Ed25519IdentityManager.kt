@@ -65,7 +65,7 @@ internal object AesGcmSecretCipher {
   private const val TRANSFORMATION = "AES/GCM/NoPadding"
   private const val TAG_LENGTH_BITS = 128
   private const val IV_LENGTH_BYTES = 12
-  private const val PREFIX_V1 = "v1:"
+  internal const val PREFIX_V1 = "v1:"
 
   fun encrypt(secretKey: SecretKey, plaintext: String, associatedData: String): String {
     val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -98,74 +98,111 @@ internal object AesGcmSecretCipher {
 internal interface SecretKeyValueStore {
   fun getString(key: String): String?
   fun putString(key: String, value: String)
+  fun remove(key: String)
 }
 
 internal class AndroidKeystoreSecretStore(
   private val context: Context,
 ) : SecretKeyValueStore {
   private val lock = Any()
-
-  private val secretKey: SecretKey? by lazy {
-    runCatching { loadOrCreateKeystoreKey() }
-      .onFailure { err ->
-        Timber.w(err, "Android Keystore unavailable; falling back to private SharedPreferences")
-      }
-      .getOrNull()
-  }
+  private var cachedSecretKey: SecretKey? = null
+  private var legacyMigrated: Boolean = false
 
   private val prefs: SharedPreferences by lazy {
-    val target = context.getSharedPreferences(KEYSTORE_PREFS_NAME, Context.MODE_PRIVATE)
-    migrateLegacyPlainPrefs(target)
-    target
+    context.getSharedPreferences(KEYSTORE_PREFS_NAME, Context.MODE_PRIVATE)
   }
 
   override fun getString(key: String): String? = synchronized(lock) {
+    ensureLegacyMigratedLocked()
     val raw = prefs.getString(key, null) ?: return@synchronized null
-    val keyObj = secretKey
-    if (keyObj != null && raw.startsWith("v1:")) {
+    if (raw.startsWith(AesGcmSecretCipher.PREFIX_V1)) {
+      val keyObj = requireKeystoreKeyLocked()
       return@synchronized AesGcmSecretCipher.decrypt(keyObj, raw, associatedData = key)
-    }
-    if (raw.startsWith("v1:")) {
-      Timber.w("Encrypted entry %s cannot be decrypted without Keystore key", key)
-      return@synchronized null
+        ?: run {
+          cachedSecretKey = null
+          throw IllegalStateException("Failed to decrypt Keystore entry: $key")
+        }
     }
     raw
   }
 
   override fun putString(key: String, value: String) = synchronized(lock) {
-    val keyObj = secretKey
-    val stored = if (keyObj != null) {
-      runCatching { AesGcmSecretCipher.encrypt(keyObj, value, associatedData = key) }
-        .onFailure { err -> Timber.w(err, "Keystore encryption failed for %s; storing privately", key) }
-        .getOrDefault(value)
-    } else {
-      value
+    ensureLegacyMigratedLocked()
+    val keyObj = requireKeystoreKeyLocked()
+    val encrypted = try {
+      AesGcmSecretCipher.encrypt(keyObj, value, associatedData = key)
+    } catch (e: Exception) {
+      cachedSecretKey = null
+      throw IllegalStateException("Android Keystore encryption failed for $key", e)
     }
-    prefs.edit().putString(key, stored).apply()
+    if (!prefs.edit().putString(key, encrypted).commit()) {
+      throw IllegalStateException("Failed to persist Keystore entry: $key")
+    }
   }
 
-  private fun migrateLegacyPlainPrefs(target: SharedPreferences) {
+  override fun remove(key: String) = synchronized(lock) {
+    ensureLegacyMigratedLocked()
+    if (!prefs.edit().remove(key).commit()) {
+      Timber.w("Failed to remove Keystore entry: %s", key)
+    }
+  }
+
+  private fun requireKeystoreKeyLocked(): SecretKey {
+    cachedSecretKey?.let { return it }
+    val loaded = try {
+      loadOrCreateKeystoreKey()
+    } catch (e: Exception) {
+      throw IllegalStateException("Android Keystore unavailable", e)
+    }
+    cachedSecretKey = loaded
+    return loaded
+  }
+
+  private fun ensureLegacyMigratedLocked() {
+    if (legacyMigrated) return
+    val target = prefs
     val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
     val legacyEntries = legacy.all
-    if (legacyEntries.isEmpty() || target.contains(KEY_PRIVATE_SEED)) return
+    if (legacyEntries.isEmpty()) {
+      legacyMigrated = true
+      return
+    }
 
-    val keyObj = secretKey
+    if (target.contains(KEY_PRIVATE_SEED)) {
+      if (legacy.edit().clear().commit()) {
+        legacyMigrated = true
+        Timber.i("Cleared residual legacy plaintext identity preferences")
+      }
+      return
+    }
+
+    val keyObj = runCatching { requireKeystoreKeyLocked() }.getOrElse { err ->
+      Timber.w(err, "Deferring legacy identity migration because Android Keystore is unavailable")
+      return
+    }
+
     val editor = target.edit()
     var migrated = 0
-    legacyEntries.forEach { (k, v) ->
+    for ((k, v) in legacyEntries) {
       if (v is String) {
-        val valueToStore = if (keyObj != null) {
-          runCatching { AesGcmSecretCipher.encrypt(keyObj, v, associatedData = k) }.getOrDefault(v)
-        } else {
-          v
+        val encrypted = runCatching {
+          AesGcmSecretCipher.encrypt(keyObj, v, associatedData = k)
+        }.getOrElse { err ->
+          cachedSecretKey = null
+          Timber.w(err, "Deferring legacy identity migration; encryption failed for %s", k)
+          return
         }
-        editor.putString(k, valueToStore)
+        editor.putString(k, encrypted)
         migrated++
       }
     }
     if (migrated > 0 && editor.commit()) {
-      legacy.edit().clear().apply()
+      if (legacy.edit().clear().commit()) {
+        legacyMigrated = true
+      }
       Timber.i("Migrated %d legacy identity entries to Android Keystore storage", migrated)
+    } else if (migrated == 0 && legacy.edit().clear().commit()) {
+      legacyMigrated = true
     }
   }
 
@@ -234,9 +271,18 @@ class Ed25519IdentityManager internal constructor(
     store.putString("$KEY_TRUSTED_HOST_PREFIX$cleanId", cleanPub)
   }
 
+  fun unpinHostPublicKey(hostId: String) {
+    val cleanId = hostId.trim()
+    if (cleanId.isEmpty()) return
+    store.remove("$KEY_TRUSTED_HOST_PREFIX$cleanId")
+  }
+
   private fun loadOrCreateSeed(): ByteArray = synchronized(lock) {
     val existing = store.getString(KEY_PRIVATE_SEED)
     if (existing != null) {
+      if (existing.startsWith(AesGcmSecretCipher.PREFIX_V1)) {
+        throw IllegalStateException("Encrypted identity seed could not be decrypted")
+      }
       val decoded = runCatching { Ed25519Crypto.decodeBase64(existing) }.getOrNull()
       if (decoded != null && decoded.size == 32) return@synchronized decoded
     }

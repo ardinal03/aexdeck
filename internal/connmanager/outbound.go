@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,25 @@ func (m *Manager) Dial(ttype transport.TransportType, address string, timeout ti
 	m.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("no dialer registered for transport %s", ttype)
+	}
+	return dialer.Dial(address, timeout)
+}
+
+func (m *Manager) dialContext(ctx context.Context, ttype transport.TransportType, address string, timeout time.Duration) (transport.Conn, error) {
+	m.mu.RLock()
+	dialer, ok := m.dialers[ttype]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("no dialer registered for transport %s", ttype)
+	}
+	if cd, ok := dialer.(transport.ContextDialer); ok {
+		dialCtx := ctx
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			dialCtx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		return cd.DialContext(dialCtx, address)
 	}
 	return dialer.Dial(address, timeout)
 }
@@ -218,7 +238,7 @@ func (m *Manager) tryOutboundConnect(
 				if ep.HostID == m.hostIdentity.ID {
 					continue
 				}
-				if ep.HostID != "" && ep.HostID != dev.ID {
+				if ep.HostID != dev.ID {
 					continue
 				}
 				candidates = append(candidates, ep)
@@ -243,9 +263,16 @@ func (m *Manager) tryOutboundConnect(
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, ctx.Err())
 			}
+			m.mu.RLock()
+			if existing, ok := m.activeSessions[dev.ID]; ok {
+				m.mu.RUnlock()
+				return existing, nil
+			}
+			m.mu.RUnlock()
+
 			address := net.JoinHostPort(endpoint.Address, fmt.Sprintf("%d", endpoint.Port))
 
-			conn, dialErr := m.Dial(ttype, address, timeout)
+			conn, dialErr := m.dialContext(ctx, ttype, address, timeout)
 			if dialErr != nil {
 				lastErr = dialErr
 				continue
@@ -262,12 +289,16 @@ func (m *Manager) tryOutboundConnect(
 				return nil, fmt.Errorf("could not connect to device %s: %w", dev.ID, ctx.Err())
 			}
 
-			_ = m.store.UpdateEndpoint(dev.ID, endpoint.Address, endpoint.Port, string(sess.ActiveTransport), endpoint.HostID)
-			if !m.registerSession(sess) {
-				return nil, fmt.Errorf("connection manager closed")
+			registered, startedNew := m.registerSessionIfAbsent(sess)
+			if registered == nil {
+				return nil, fmt.Errorf("connection manager closed or device trust revoked")
 			}
-			m.runSessionLoop(sess, true)
-			return sess, nil
+			if !startedNew {
+				return registered, nil
+			}
+			_ = m.store.UpdateEndpoint(dev.ID, endpoint.Address, endpoint.Port, string(registered.ActiveTransport), endpoint.HostID)
+			m.runSessionLoop(registered, true)
+			return registered, nil
 		}
 	}
 
@@ -282,6 +313,7 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
+	setConnMaxMessageSize(conn, transport.PreAuthMaxMessageSize)
 	setConnDeadline(conn, deadline)
 
 	authDone := make(chan struct{})
@@ -313,7 +345,7 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 	}
 	req.Signature = base64.StdEncoding.EncodeToString(identity.Sign(m.hostIdentity.PrivateKey, handshakeRequestSigningPayload(req)))
 	payload, _ := json.Marshal(req)
-	if err := conn.WriteMessage(mustMarshalMessage(transport.TypeHandshakeReq, payload)); err != nil {
+	if err := writeMessageWithDeadline(conn, mustMarshalMessage(transport.TypeHandshakeReq, payload), defaultWriteTimeout); err != nil {
 		return nil, err
 	}
 
@@ -336,8 +368,11 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 		return nil, errors.New("challenge timestamp outside acceptable window")
 	}
 
-	if challenge.ChallengeHex == "" {
-		return nil, errors.New("empty challenge nonce")
+	if len(challenge.ChallengeHex) != 64 {
+		return nil, errors.New("invalid challenge nonce length")
+	}
+	if _, err := hex.DecodeString(challenge.ChallengeHex); err != nil {
+		return nil, errors.New("invalid challenge nonce encoding")
 	}
 	if challenge.HostSignature == "" {
 		return nil, errors.New("missing remote host challenge signature")
@@ -353,7 +388,7 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 		ProtocolVersion: transport.ProtocolVersion,
 		SignatureBase64: base64.StdEncoding.EncodeToString(clientResponseSignature),
 	})
-	if err := conn.WriteMessage(mustMarshalMessage(transport.TypeChallengeResp, challengeResp)); err != nil {
+	if err := writeMessageWithDeadline(conn, mustMarshalMessage(transport.TypeChallengeResp, challengeResp), defaultWriteTimeout); err != nil {
 		return nil, err
 	}
 
@@ -400,6 +435,7 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 			return nil, ctx.Err()
 		}
 		setConnDeadline(conn, time.Time{})
+		setConnMaxMessageSize(conn, transport.MaxMessageSize)
 		return &Session{
 			DeviceID:        dev.ID,
 			DeviceName:      dev.Name,
@@ -415,9 +451,9 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 	case transport.StatusPendingApproval:
 		return nil, errors.New("remote device requires pairing approval")
 	case transport.StatusError:
-		return nil, fmt.Errorf("remote handshake error: %s", response.Error)
+		return nil, fmt.Errorf("remote handshake error: %s", sanitizeText(response.Error, maxRemoteErrorLen))
 	default:
-		return nil, fmt.Errorf("unknown handshake status: %s", response.Status)
+		return nil, fmt.Errorf("unknown handshake status: %s", sanitizeText(response.Status, 64))
 	}
 }
 

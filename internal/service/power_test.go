@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -302,5 +303,31 @@ func TestPowerController_ProfileFanAndActions(t *testing.T) {
 
 	if len(published) < 3 {
 		t.Fatalf("expected at least 3 power_state broadcasts, got %d", len(published))
+	}
+}
+
+func TestPowerHwmonNaNRejectionAndPWMNumericSort(t *testing.T) {
+	hwmonRoot := t.TempDir()
+	devDir := filepath.Join(hwmonRoot, "hwmon0")
+	writeHwmonFixtureFile(t, devDir, "name", "k10temp\n")
+	writeHwmonFixtureFile(t, devDir, "temp1_label", "Tctl\n")
+	// Inject NaN temperature value on temp1_input and valid value on temp2_input.
+	writeHwmonFixtureFile(t, devDir, "temp1_input", "NaN\n")
+	writeHwmonFixtureFile(t, devDir, "temp2_input", "52000\n")
+	writeHwmonFixtureFile(t, devDir, "pwm10_enable", "2\n")
+	writeHwmonFixtureFile(t, devDir, "pwm2_enable", "2\n")
+
+	backend := NewSysfsHwmonBackendWithRoot(hwmonRoot)
+	thermal := backend.ReadThermalState()
+	// Marshal must succeed (NaN temp1_input must be skipped) and temp2_input must be read.
+	if _, err := json.Marshal(thermal); err != nil {
+		t.Fatalf("expected thermal JSON marshal to succeed (no NaN), got %v", err)
+	}
+	if !thermal.Available || len(thermal.Sensors) != 1 || thermal.Sensors[0].TempC < 51 || thermal.Sensors[0].TempC > 53 {
+		t.Fatalf("expected valid temp2_input=52C, got %+v", thermal)
+	}
+	pwmPath := findPWMEnablePath(devDir)
+	if !strings.HasSuffix(pwmPath, "pwm2_enable") {
+		t.Fatalf("expected numeric sort to select pwm2_enable over pwm10_enable, got %q", pwmPath)
 	}
 }

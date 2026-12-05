@@ -2,7 +2,9 @@
 Description=Ubuntu Control Panel Desktop Daemon
 Documentation=https://github.com/ardinal03/ubuntu-control-panel
 PartOf=graphical-session.target
-After=graphical-session.target pipewire.service pulseaudio.service
+After=graphical-session.target pipewire.service pipewire-pulse.service pulseaudio.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -10,6 +12,7 @@ ExecStart=/usr/bin/ubuntu-control-panel
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target

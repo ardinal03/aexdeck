@@ -172,6 +172,7 @@ class MediaRepositoryImpl @Inject constructor(
 
   private val artworkCacheLock = Any()
   private val artworkCache = LinkedHashMap<String, MediaArtwork>(MAX_ARTWORK_CACHE_ENTRIES, 0.75f, true)
+  private var artworkCacheBytes: Long = 0L
 
   override suspend fun refreshMedia(): MacroResult =
     tlsClient.sendMacro(macroId = "media-get", action = "media_get")
@@ -221,8 +222,9 @@ class MediaRepositoryImpl @Inject constructor(
     if (!res.success || res.output.isBlank()) return null
 
     val dto = UcpProtocol.parseMediaArtworkJson(res.output) ?: return null
+    if (dto.dataBase64.length > MAX_ARTWORK_ENTRY_BYTES * 2) return null
     val bytes = runCatching { Base64.decode(dto.dataBase64) }.getOrNull() ?: return null
-    if (bytes.isEmpty()) return null
+    if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_ENTRY_BYTES) return null
 
     val artwork = MediaArtwork(
       artworkId = dto.artworkId.ifBlank { cleanId },
@@ -230,10 +232,23 @@ class MediaRepositoryImpl @Inject constructor(
       bytes = bytes,
     )
     synchronized(artworkCacheLock) {
-      artworkCache[cleanId] = artwork
-      while (artworkCache.size > MAX_ARTWORK_CACHE_ENTRIES) {
-        val eldest = artworkCache.entries.firstOrNull()?.key ?: break
-        artworkCache.remove(eldest)
+      val previous = artworkCache.put(cleanId, artwork)
+      if (previous != null) {
+        artworkCacheBytes -= previous.bytes.size.toLong()
+      }
+      artworkCacheBytes += bytes.size.toLong()
+      while (
+        artworkCache.size > MAX_ARTWORK_CACHE_ENTRIES ||
+        artworkCacheBytes > MAX_ARTWORK_CACHE_TOTAL_BYTES
+      ) {
+        val eldestKey = artworkCache.entries.firstOrNull()?.key ?: break
+        val removed = artworkCache.remove(eldestKey)
+        if (removed != null) {
+          artworkCacheBytes -= removed.bytes.size.toLong()
+        }
+      }
+      if (artworkCacheBytes < 0L) {
+        artworkCacheBytes = 0L
       }
     }
     return artwork
@@ -241,6 +256,8 @@ class MediaRepositoryImpl @Inject constructor(
 
   private companion object {
     const val MAX_ARTWORK_CACHE_ENTRIES = 24
+    const val MAX_ARTWORK_ENTRY_BYTES = 1 * 1024 * 1024
+    const val MAX_ARTWORK_CACHE_TOTAL_BYTES = 8L * 1024L * 1024L
   }
 }
 

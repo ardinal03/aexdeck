@@ -533,4 +533,56 @@ class UcpProtocolTest {
     assertEquals(2, parsed.thermal.sensors.size)
     assertEquals(45.6, parsed.thermal.sensors[0].tempC, 0.01)
   }
+
+  @Test
+  fun challengeHexValidationEnforcesStrict64HexChars() {
+    assertTrue(UcpProtocol.isValidChallengeHex("0123456789abcdef".repeat(4)))
+    assertTrue(UcpProtocol.isValidChallengeHex("0123456789ABCDEF".repeat(4)))
+    assertFalse(UcpProtocol.isValidChallengeHex(""))
+    assertFalse(UcpProtocol.isValidChallengeHex("deadbeef"))
+    assertFalse(UcpProtocol.isValidChallengeHex("a".repeat(63)))
+    assertFalse(UcpProtocol.isValidChallengeHex("a".repeat(65)))
+    assertFalse(UcpProtocol.isValidChallengeHex("z".repeat(64)))
+    assertFalse(UcpProtocol.isValidChallengeHex("ucp-1\n" + "a".repeat(58)))
+  }
+
+  @Test
+  fun mediaStateSanitizesArtworkUrlToStrictHttpsOnly() {
+    assertEquals(
+      "https://i.scdn.co/image/ab67616d0000b273",
+      UcpProtocol.sanitizeArtworkUrl("  https://i.scdn.co/image/ab67616d0000b273  "),
+    )
+    assertEquals(
+      "HTTPS://cdn.example.com/cover.jpg?size=large",
+      UcpProtocol.sanitizeArtworkUrl("HTTPS://cdn.example.com/cover.jpg?size=large"),
+    )
+
+    val rejected = listOf(
+      "",
+      "http://i.scdn.co/image/test.jpg",
+      "file:///etc/passwd",
+      "content://com.android.contacts/data/1",
+      "data:image/png;base64,iVBORw0KGgo=",
+      "https:///missing-host.jpg",
+      "https://example.com/space in url.jpg",
+      "https://example.com/newline\n.jpg",
+      "https://example.com/" + "a".repeat(UcpProtocol.MAX_ARTWORK_URL_LENGTH),
+    )
+    for (url in rejected) {
+      assertEquals("Expected '$url' to be rejected", "", UcpProtocol.sanitizeArtworkUrl(url))
+    }
+
+    val maliciousMediaJson = """
+      {
+        "available": true,
+        "has_active_player": true,
+        "title": "Track",
+        "artwork_id": "art-1",
+        "artwork_url": "file:///data/data/com.ucp.client/shared_prefs/ucp_identity_ks_v1.xml"
+      }
+    """.trimIndent()
+    val parsed = UcpProtocol.parseMediaStateJson(maliciousMediaJson)
+    assertNotNull(parsed)
+    assertEquals("", parsed!!.artworkUrl)
+  }
 }

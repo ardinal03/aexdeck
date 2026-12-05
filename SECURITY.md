@@ -11,6 +11,10 @@ Ubuntu Control Panel is designed for **local Wi-Fi/LAN control only** with no cl
   - Ubuntu Host: `0600` private files inside `0700` XDG data directory with strict permission rejection on load.
   - Android Client: Native Android Keystore AES-256-GCM encrypted key storage (`allowBackup="false"`).
 
+### Threat Model & Known Limitations
+
+- **TLS Channel Binding (`ucp-1`):** `ucp-1` provides mutual Ed25519 authentication and public-key pinning inside a self-signed TLS 1.2+ transport, without cryptographic TLS channel binding (e.g., binding the Ed25519 handshake signature to the TLS session/certificate). Consequently, while passive LAN eavesdroppers and unauthorized peers cannot impersonate a paired host or client, an active on-path LAN attacker capable of intercepting and terminating TLS during the handshake could relay authenticated frames between endpoints. Cryptographic TLS channel binding is planned for a future protocol revision (`ucp-2`).
+
 ## Supported Versions
 
 | Version | Supported |

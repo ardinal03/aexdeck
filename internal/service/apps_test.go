@@ -521,7 +521,7 @@ func TestXDGAppsBackendLaunchFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchDesktopApp fallback failed: %v", err)
 	}
-	if calledBin != "/usr/bin/gtk-launch" || len(calledArgs) != 1 || calledArgs[0] != "demo" {
+	if calledBin != "/usr/bin/gtk-launch" || len(calledArgs) != 2 || calledArgs[0] != "--" || calledArgs[1] != "demo" {
 		t.Fatalf("unexpected fallback call: bin=%q args=%v", calledBin, calledArgs)
 	}
 	if !strings.HasSuffix(desktopFile, ".desktop") {
@@ -581,5 +581,53 @@ func TestStartDetachedCommandWithWaitChecksExitCodeAndFallback(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 180*time.Millisecond {
 		t.Fatalf("expected return after waitTimeout, took %v", elapsed)
+	}
+}
+
+func TestIconTraversalDesktopIDAndInputValidation(t *testing.T) {
+	for _, badID := range []string{"-evil.desktop", "../etc/passwd.desktop", "foo/bar.desktop", "bad\x00.desktop", "bad\n.desktop"} {
+		if isValidDesktopID(badID) {
+			t.Fatalf("expected isValidDesktopID(%q) = false", badID)
+		}
+	}
+	if !isValidDesktopID("org.gnome.Terminal.desktop") {
+		t.Fatalf("expected valid desktop ID accepted")
+	}
+
+	tmp := t.TempDir()
+	// Create an index.theme outside base dir that traversal tries to reach.
+	outsideThemeDir := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(outsideThemeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideThemeDir, "index.theme"), []byte("[Icon Theme]\nInherits=hicolor\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	iconsBase := filepath.Join(tmp, "icons")
+	if err := os.MkdirAll(iconsBase, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := readThemeInherits("../outside", []string{iconsBase}); len(got) != 0 {
+		t.Fatalf("expected theme traversal rejected, got %v", got)
+	}
+	if got := resolveIconFilePath("../../outside/icon", []string{"hicolor"}, []string{iconsBase}); got != "" {
+		t.Fatalf("expected relative icon traversal rejected, got %q", got)
+	}
+
+	// Empty and oversized SVG input must be rejected by validateIconInputFile.
+	emptyIcon := filepath.Join(tmp, "empty.png")
+	if err := os.WriteFile(emptyIcon, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateIconInputFile(emptyIcon); err == nil {
+		t.Fatalf("expected empty icon file rejected")
+	}
+
+	bigSVG := filepath.Join(tmp, "big.svg")
+	if err := os.WriteFile(bigSVG, bytes.Repeat([]byte("a"), appIconMaxSVGInputBytes+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateIconInputFile(bigSVG); err == nil {
+		t.Fatalf("expected oversized SVG file rejected")
 	}
 }

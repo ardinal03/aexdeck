@@ -18,13 +18,16 @@ static void ucp_create(const char *id, uintptr_t menu) {
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 	ucp_indicator = app_indicator_new(id, "applications-system", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
 #pragma GCC diagnostic pop
-	app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_ACTIVE);
-	ucp_set_menu(ucp_indicator, menu);
+	if (ucp_indicator) {
+		app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_ACTIVE);
+		ucp_set_menu(ucp_indicator, menu);
+	}
 }
 
 static void ucp_destroy(void) {
 	if (ucp_indicator) {
 		app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_PASSIVE);
+		g_object_unref(ucp_indicator);
 		ucp_indicator = NULL;
 	}
 }
@@ -35,7 +38,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -53,10 +58,14 @@ type Desktop struct {
 	connectBtn    *gtk.Button
 	listStore     *gtk.ListStore
 	treeView      *gtk.TreeView
+	trayMenu      *gtk.Menu
 	connMgr       *connmanager.Manager
 	identityStore *identity.Store
 	onQuit        func()
 	once          sync.Once
+	quitting      atomic.Bool
+	ctx           context.Context
+	cancel        context.CancelFunc
 	connectMu     sync.Mutex
 	connectingID  string
 }
@@ -88,7 +97,7 @@ func OpenCurrent() {
 }
 
 func GetWindow() *gtk.Window {
-	if d := getCurrent(); d != nil {
+	if d := getCurrent(); d != nil && !d.quitting.Load() {
 		return d.window
 	}
 	return nil
@@ -113,15 +122,35 @@ func QuitCurrent() bool {
 }
 
 func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func()) {
-	gtk.Init(nil)
-	d := &Desktop{connMgr: connMgr, identityStore: identityStore, onQuit: onQuit}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 
-	d.createWindow()
+	gtk.Init(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Desktop{
+		connMgr:       connMgr,
+		identityStore: identityStore,
+		onQuit:        onQuit,
+		ctx:           ctx,
+		cancel:        cancel,
+	}
+
+	if err := d.createWindow(); err != nil {
+		log.Printf("Failed to create desktop window: %v", err)
+		d.quitting.Store(true)
+		cancel()
+		if onQuit != nil {
+			onQuit()
+		}
+		return
+	}
 	d.createTray(runtimeName)
 	d.RefreshDevices()
 
 	d.window.Connect("delete-event", func() bool {
-		d.window.Hide()
+		if !d.quitting.Load() && d.window != nil {
+			d.window.Hide()
+		}
 		return true
 	})
 
@@ -132,6 +161,8 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 	currentMu.Unlock()
 
 	defer func() {
+		d.quitting.Store(true)
+		cancel()
 		currentMu.Lock()
 		if current == d {
 			current = nil
@@ -146,16 +177,19 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 	gtk.Main()
 }
 
-func (d *Desktop) createWindow() {
+func (d *Desktop) createWindow() error {
 	window, err := gtk.WindowNew(gtk.WINDOW_TOPLEVEL)
 	if err != nil {
-		return
+		return fmt.Errorf("window init: %w", err)
 	}
 	window.SetTitle("Ubuntu Control Panel")
 	window.SetDefaultSize(680, 480)
 	d.window = window
 
-	mainBox, _ := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 10)
+	mainBox, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 10)
+	if err != nil {
+		return fmt.Errorf("main box init: %w", err)
+	}
 	mainBox.SetMarginStart(12)
 	mainBox.SetMarginEnd(12)
 	mainBox.SetMarginTop(12)
@@ -163,53 +197,95 @@ func (d *Desktop) createWindow() {
 	window.Add(mainBox)
 
 	// Status Header
-	statusFrame, _ := gtk.FrameNew("Host Status")
-	statusBox, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 10)
+	statusFrame, err := gtk.FrameNew("Host Status")
+	if err != nil {
+		return fmt.Errorf("status frame init: %w", err)
+	}
+	statusBox, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 10)
+	if err != nil {
+		return fmt.Errorf("status box init: %w", err)
+	}
 	statusBox.SetMarginStart(10)
 	statusBox.SetMarginEnd(10)
 	statusBox.SetMarginTop(8)
 	statusBox.SetMarginBottom(8)
 
-	d.statusLabel, _ = gtk.LabelNew("Status: Running | Waiting for Connection")
+	statusLabel, err := gtk.LabelNew("Status: Running | Waiting for Connection")
+	if err != nil {
+		return fmt.Errorf("status label init: %w", err)
+	}
+	d.statusLabel = statusLabel
 	statusBox.PackStart(d.statusLabel, false, false, 0)
 	statusFrame.Add(statusBox)
 	mainBox.PackStart(statusFrame, false, false, 0)
 
 	// Known Devices Section
-	devicesFrame, _ := gtk.FrameNew("Known & Trusted Devices")
-	devicesBox, _ := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 8)
+	devicesFrame, err := gtk.FrameNew("Known & Trusted Devices")
+	if err != nil {
+		return fmt.Errorf("devices frame init: %w", err)
+	}
+	devicesBox, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 8)
+	if err != nil {
+		return fmt.Errorf("devices box init: %w", err)
+	}
 	devicesBox.SetMarginStart(10)
 	devicesBox.SetMarginEnd(10)
 	devicesBox.SetMarginTop(8)
 	devicesBox.SetMarginBottom(8)
 
 	// ListStore columns: Name (string), ShortID (string), Status (string), Transport (string), FullID (string)
-	store, _ := gtk.ListStoreNew(glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING)
+	store, err := gtk.ListStoreNew(glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING)
+	if err != nil {
+		return fmt.Errorf("list store init: %w", err)
+	}
 	d.listStore = store
 
-	treeView, _ := gtk.TreeViewNewWithModel(store)
+	treeView, err := gtk.TreeViewNewWithModel(store)
+	if err != nil {
+		return fmt.Errorf("tree view init: %w", err)
+	}
 	d.treeView = treeView
-	d.setupColumns(treeView)
+	if err := d.setupColumns(treeView); err != nil {
+		return err
+	}
 
-	scroll, _ := gtk.ScrolledWindowNew(nil, nil)
+	scroll, err := gtk.ScrolledWindowNew(nil, nil)
+	if err != nil {
+		return fmt.Errorf("scrolled window init: %w", err)
+	}
 	scroll.SetPolicy(gtk.POLICY_AUTOMATIC, gtk.POLICY_AUTOMATIC)
 	scroll.Add(treeView)
 	devicesBox.PackStart(scroll, true, true, 0)
 
 	// Action buttons
-	btnBox, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	btnBox, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	if err != nil {
+		return fmt.Errorf("button box init: %w", err)
+	}
 
-	refreshBtn, _ := gtk.ButtonNewWithLabel("Refresh")
+	refreshBtn, err := gtk.ButtonNewWithLabel("Refresh")
+	if err != nil {
+		return fmt.Errorf("refresh button init: %w", err)
+	}
 	refreshBtn.Connect("clicked", d.RefreshDevices)
 
-	connectBtn, _ := gtk.ButtonNewWithLabel("Connect")
+	connectBtn, err := gtk.ButtonNewWithLabel("Connect")
+	if err != nil {
+		return fmt.Errorf("connect button init: %w", err)
+	}
 	connectBtn.Connect("clicked", d.onConnectSelected)
 	d.connectBtn = connectBtn
 
-	disconnectBtn, _ := gtk.ButtonNewWithLabel("Disconnect")
+	disconnectBtn, err := gtk.ButtonNewWithLabel("Disconnect")
+	if err != nil {
+		return fmt.Errorf("disconnect button init: %w", err)
+	}
 	disconnectBtn.Connect("clicked", d.onDisconnectSelected)
 
-	removeBtn, _ := gtk.ButtonNewWithLabel("Remove Device")
+	removeBtn, err := gtk.ButtonNewWithLabel("Remove Device")
+	if err != nil {
+		return fmt.Errorf("remove button init: %w", err)
+	}
 	removeBtn.Connect("clicked", d.onRemoveSelected)
 
 	btnBox.PackStart(refreshBtn, false, false, 0)
@@ -219,31 +295,46 @@ func (d *Desktop) createWindow() {
 
 	devicesBox.PackStart(btnBox, false, false, 0)
 
-	d.feedbackLabel, _ = gtk.LabelNew("")
+	feedbackLabel, err := gtk.LabelNew("")
+	if err != nil {
+		return fmt.Errorf("feedback label init: %w", err)
+	}
+	d.feedbackLabel = feedbackLabel
 	d.feedbackLabel.SetXAlign(0)
 	d.feedbackLabel.SetLineWrap(true)
 	devicesBox.PackStart(d.feedbackLabel, false, false, 0)
 
 	devicesFrame.Add(devicesBox)
 	mainBox.PackStart(devicesFrame, true, true, 0)
+	return nil
 }
 
-func (d *Desktop) setupColumns(tv *gtk.TreeView) {
+func (d *Desktop) setupColumns(tv *gtk.TreeView) error {
 	titles := []string{"Device Name", "Device ID", "Status", "Active Transport"}
 	for i, title := range titles {
-		renderer, _ := gtk.CellRendererTextNew()
-		col, _ := gtk.TreeViewColumnNewWithAttribute(title, renderer, "text", i)
+		renderer, err := gtk.CellRendererTextNew()
+		if err != nil {
+			return fmt.Errorf("cell renderer init: %w", err)
+		}
+		col, err := gtk.TreeViewColumnNewWithAttribute(title, renderer, "text", i)
+		if err != nil {
+			return fmt.Errorf("tree column %q init: %w", title, err)
+		}
 		col.SetResizable(true)
 		tv.AppendColumn(col)
 	}
+	return nil
 }
 
 func (d *Desktop) RefreshDevices() {
-	if d.listStore == nil {
+	if d.quitting.Load() || d.listStore == nil {
 		return
 	}
 
 	glib.IdleAdd(func() bool {
+		if d.quitting.Load() || d.listStore == nil {
+			return false
+		}
 		d.listStore.Clear()
 
 		if d.identityStore == nil {
@@ -279,18 +370,20 @@ func (d *Desktop) RefreshDevices() {
 			}
 
 			iter := d.listStore.Append()
-			_ = d.listStore.SetValue(iter, 0, dev.Name)
+			_ = d.listStore.SetValue(iter, 0, sanitizeDisplayName(dev.Name))
 			_ = d.listStore.SetValue(iter, 1, truncateID(dev.ID))
 			_ = d.listStore.SetValue(iter, 2, status)
 			_ = d.listStore.SetValue(iter, 3, transport)
 			_ = d.listStore.SetValue(iter, 4, dev.ID)
 		}
 
-		connectedCount := len(activeSessions)
-		if connectedCount > 0 {
-			d.statusLabel.SetText(fmt.Sprintf("Status: Running | Active Connections: %d", connectedCount))
-		} else {
-			d.statusLabel.SetText("Status: Running | Waiting for Connection")
+		if d.statusLabel != nil {
+			connectedCount := len(activeSessions)
+			if connectedCount > 0 {
+				d.statusLabel.SetText(fmt.Sprintf("Status: Running | Active Connections: %d", connectedCount))
+			} else {
+				d.statusLabel.SetText("Status: Running | Waiting for Connection")
+			}
 		}
 
 		return false
@@ -298,6 +391,9 @@ func (d *Desktop) RefreshDevices() {
 }
 
 func (d *Desktop) getSelectedDeviceID() string {
+	if d.quitting.Load() || d.treeView == nil || d.listStore == nil {
+		return ""
+	}
 	selection, err := d.treeView.GetSelection()
 	if err != nil {
 		return ""
@@ -318,39 +414,55 @@ func (d *Desktop) getSelectedDeviceID() string {
 }
 
 func (d *Desktop) setFeedback(msg string) {
-	if d.feedbackLabel == nil {
+	if d.quitting.Load() || d.feedbackLabel == nil {
 		return
 	}
 	d.feedbackLabel.SetText(msg)
 }
 
 func (d *Desktop) onDisconnectSelected() {
+	if d.quitting.Load() {
+		return
+	}
 	id := d.getSelectedDeviceID()
 	if id == "" {
 		d.setFeedback("Select a device to disconnect.")
 		return
 	}
 	if d.connMgr != nil {
-		_ = d.connMgr.DisconnectSession(id)
-		d.setFeedback("Disconnected selected device.")
+		if err := d.connMgr.DisconnectSession(id); err != nil {
+			d.setFeedback(fmt.Sprintf("Disconnect failed: %v", err))
+		} else {
+			d.setFeedback("Disconnected selected device.")
+		}
 		d.RefreshDevices()
 	}
 }
 
 func (d *Desktop) onRemoveSelected() {
+	if d.quitting.Load() {
+		return
+	}
 	id := d.getSelectedDeviceID()
 	if id == "" {
 		d.setFeedback("Select a device to remove.")
 		return
 	}
 	if d.connMgr != nil {
-		_ = d.connMgr.RemoveDevice(id)
-		d.setFeedback("Removed selected device.")
+		if err := d.connMgr.RemoveDevice(id); err != nil {
+			d.setFeedback(fmt.Sprintf("Remove failed: %v", err))
+		} else {
+			DismissPairingDialog(id)
+			d.setFeedback("Removed selected device.")
+		}
 		d.RefreshDevices()
 	}
 }
 
 func (d *Desktop) onConnectSelected() {
+	if d.quitting.Load() {
+		return
+	}
 	id := d.getSelectedDeviceID()
 	if id == "" {
 		d.setFeedback("Select a device to connect.")
@@ -363,7 +475,7 @@ func (d *Desktop) onConnectSelected() {
 	deviceName := truncateID(id)
 	if d.identityStore != nil {
 		if dev, ok := d.identityStore.Get(id); ok && dev.Name != "" {
-			deviceName = dev.Name
+			deviceName = sanitizeDisplayName(dev.Name)
 		}
 	}
 
@@ -383,8 +495,13 @@ func (d *Desktop) onConnectSelected() {
 
 	log.Printf("Initiating connect to device %s (%s)", deviceName, truncateID(id))
 
+	parentCtx := d.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		defer cancel()
 		sess, err := d.connMgr.ConnectDevice(ctx, id, 3*time.Second)
 
@@ -394,10 +511,18 @@ func (d *Desktop) onConnectSelected() {
 			log.Printf("Connect to device %s (%s) succeeded via %s", deviceName, truncateID(id), sess.ActiveTransport)
 		}
 
+		if d.quitting.Load() {
+			return
+		}
+
 		glib.IdleAdd(func() bool {
 			d.connectMu.Lock()
 			d.connectingID = ""
 			d.connectMu.Unlock()
+
+			if d.quitting.Load() {
+				return false
+			}
 
 			if d.connectBtn != nil {
 				d.connectBtn.SetSensitive(true)
@@ -414,10 +539,13 @@ func (d *Desktop) onConnectSelected() {
 }
 
 func (d *Desktop) Open() {
-	if d.window == nil {
+	if d.quitting.Load() || d.window == nil {
 		return
 	}
 	glib.IdleAdd(func() bool {
+		if d.quitting.Load() || d.window == nil {
+			return false
+		}
 		d.window.ShowAll()
 		d.window.Present()
 		return false
@@ -427,15 +555,26 @@ func (d *Desktop) Open() {
 func (d *Desktop) createTray(runtimeName string) {
 	menu, err := gtk.MenuNew()
 	if err != nil {
+		log.Printf("Failed to create tray menu: %v", err)
 		return
 	}
-	openItem, _ := gtk.MenuItemNewWithLabel("Open GUI")
-	quitItem, _ := gtk.MenuItemNewWithLabel("Quit")
+	openItem, err := gtk.MenuItemNewWithLabel("Open GUI")
+	if err != nil {
+		log.Printf("Failed to create tray open item: %v", err)
+		return
+	}
+	quitItem, err := gtk.MenuItemNewWithLabel("Quit")
+	if err != nil {
+		log.Printf("Failed to create tray quit item: %v", err)
+		return
+	}
 	openItem.Connect("activate", d.Open)
 	quitItem.Connect("activate", d.quit)
 	menu.Append(openItem)
 	menu.Append(quitItem)
 	menu.ShowAll()
+	// Retain trayMenu on Desktop so Go's GC cannot finalize the menu while AppIndicator holds its pointer.
+	d.trayMenu = menu
 
 	id := C.CString(runtimeName)
 	defer C.free(unsafe.Pointer(id))
@@ -444,9 +583,16 @@ func (d *Desktop) createTray(runtimeName string) {
 
 func (d *Desktop) quit() {
 	d.once.Do(func() {
+		d.quitting.Store(true)
+		if d.cancel != nil {
+			d.cancel()
+		}
+		dismissAllPairingDialogsOnGTKThread()
 		C.ucp_destroy()
+		d.trayMenu = nil
 		if d.window != nil {
 			d.window.Destroy()
+			d.window = nil
 		}
 		if d.onQuit != nil {
 			d.onQuit()
@@ -457,7 +603,7 @@ func (d *Desktop) quit() {
 
 // RefreshCurrent schedules a GTK thread-safe refresh.
 func RefreshCurrent() {
-	if d := getCurrent(); d != nil {
+	if d := getCurrent(); d != nil && !d.quitting.Load() {
 		d.RefreshDevices()
 	}
 }

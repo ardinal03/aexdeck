@@ -1,9 +1,13 @@
 package connmanager
 
 import (
+	"errors"
 	"log"
+	"net"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"ubuntu-control-panel/internal/discovery"
 	"ubuntu-control-panel/internal/identity"
@@ -11,11 +15,16 @@ import (
 )
 
 const (
-	defaultChallengeTTL      = 30 * time.Second
-	defaultPendingPairingTTL = 2 * time.Minute
-	defaultHandshakeTimeout  = 10 * time.Second
-	maxConcurrentHandshakes  = 16
-	maxPendingPairings       = 16
+	defaultChallengeTTL        = 30 * time.Second
+	defaultPendingPairingTTL   = 2 * time.Minute
+	defaultHandshakeTimeout    = 10 * time.Second
+	defaultWriteTimeout        = 5 * time.Second
+	expiryWriteTimeout         = 2 * time.Second
+	maxConcurrentHandshakes    = 16
+	maxPendingPairings         = 16
+	maxConcurrentSessionMacros = 4
+	maxDeviceNameLen           = 128
+	maxRemoteErrorLen          = 256
 )
 
 type PendingPairing struct {
@@ -149,13 +158,65 @@ func setConnDeadline(conn transport.Conn, t time.Time) {
 	}
 }
 
+func setConnMaxMessageSize(conn transport.Conn, limit uint32) {
+	if lim, ok := conn.(transport.MessageSizeLimiter); ok {
+		lim.SetMaxMessageSize(limit)
+	}
+}
+
+func writeMessageWithDeadline(conn transport.Conn, data []byte, timeout time.Duration) error {
+	if conn == nil {
+		return errors.New("connection is nil")
+	}
+	if rw, ok := conn.(transport.ReadWriteDeadlineConn); ok && timeout > 0 {
+		_ = rw.SetWriteDeadline(time.Now().Add(timeout))
+		defer func() {
+			_ = rw.SetWriteDeadline(time.Time{})
+		}()
+	}
+	return conn.WriteMessage(data)
+}
+
+func sanitizeText(s string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	count := 0
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func sanitizeDeviceName(name string) string {
+	cleaned := sanitizeText(name, maxDeviceNameLen)
+	if cleaned == "" && strings.TrimSpace(name) != "" {
+		return "Unknown Device"
+	}
+	return cleaned
+}
+
 // AddListener registers and starts accepting connections on a network transport listener.
 func (m *Manager) AddListener(l transport.Listener) {
+	if l == nil {
+		return
+	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = l.Close()
+		return
+	}
 	m.listeners = append(m.listeners, l)
+	m.wg.Add(1)
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.listenLoop(l)
@@ -163,6 +224,11 @@ func (m *Manager) AddListener(l transport.Listener) {
 }
 
 func (m *Manager) listenLoop(l transport.Listener) {
+	var backoff time.Duration
+	const (
+		minAcceptBackoff = 50 * time.Millisecond
+		maxAcceptBackoff = 1 * time.Second
+	)
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -170,20 +236,39 @@ func (m *Manager) listenLoop(l transport.Listener) {
 			case <-m.stopCh:
 				return
 			default:
-				log.Printf("[%s] Accept error: %v", l.TransportType(), err)
+			}
+			if errors.Is(err, net.ErrClosed) {
 				return
 			}
+			if backoff == 0 {
+				backoff = minAcceptBackoff
+			} else {
+				backoff *= 2
+				if backoff > maxAcceptBackoff {
+					backoff = maxAcceptBackoff
+				}
+			}
+			log.Printf("[%s] Transient accept error (retrying in %v): %v", l.TransportType(), backoff, err)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-m.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
 		}
+		backoff = 0
 
-		m.mu.RLock()
-		closed := m.closed
-		m.mu.RUnlock()
-		if closed {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
 			_ = conn.Close()
 			return
 		}
-
 		m.wg.Add(1)
+		m.mu.Unlock()
+
 		go func(c transport.Conn) {
 			defer m.wg.Done()
 			m.handleIncomingConn(c)

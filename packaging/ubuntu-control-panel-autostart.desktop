@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Ubuntu Control Panel
-Comment=Ubuntu System Control Panel
-Exec=/usr/bin/ubuntu-control-panel
-Terminal=false
-X-GNOME-Autostart-enabled=true
-StartupNotify=false
-

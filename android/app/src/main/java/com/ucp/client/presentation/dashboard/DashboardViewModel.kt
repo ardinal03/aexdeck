@@ -563,32 +563,36 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       _uiState.update { it.copy(executingTileId = tile.id) }
-      if (tile.isPinnedApp) {
-        val res = launchAppUseCase(tile.desktopId)
-        val message = when {
-          res.success -> "Launched ${tile.title}"
-          res.error.contains("not found", ignoreCase = true) ->
-            "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
-          else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
+      try {
+        if (tile.isPinnedApp) {
+          val res = launchAppUseCase(tile.desktopId)
+          val message = when {
+            res.success -> "Launched ${tile.title}"
+            res.error.contains("not found", ignoreCase = true) ->
+              "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
+            else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
+          }
+          bannerController.show(
+            message = message,
+            severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+          )
+          return@launch
         }
-        _uiState.update { it.copy(executingTileId = null) }
+
+        val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
         bannerController.show(
-          message = message,
+          message = if (res.success) {
+            "${tile.title} executed"
+          } else {
+            "${tile.title} failed: ${res.error}"
+          },
           severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
         )
-        return@launch
+      } finally {
+        _uiState.update { current ->
+          if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+        }
       }
-
-      val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
-      _uiState.update { it.copy(executingTileId = null) }
-      bannerController.show(
-        message = if (res.success) {
-          "${tile.title} executed"
-        } else {
-          "${tile.title} failed: ${res.error}"
-        },
-        severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
-      )
     }
   }
 

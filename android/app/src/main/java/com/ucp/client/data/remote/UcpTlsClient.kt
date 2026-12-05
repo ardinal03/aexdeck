@@ -161,6 +161,19 @@ class UcpTlsClient @Inject constructor(
       return@withContext false
     }
     try {
+      when (val current = _state.value) {
+        is ConnectionState.Connecting, is ConnectionState.PendingApproval -> return@withContext false
+        is ConnectionState.Connected -> {
+          if (current.hostId != host.hostId) return@withContext false
+          if (System.currentTimeMillis() - lastConnectedAtMs < WAKE_COOLDOWN_MS) {
+            return@withContext false
+          }
+          if (ping().isSuccess) {
+            return@withContext false
+          }
+        }
+        ConnectionState.Disconnected, is ConnectionState.Error -> Unit
+      }
       connectLocked(host)
       true
     } finally {
@@ -169,11 +182,11 @@ class UcpTlsClient @Inject constructor(
   }
 
   private fun connectLocked(host: DiscoveredHost) {
-    disconnectInternal(intentional = true)
+    disconnectInternal(intentional = true, updateStateOnClose = false)
     synchronized(socketStateLock) {
       intentionalDisconnect = false
+      _state.value = ConnectionState.Connecting(host)
     }
-    _state.value = ConnectionState.Connecting(host)
     Timber.d("Connecting TLS to %s:%d (%s)", host.address, host.tcpPort, host.name)
 
     try {
@@ -181,6 +194,7 @@ class UcpTlsClient @Inject constructor(
       val tlsSocket = openTlsSocket(host.address, host.tcpPort)
       val abortedAfterOpen = synchronized(socketStateLock) {
         if (intentionalDisconnect) {
+          _state.value = ConnectionState.Disconnected
           true
         } else {
           socket = tlsSocket
@@ -189,7 +203,6 @@ class UcpTlsClient @Inject constructor(
       }
       if (abortedAfterOpen) {
         runCatching { tlsSocket.close() }
-        _state.value = ConnectionState.Disconnected
         return
       }
 
@@ -220,13 +233,7 @@ class UcpTlsClient @Inject constructor(
         val err = chDto?.error?.takeIf { it.isNotBlank() } ?: "Expected challenge_req, got ${chEnv.type}"
         throw IOException(err)
       }
-      if (chDto.protocolVersion != UcpProtocol.VERSION) {
-        throw IOException("Unsupported challenge protocol version")
-      }
-      if (chDto.challengeHex.isBlank() || chDto.hostSignature.isBlank()) {
-        throw IOException("Missing challenge nonce or host signature")
-      }
-      validateTimestamp(chDto.timestamp, "challenge")
+      validateChallengeRequest(chDto)
 
       // 3. Send challenge_resp
       val challengeRespSig = Ed25519Crypto.encodeBase64(
@@ -268,11 +275,13 @@ class UcpTlsClient @Inject constructor(
     } catch (e: Exception) {
       val wasIntentional = intentionalDisconnect
       Timber.w(e, "TLS connect ended (intentional=%s)", wasIntentional)
-      disconnectInternal(intentional = wasIntentional)
-      _state.value = if (wasIntentional) {
-        ConnectionState.Disconnected
-      } else {
-        ConnectionState.Error(e.message ?: "Connection failed")
+      disconnectInternal(intentional = wasIntentional, updateStateOnClose = false)
+      synchronized(socketStateLock) {
+        _state.value = if (wasIntentional) {
+          ConnectionState.Disconnected
+        } else {
+          ConnectionState.Error(e.message ?: "Connection failed")
+        }
       }
     }
   }
@@ -306,8 +315,10 @@ class UcpTlsClient @Inject constructor(
     }
     if (!published) {
       runCatching { tlsSocket.close() }
-      if (_state.value !is ConnectionState.Connected) {
-        _state.value = ConnectionState.Disconnected
+      synchronized(socketStateLock) {
+        if (_state.value !is ConnectionState.Connected) {
+          _state.value = ConnectionState.Disconnected
+        }
       }
       return
     }
@@ -316,8 +327,7 @@ class UcpTlsClient @Inject constructor(
   }
 
   private fun startReaderLoop(tlsSocket: SSLSocket) {
-    readerJob?.cancel()
-    readerJob = clientScope.launch {
+    val job = clientScope.launch {
       var loopError: Throwable? = null
       try {
         while (socket === tlsSocket && !tlsSocket.isClosed) {
@@ -325,7 +335,10 @@ class UcpTlsClient @Inject constructor(
           val env = UcpProtocol.decodeEnvelope(frame)
           when (env.type) {
             UcpProtocol.TYPE_PONG -> {
-              pendingPong?.complete(Unit)
+              val pong = synchronized(socketStateLock) {
+                if (socket === tlsSocket) pendingPong else null
+              }
+              pong?.complete(Unit)
             }
             UcpProtocol.TYPE_MACRO_RESP -> {
               val dto = UcpProtocol.decodePayload<UcpProtocol.MacroCommandResponseDto>(env.payload)
@@ -335,14 +348,12 @@ class UcpTlsClient @Inject constructor(
                 error = dto?.error.orEmpty(),
               )
               if (result.success && result.output.isNotBlank()) {
-                UcpProtocol.parseVolumeStateJson(result.output)?.let(::publishVolumeDto)
-                UcpProtocol.parseMediaStateJson(result.output)?.let(::publishMediaDto)
-                UcpProtocol.parseDisplayStateJson(result.output)?.let(::publishDisplayDto)
-                UcpProtocol.parseBatteryStateJson(result.output)?.let(::publishBatteryDto)
-                UcpProtocol.parseAudioStateJson(result.output)?.let(::publishAudioDto)
-                UcpProtocol.parsePowerStateJson(result.output)?.let(::publishPowerDto)
+                publishMacroOutputState(result.output)
               }
-              pendingMacro?.complete(result)
+              val macro = synchronized(socketStateLock) {
+                if (socket === tlsSocket) pendingMacro else null
+              }
+              macro?.complete(result)
             }
             UcpProtocol.TYPE_VOLUME_STATE -> {
               UcpProtocol.parseVolumeState(env.payload)?.let(::publishVolumeDto)
@@ -367,9 +378,18 @@ class UcpTlsClient @Inject constructor(
       } catch (e: Exception) {
         loopError = e
       } finally {
+        var pongToFail: CompletableDeferred<Unit>? = null
+        var macroToFail: CompletableDeferred<MacroResult>? = null
         val wasActive = synchronized(socketStateLock) {
           if (socket === tlsSocket) {
             socket = null
+            pongToFail = pendingPong
+            pendingPong = null
+            macroToFail = pendingMacro
+            pendingMacro = null
+            if (_state.value is ConnectionState.Connected) {
+              _state.value = ConnectionState.Disconnected
+            }
             true
           } else {
             false
@@ -379,13 +399,37 @@ class UcpTlsClient @Inject constructor(
           Timber.d(loopError, "Session reader loop exited (active=%s)", wasActive)
         }
         if (wasActive) {
-          failPendingRequests(loopError ?: IOException("Connection closed"))
+          val cause = loopError ?: IOException("Connection closed")
+          pongToFail?.completeExceptionally(cause)
+          macroToFail?.completeExceptionally(cause)
           runCatching { tlsSocket.close() }
-          if (_state.value is ConnectionState.Connected) {
-            _state.value = ConnectionState.Disconnected
-          }
         }
       }
+    }
+    val previousJob = synchronized(socketStateLock) {
+      val prev = readerJob
+      if (socket === tlsSocket) {
+        readerJob = job
+      } else {
+        job.cancel()
+      }
+      prev
+    }
+    previousJob?.cancel()
+  }
+
+  private fun publishMacroOutputState(output: String) {
+    if (output.length > MAX_STATE_PAYLOAD_CHARS) return
+    val trimmed = output.trimStart()
+    if (!trimmed.startsWith('{')) return
+    val element = runCatching { UcpProtocol.json.parseToJsonElement(trimmed) }.getOrNull() ?: return
+    when {
+      UcpProtocol.parseVolumeState(element)?.let { publishVolumeDto(it); true } == true -> return
+      UcpProtocol.parseMediaState(element)?.let { publishMediaDto(it); true } == true -> return
+      UcpProtocol.parseDisplayState(element)?.let { publishDisplayDto(it); true } == true -> return
+      UcpProtocol.parseBatteryState(element)?.let { publishBatteryDto(it); true } == true -> return
+      UcpProtocol.parseAudioState(element)?.let { publishAudioDto(it); true } == true -> return
+      UcpProtocol.parsePowerState(element)?.let { publishPowerDto(it); true } == true -> return
     }
   }
 
@@ -417,7 +461,7 @@ class UcpTlsClient @Inject constructor(
       canGoPrevious = dto.canGoPrevious,
       canSeek = dto.canSeek,
       artworkId = dto.artworkId,
-      artworkUrl = dto.artworkUrl,
+      artworkUrl = UcpProtocol.sanitizeArtworkUrl(dto.artworkUrl),
       artworkInline = dto.artworkInline,
       players = dto.players.map { p ->
         MediaPlayerSummary(
@@ -592,14 +636,18 @@ class UcpTlsClient @Inject constructor(
 
   suspend fun disconnect() = withContext(Dispatchers.IO) {
     disconnectInternal(intentional = true)
-    _state.value = ConnectionState.Disconnected
   }
 
   suspend fun ping(): Result<Long> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
-      val s = socket ?: return@withLock Result.failure(IOException("Not connected"))
       val deferred = CompletableDeferred<Unit>()
-      pendingPong = deferred
+      val s = synchronized(socketStateLock) {
+        val current = socket ?: return@synchronized null
+        if (current.isClosed) return@synchronized null
+        pendingPong = deferred
+        current
+      } ?: return@withLock Result.failure(IOException("Not connected"))
+
       try {
         val startMs = System.currentTimeMillis()
         FrameCodec.writeFrame(s.outputStream, UcpProtocol.encodeEnvelope(UcpProtocol.TYPE_PING))
@@ -610,22 +658,20 @@ class UcpTlsClient @Inject constructor(
         }
         Result.success(System.currentTimeMillis() - startMs)
       } catch (e: TimeoutCancellationException) {
-        if (socket === s) {
-          disconnectInternal(intentional = false)
-          _state.value = ConnectionState.Disconnected
-        }
+        disconnectInternal(intentional = false, expectedSocket = s)
         Result.failure(e)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        if (e is IOException && socket === s) {
-          disconnectInternal(intentional = false)
-          _state.value = ConnectionState.Disconnected
+        if (e is IOException) {
+          disconnectInternal(intentional = false, expectedSocket = s)
         }
         Result.failure(e)
       } finally {
-        if (pendingPong === deferred) {
-          pendingPong = null
+        synchronized(socketStateLock) {
+          if (pendingPong === deferred) {
+            pendingPong = null
+          }
         }
       }
     }
@@ -637,9 +683,14 @@ class UcpTlsClient @Inject constructor(
     params: JsonElement? = null,
   ): MacroResult = withContext(Dispatchers.IO) {
     ioMutex.withLock {
-      val s = socket ?: return@withLock MacroResult(success = false, error = "Not connected")
       val deferred = CompletableDeferred<MacroResult>()
-      pendingMacro = deferred
+      val s = synchronized(socketStateLock) {
+        val current = socket ?: return@synchronized null
+        if (current.isClosed) return@synchronized null
+        pendingMacro = deferred
+        current
+      } ?: return@withLock MacroResult(success = false, error = "Not connected")
+
       try {
         val req = UcpProtocol.buildMacroCommand(
           macroId = macroId,
@@ -655,25 +706,36 @@ class UcpTlsClient @Inject constructor(
           }
         }
       } catch (e: TimeoutCancellationException) {
-        if (socket === s) {
-          disconnectInternal(intentional = false)
-          _state.value = ConnectionState.Disconnected
-        }
+        disconnectInternal(intentional = false, expectedSocket = s)
         MacroResult(success = false, error = e.message ?: "Macro dispatch timed out")
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        if (e is IOException && socket === s) {
-          disconnectInternal(intentional = false)
-          _state.value = ConnectionState.Disconnected
+        if (e is IOException) {
+          disconnectInternal(intentional = false, expectedSocket = s)
         }
         MacroResult(success = false, error = e.message ?: "Macro dispatch failed")
       } finally {
-        if (pendingMacro === deferred) {
-          pendingMacro = null
+        synchronized(socketStateLock) {
+          if (pendingMacro === deferred) {
+            pendingMacro = null
+          }
         }
       }
     }
+  }
+
+  internal fun validateChallengeRequest(chDto: UcpProtocol.ChallengeRequestDto) {
+    if (chDto.protocolVersion != UcpProtocol.VERSION) {
+      throw IOException("Unsupported challenge protocol version")
+    }
+    if (!UcpProtocol.isValidChallengeHex(chDto.challengeHex)) {
+      throw IOException("Invalid challenge nonce format")
+    }
+    if (chDto.hostSignature.isBlank()) {
+      throw IOException("Missing challenge host signature")
+    }
+    validateTimestamp(chDto.timestamp, "challenge")
   }
 
   private fun readAndVerifyHandshakeResponse(
@@ -805,28 +867,57 @@ class UcpTlsClient @Inject constructor(
     }
   }
 
-  private fun failPendingRequests(cause: Throwable) {
-    pendingPong?.completeExceptionally(cause)
-    pendingPong = null
-    pendingMacro?.completeExceptionally(cause)
-    pendingMacro = null
-  }
+  private fun disconnectInternal(
+    intentional: Boolean,
+    expectedSocket: SSLSocket? = null,
+    updateStateOnClose: Boolean = true,
+  ) {
+    var active: SSLSocket? = null
+    var connecting: SSLSocket? = null
+    var pongToFail: CompletableDeferred<Unit>? = null
+    var macroToFail: CompletableDeferred<MacroResult>? = null
+    var jobToCancel: Job? = null
 
-  private fun disconnectInternal(intentional: Boolean) {
-    val active: SSLSocket?
-    val connecting: SSLSocket?
     synchronized(socketStateLock) {
-      if (intentional) {
-        intentionalDisconnect = true
+      if (expectedSocket != null) {
+        if (socket !== expectedSocket) {
+          return
+        }
+        active = socket
+        socket = null
+        pongToFail = pendingPong
+        pendingPong = null
+        macroToFail = pendingMacro
+        pendingMacro = null
+        jobToCancel = readerJob
+        readerJob = null
+        if (updateStateOnClose && _state.value is ConnectionState.Connected) {
+          _state.value = ConnectionState.Disconnected
+        }
+      } else {
+        if (intentional) {
+          intentionalDisconnect = true
+        }
+        active = socket
+        socket = null
+        connecting = connectingSocket
+        connectingSocket = null
+        pongToFail = pendingPong
+        pendingPong = null
+        macroToFail = pendingMacro
+        pendingMacro = null
+        jobToCancel = readerJob
+        readerJob = null
+        if (updateStateOnClose) {
+          _state.value = ConnectionState.Disconnected
+        }
       }
-      active = socket
-      socket = null
-      connecting = connectingSocket
-      connectingSocket = null
     }
-    readerJob?.cancel()
-    readerJob = null
-    failPendingRequests(IOException("Disconnected"))
+
+    jobToCancel?.cancel()
+    val cause = IOException("Disconnected")
+    pongToFail?.completeExceptionally(cause)
+    macroToFail?.completeExceptionally(cause)
     runCatching { connecting?.close() }
     runCatching { active?.close() }
   }
@@ -845,5 +936,6 @@ class UcpTlsClient @Inject constructor(
     const val PENDING_APPROVAL_TIMEOUT_MS = 130_000
     const val COMMAND_TIMEOUT_MS = 20_000L
     const val WAKE_COOLDOWN_MS = 3_000L
+    const val MAX_STATE_PAYLOAD_CHARS = 256 * 1024
   }
 }

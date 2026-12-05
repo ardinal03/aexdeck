@@ -424,22 +424,22 @@ func parsePactlVolumePercent(channels map[string]pactlChannelVolumeJSON) int {
 }
 
 func (b *PactlAudioBackend) SetDefaultSink(ctx context.Context, sinkName string) error {
-	_, err := b.runCmdFn(ctx, "pactl", "set-default-sink", sinkName)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-default-sink", sinkName)
 	return err
 }
 
 func (b *PactlAudioBackend) MoveSinkInput(ctx context.Context, streamID int, sinkName string) error {
-	_, err := b.runCmdFn(ctx, "pactl", "move-sink-input", strconv.Itoa(streamID), sinkName)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "move-sink-input", strconv.Itoa(streamID), sinkName)
 	return err
 }
 
 func (b *PactlAudioBackend) SetDefaultSource(ctx context.Context, sourceName string) error {
-	_, err := b.runCmdFn(ctx, "pactl", "set-default-source", sourceName)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-default-source", sourceName)
 	return err
 }
 
 func (b *PactlAudioBackend) MoveSourceOutput(ctx context.Context, outputID int, sourceName string) error {
-	_, err := b.runCmdFn(ctx, "pactl", "move-source-output", strconv.Itoa(outputID), sourceName)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "move-source-output", strconv.Itoa(outputID), sourceName)
 	return err
 }
 
@@ -448,7 +448,7 @@ func (b *PactlAudioBackend) SetSourceVolume(ctx context.Context, sourceName stri
 	if target == "" {
 		target = "@DEFAULT_SOURCE@"
 	}
-	_, err := b.runCmdFn(ctx, "pactl", "set-source-volume", target, fmt.Sprintf("%d%%", clampVolume(percent)))
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-source-volume", target, fmt.Sprintf("%d%%", clampVolume(percent)))
 	return err
 }
 
@@ -461,12 +461,12 @@ func (b *PactlAudioBackend) SetSourceMute(ctx context.Context, sourceName string
 	if muted {
 		val = "1"
 	}
-	_, err := b.runCmdFn(ctx, "pactl", "set-source-mute", target, val)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-source-mute", target, val)
 	return err
 }
 
 func (b *PactlAudioBackend) SetSinkInputVolume(ctx context.Context, streamID int, percent int) error {
-	_, err := b.runCmdFn(ctx, "pactl", "set-sink-input-volume", strconv.Itoa(streamID), fmt.Sprintf("%d%%", clampVolume(percent)))
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-sink-input-volume", strconv.Itoa(streamID), fmt.Sprintf("%d%%", clampVolume(percent)))
 	return err
 }
 
@@ -475,12 +475,14 @@ func (b *PactlAudioBackend) SetSinkInputMute(ctx context.Context, streamID int, 
 	if muted {
 		val = "1"
 	}
-	_, err := b.runCmdFn(ctx, "pactl", "set-sink-input-mute", strconv.Itoa(streamID), val)
+	_, err := b.runCmdFn(ctx, "pactl", "--", "set-sink-input-mute", strconv.Itoa(streamID), val)
 	return err
 }
 
 func (b *PactlAudioBackend) Subscribe(ctx context.Context, onEvent func()) error {
-	cmd := newPactlCommand(ctx, "subscribe")
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := newPactlCommand(subCtx, "subscribe")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -490,6 +492,7 @@ func (b *PactlAudioBackend) Subscribe(ctx context.Context, onEvent func()) error
 	}
 
 	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	for scanner.Scan() {
 		line := strings.ToLower(scanner.Text())
 		if strings.Contains(line, " on sink") ||
@@ -500,6 +503,7 @@ func (b *PactlAudioBackend) Subscribe(ctx context.Context, onEvent func()) error
 		}
 	}
 
+	cancel()
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()

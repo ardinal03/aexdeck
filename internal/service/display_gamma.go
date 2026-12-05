@@ -103,7 +103,7 @@ func (b *DBusDisplayBackend) findOutputCrtc(ctx context.Context, connector strin
 	call := obj.CallWithContext(ctx, mutterDisplayIface+".GetResources", 0)
 	if err := call.Store(&serial, &crtcs, &outputs, &modes, &maxW, &maxH); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return 0, 0, fmt.Errorf("mutter GetResources: %w", err)
 	}
@@ -131,7 +131,7 @@ func (b *DBusDisplayBackend) getCrtcGamma(ctx context.Context, serial uint32, cr
 	call := obj.CallWithContext(ctx, mutterDisplayIface+".GetCrtcGamma", 0, serial, crtcID)
 	if err := call.Store(&r, &g, &bl); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return gammaLUT{}, fmt.Errorf("mutter GetCrtcGamma(%d): %w", crtcID, err)
 	}
@@ -150,7 +150,7 @@ func (b *DBusDisplayBackend) setCrtcGamma(ctx context.Context, serial uint32, cr
 	call := obj.CallWithContext(ctx, mutterDisplayIface+".SetCrtcGamma", 0, serial, crtcID, lut.R, lut.G, lut.B)
 	if call.Err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return fmt.Errorf("mutter SetCrtcGamma(%d): %w", crtcID, call.Err)
 	}

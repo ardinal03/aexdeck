@@ -12,6 +12,7 @@ Local-first Ubuntu 24.04+ GNOME desktop control daemon (**Go 1.24 + GTK3**) pair
 | Multi-monitor Display (Mutter/DDC/CI/gamma), Night Light, Battery (UPower/BlueZ/Galaxy Buds), Power/Thermal/Fan | [`docs/display-power-battery.md`](docs/display-power-battery.md) | `internal/service/{display*,battery*,power*}.go`, `android/.../presentation/{display,power,dashboard}/` |
 | Hybrid XDG App Launcher, native icons, Macro Deck pinning, Web Links & Chrome profiles | [`docs/apps-and-web-links.md`](docs/apps-and-web-links.md) | `internal/service/{apps*,web*}.go`, `android/.../presentation/{apps,web}/` |
 | Android client architecture (Hilt, Room, Keystore, FGS, Diagnostics) & Compose UI Design System | [`docs/android-ui-system.md`](docs/android-ui-system.md) | `android/app/src/main/java/com/ucp/client/{di,data,service,presentation/common,presentation/theme,presentation/dashboard,presentation/pairing}/` |
+| Full-stack security & reliability audit playbook (5-phase workflow, grep checks, invariants) | [`docs/audit-workflow.md`](docs/audit-workflow.md) | `.agents/skills/ucp-security-review/`, `.github/workflows/`, `packaging/`, `scripts/` |
 
 ## Build & Verification Commands
 

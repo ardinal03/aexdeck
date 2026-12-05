@@ -124,3 +124,43 @@ func TestFullMacroAllowlistPipelineE2E(t *testing.T) {
 		t.Fatalf("expected path traversal desktop_id to be rejected")
 	}
 }
+
+func TestMacroRequiredParamPresenceAndSeekBounds(t *testing.T) {
+	volCtrl := NewVolumeController(&fakeVolumeBackend{volume: 40}, nil)
+	mediaCtrl := NewMediaController(&fakeMediaBackend{}, nil)
+	dispCtrl := NewDisplayController(&fakeDisplaySystemBackend{}, nil, t.TempDir(), nil)
+	audioCtrl := NewAudioController(&fakeAudioBackend{}, nil)
+
+	ctrls := macroControllers{
+		volume:  volCtrl,
+		media:   mediaCtrl,
+		display: dispCtrl,
+		audio:   audioCtrl,
+	}
+
+	// Missing required numeric/bool fields must fail rather than defaulting to 0/false.
+	missingCases := []struct {
+		action string
+		params string
+	}{
+		{"volume_set", `{}`},
+		{"volume_set_mute", `{}`},
+		{"media_seek_relative", `{}`},
+		{"display_set_brightness", `{"display_id":"builtin:eDP-1"}`},
+		{"audio_set_mic_volume", `{}`},
+		{"audio_set_mic_mute", `{}`},
+		{"audio_set_app_volume", `{"stream_id":1}`},
+		{"audio_set_app_mute", `{"stream_id":1}`},
+		{"audio_move_app_sink", `{"sink_name":"usb_sink"}`},
+	}
+	for _, tc := range missingCases {
+		if _, err := executeMacroWithServices(tc.action, "m-req", json.RawMessage(tc.params), ctrls); err == nil {
+			t.Fatalf("expected %s with %s to fail due to missing required param", tc.action, tc.params)
+		}
+	}
+
+	// Out-of-bounds offset_us (> 24h) must fail.
+	if _, err := executeMacroWithServices("media_seek_relative", "m-seek-big", json.RawMessage(`{"offset_us":9999999999999}`), ctrls); err == nil {
+		t.Fatalf("expected excessive media_seek_relative offset_us to fail")
+	}
+}

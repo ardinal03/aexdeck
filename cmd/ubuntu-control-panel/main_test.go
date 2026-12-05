@@ -140,3 +140,68 @@ func TestRunDoctorMissingCriticalDeps(t *testing.T) {
 		t.Fatalf("expected [FAIL] markers in output:\n%s", buf.String())
 	}
 }
+
+func TestUfwAllowsPortsExactMatching(t *testing.T) {
+	cases := []struct {
+		name    string
+		out     string
+		wantTCP bool
+		wantUDP bool
+	}{
+		{
+			name:    "does not confuse 18443 with 8443 or DENY with ALLOW",
+			out:     "Status: active\n18443/tcp ALLOW IN Anywhere\n8443/tcp DENY IN Anywhere\n8444/udp ALLOW OUT Anywhere\n",
+			wantTCP: false,
+			wantUDP: false,
+		},
+		{
+			name:    "matches bare port and v6 ALLOW rules",
+			out:     "Status: active\n8443 ALLOW IN Anywhere\n8444/udp (v6) ALLOW Anywhere (v6)\n",
+			wantTCP: true,
+			wantUDP: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tcpOK, udpOK := ufwAllowsPorts(tc.out, 8443, 8444)
+			if tcpOK != tc.wantTCP || udpOK != tc.wantUDP {
+				t.Fatalf("ufwAllowsPorts() = (%v, %v), want (%v, %v)", tcpOK, udpOK, tc.wantTCP, tc.wantUDP)
+			}
+		})
+	}
+}
+
+func TestRotatingLogWriterRuntimeRotationAndSymlinkRejection(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "application.log")
+
+	rw, err := newRotatingLogWriter(logPath, 64)
+	if err != nil {
+		t.Fatalf("newRotatingLogWriter: %v", err)
+	}
+	if _, err := rw.Write(bytes.Repeat([]byte("a"), 50)); err != nil {
+		t.Fatalf("write 1: %v", err)
+	}
+	if _, err := rw.Write(bytes.Repeat([]byte("b"), 30)); err != nil {
+		t.Fatalf("write 2 (should rotate): %v", err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected runtime rotated backup .1: %v", err)
+	}
+
+	// Symlink target must be rejected via O_NOFOLLOW.
+	target := filepath.Join(dir, "outside.log")
+	if err := os.WriteFile(target, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	symLog := filepath.Join(dir, "sym.log")
+	if err := os.Symlink(target, symLog); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newRotatingLogWriter(symLog, 1024); err == nil {
+		t.Fatalf("expected newRotatingLogWriter to reject symlink log path")
+	}
+}

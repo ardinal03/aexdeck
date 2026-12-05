@@ -1,6 +1,7 @@
 package ip
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -24,7 +25,11 @@ func Listen(addr string, tlsConfig *tls.Config, ttype transport.TransportType) (
 	var err error
 
 	if tlsConfig != nil {
-		l, err = tls.Listen("tcp", addr, tlsConfig)
+		cfg := tlsConfig.Clone()
+		if cfg.MinVersion < tls.VersionTLS12 {
+			cfg.MinVersion = tls.VersionTLS12
+		}
+		l, err = tls.Listen("tcp", addr, cfg)
 	} else {
 		l, err = net.Listen("tcp", addr)
 	}
@@ -132,16 +137,33 @@ func NewDialer(tlsConfig *tls.Config, ttype transport.TransportType) *IPDialer {
 	if ttype == "" {
 		ttype = transport.TransportWiFi
 	}
-	return &IPDialer{tlsConfig: tlsConfig, transportType: ttype}
+	var cloned *tls.Config
+	if tlsConfig != nil {
+		cloned = tlsConfig.Clone()
+	}
+	return &IPDialer{tlsConfig: cloned, transportType: ttype}
 }
 
 func (d *IPDialer) Dial(address string, timeout time.Duration) (transport.Conn, error) {
-	dialer := &net.Dialer{Timeout: timeout}
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return d.DialContext(ctx, address)
+}
+
+func (d *IPDialer) DialContext(ctx context.Context, address string) (transport.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	netDialer := &net.Dialer{}
 	var raw net.Conn
 	var err error
 	if d.tlsConfig != nil {
 		config := d.tlsConfig.Clone()
-		if config.MinVersion == 0 {
+		if config.MinVersion < tls.VersionTLS12 {
 			config.MinVersion = tls.VersionTLS12
 		}
 		// Self-signed local peer certs provide transport confidentiality;
@@ -150,9 +172,13 @@ func (d *IPDialer) Dial(address string, timeout time.Duration) (transport.Conn, 
 			config.InsecureSkipVerify = true
 		}
 		config.ServerName = ""
-		raw, err = tls.DialWithDialer(dialer, "tcp", address, config)
+		tlsDialer := &tls.Dialer{
+			NetDialer: netDialer,
+			Config:    config,
+		}
+		raw, err = tlsDialer.DialContext(ctx, "tcp", address)
 	} else {
-		raw, err = dialer.Dial("tcp", address)
+		raw, err = netDialer.DialContext(ctx, "tcp", address)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("IP dial failed for %s: %w", address, err)

@@ -204,4 +204,69 @@ class PairingViewModelTest {
 
     coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.42", 8443) }
   }
+
+  @Test
+  fun connectManualResolvesSavedHostIdForMatchingEndpoint() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    savedHostsFlow.value = listOf(
+      SavedHost(
+        hostId = "pinned-host-id-123",
+        name = "Workstation",
+        address = "192.168.1.50",
+        tcpPort = 8443,
+        source = "udp",
+        lastConnectedAtMs = 1_000L,
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.updateManualAddress("192.168.1.50:8443")
+    assertTrue(vm.connectManual())
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) {
+      connectionRepo.connect(
+        DiscoveredHost(
+          hostId = "pinned-host-id-123",
+          address = "192.168.1.50",
+          tcpPort = 8443,
+          source = "manual",
+          name = "192.168.1.50",
+        ),
+      )
+    }
+  }
+
+  @Test
+  fun discoveredHostWithBlankHostIdInheritsSavedHostId() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    savedHostsFlow.value = listOf(
+      SavedHost(
+        hostId = "pinned-host-id-999",
+        name = "Studio PC",
+        address = "192.168.1.77",
+        tcpPort = 8443,
+        source = "udp",
+        lastConnectedAtMs = 2_000L,
+      ),
+    )
+    val blankDiscovered = DiscoveredHost(
+      hostId = "",
+      address = "192.168.1.77",
+      tcpPort = 8443,
+      source = "mdns",
+      name = "Studio PC",
+    )
+    coEvery { discoveryRepo.discoverHosts(8444, any()) } returns listOf(blankDiscovered)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    vm.discoverHosts()
+    advanceUntilIdle()
+
+    assertEquals(1, vm.uiState.value.hosts.size)
+    assertEquals("pinned-host-id-999", vm.uiState.value.hosts.single().hostId)
+  }
 }

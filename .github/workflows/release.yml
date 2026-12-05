@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
@@ -25,14 +25,17 @@ jobs:
     steps:
       - name: Compute unified SemVer and Android versionCode
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW="${{ inputs.version }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
           else
             RAW="${GITHUB_REF_NAME}"
           fi
           VERSION="${RAW#v}"
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "Invalid SemVer: $VERSION" >&2
             exit 1
           fi
@@ -105,7 +108,7 @@ jobs:
           UCP_KEYSTORE_BASE64: ${{ secrets.UCP_KEYSTORE_BASE64 }}
         run: |
           if [ -n "${UCP_KEYSTORE_BASE64:-}" ]; then
-            echo "$UCP_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ucp-release.jks"
+            (umask 077 && printf '%s' "$UCP_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ucp-release.jks")
             echo "keystore_path=$RUNNER_TEMP/ucp-release.jks" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
@@ -120,21 +123,30 @@ jobs:
           UCP_KEYSTORE_PASSWORD: ${{ secrets.UCP_KEYSTORE_PASSWORD }}
           UCP_KEY_ALIAS: ${{ secrets.UCP_KEY_ALIAS }}
           UCP_KEY_PASSWORD: ${{ secrets.UCP_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
         run: |
           ./gradlew assembleRelease \
-            -PucpVersionName="${{ needs.prepare.outputs.version }}" \
-            -PucpVersionCode="${{ needs.prepare.outputs.version_code }}" \
+            -PucpVersionName="$RELEASE_VERSION" \
+            -PucpVersionCode="$RELEASE_VERSION_CODE" \
             --no-daemon
 
+      - name: Clean up decoded release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ucp-release.jks"
+
       - name: Stage APK artifact
+        env:
+          RELEASE_SIGNED: ${{ steps.signing.outputs.signed }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           mkdir -p release-apk
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+          if [ "$RELEASE_SIGNED" = "true" ]; then
             cp android/app/build/outputs/apk/release/app-release.apk \
-              "release-apk/ubuntu-control-panel-android-v${{ needs.prepare.outputs.version }}.apk"
+              "release-apk/ubuntu-control-panel-android-v${RELEASE_VERSION}.apk"
           else
             cp android/app/build/outputs/apk/release/app-release-unsigned.apk \
-              "release-apk/ubuntu-control-panel-android-v${{ needs.prepare.outputs.version }}-unsigned.apk"
+              "release-apk/ubuntu-control-panel-android-v${RELEASE_VERSION}-unsigned.apk"
           fi
           ls -lh release-apk/
 
@@ -147,10 +159,10 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare, build-host, build-android]
     if: github.event_name == 'push'
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -159,7 +171,15 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum * > SHA256SUMS.txt
+          shopt -s nullglob
+          debs=(*.deb)
+          apks=(*.apk)
+          if [ "${#debs[@]}" -eq 0 ] || [ "${#apks[@]}" -eq 0 ]; then
+            echo "Expected both .deb and .apk artifacts in release-assets" >&2
+            ls -la >&2
+            exit 1
+          fi
+          sha256sum -- "${debs[@]}" "${apks[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release

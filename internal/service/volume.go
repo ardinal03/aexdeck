@@ -106,32 +106,44 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		}
 		if curVol != 0 {
 			if err := c.backend.SetVolume(ctx, 0); err != nil {
-				c.hasCachedState = false
+				unavail, changed, cb := c.markUnavailableLocked()
 				c.mu.Unlock()
-				return c.unavailableState(), fmt.Errorf("failed to set volume: %w", err)
+				if changed && cb != nil {
+					cb(unavail)
+				}
+				return unavail, fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
 		if !curMuted {
 			if err := c.backend.SetMute(ctx, true); err != nil {
-				c.hasCachedState = false
+				unavail, changed, cb := c.markUnavailableLocked()
 				c.mu.Unlock()
-				return c.unavailableState(), fmt.Errorf("failed to activate mute: %w", err)
+				if changed && cb != nil {
+					cb(unavail)
+				}
+				return unavail, fmt.Errorf("failed to activate mute: %w", err)
 			}
 		}
 	} else {
 		c.lastNonZeroVolume = clamped
 		if curMuted {
 			if err := c.backend.SetMute(ctx, false); err != nil {
-				c.hasCachedState = false
+				unavail, changed, cb := c.markUnavailableLocked()
 				c.mu.Unlock()
-				return c.unavailableState(), fmt.Errorf("failed to deactivate mute: %w", err)
+				if changed && cb != nil {
+					cb(unavail)
+				}
+				return unavail, fmt.Errorf("failed to deactivate mute: %w", err)
 			}
 		}
 		if curVol != clamped {
 			if err := c.backend.SetVolume(ctx, clamped); err != nil {
-				c.hasCachedState = false
+				unavail, changed, cb := c.markUnavailableLocked()
 				c.mu.Unlock()
-				return c.unavailableState(), fmt.Errorf("failed to set volume: %w", err)
+				if changed && cb != nil {
+					cb(unavail)
+				}
+				return unavail, fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
 	}
@@ -172,9 +184,12 @@ func (c *VolumeController) SetMute(ctx context.Context, targetMuted bool) (trans
 
 	next, err := c.applyMuteLocked(ctx, targetMuted, curVol, curMuted, sinkName)
 	if err != nil {
-		c.hasCachedState = false
+		unavail, changed, cb := c.markUnavailableLocked()
 		c.mu.Unlock()
-		return c.unavailableState(), err
+		if changed && cb != nil {
+			cb(unavail)
+		}
+		return unavail, err
 	}
 	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
 	changed := c.markPublishedLocked(next)
@@ -205,9 +220,12 @@ func (c *VolumeController) ToggleMute(ctx context.Context) (transport.VolumeStat
 
 	next, err := c.applyMuteLocked(ctx, !effectivelyMuted, curVol, curMuted, sinkName)
 	if err != nil {
-		c.hasCachedState = false
+		unavail, changed, cb := c.markUnavailableLocked()
 		c.mu.Unlock()
-		return c.unavailableState(), err
+		if changed && cb != nil {
+			cb(unavail)
+		}
+		return unavail, err
 	}
 	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
 	changed := c.markPublishedLocked(next)
@@ -304,6 +322,7 @@ func (c *VolumeController) StartWatcher(ctx context.Context) {
 		// Debounced sync consumer
 		go func() {
 			var timer *time.Timer
+			var timerC <-chan time.Time
 			for {
 				select {
 				case <-ctx.Done():
@@ -314,18 +333,22 @@ func (c *VolumeController) StartWatcher(ctx context.Context) {
 				case <-triggerCh:
 					if timer == nil {
 						timer = time.NewTimer(80 * time.Millisecond)
+						timerC = timer.C
 					} else {
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
 						timer.Reset(80 * time.Millisecond)
+						timerC = timer.C
 					}
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-						syncCtx, cancel := context.WithTimeout(ctx, volumeCmdTimeout)
-						c.SyncNow(syncCtx)
-						cancel()
-					}
+				case <-timerC:
+					timerC = nil
+					syncCtx, cancel := context.WithTimeout(ctx, volumeCmdTimeout)
+					c.SyncNow(syncCtx)
+					cancel()
 				}
 			}
 		}()
@@ -390,6 +413,13 @@ func (c *VolumeController) unavailableState() transport.VolumeStatePayload {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.unavailableStateLocked()
+}
+
+func (c *VolumeController) markUnavailableLocked() (transport.VolumeStatePayload, bool, func(transport.VolumeStatePayload)) {
+	c.hasCachedState = false
+	unavail := c.unavailableStateLocked()
+	changed := c.markPublishedLocked(unavail)
+	return unavail, changed, c.onChange
 }
 
 func (c *VolumeController) unavailableStateLocked() transport.VolumeStatePayload {
@@ -580,7 +610,9 @@ func (p *PactlBackend) SetMute(ctx context.Context, muted bool) error {
 }
 
 func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
-	cmd := newPactlCommand(ctx, "subscribe")
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := newPactlCommand(subCtx, "subscribe")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -589,6 +621,7 @@ func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
 		return err
 	}
 	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	for scanner.Scan() {
 		line := strings.ToLower(scanner.Text())
 		// React to sink changes (volume/mute) and server changes (default output device switch).
@@ -596,5 +629,13 @@ func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
 			onEvent()
 		}
 	}
-	return cmd.Wait()
+	cancel()
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if scanErr := scanner.Err(); scanErr != nil {
+		return scanErr
+	}
+	return waitErr
 }

@@ -18,15 +18,15 @@ func executeMacroWithVolume(action, macroID string, params json.RawMessage, volu
 }
 
 type volumeSetParams struct {
-	Volume int `json:"volume"`
+	Volume *int `json:"volume"`
 }
 
 type volumeSetMuteParams struct {
-	Muted bool `json:"muted"`
+	Muted *bool `json:"muted"`
 }
 
 type mediaSeekRelativeParams struct {
-	OffsetUs int64 `json:"offset_us"`
+	OffsetUs *int64 `json:"offset_us"`
 }
 
 type mediaSelectPlayerParams struct {
@@ -40,7 +40,7 @@ type mediaGetArtworkParams struct {
 type displaySetBrightnessParams struct {
 	DisplayID  string `json:"display_id"`
 	Target     string `json:"target"`
-	Brightness int    `json:"brightness"`
+	Brightness *int   `json:"brightness"`
 }
 
 type displaySetNightLightParams struct {
@@ -67,25 +67,25 @@ type audioSetDefaultSourceParams struct {
 }
 
 type audioSetMicVolumeParams struct {
-	Volume int `json:"volume"`
+	Volume *int `json:"volume"`
 }
 
 type audioSetMicMuteParams struct {
-	Muted bool `json:"muted"`
+	Muted *bool `json:"muted"`
 }
 
 type audioSetAppVolumeParams struct {
-	StreamID int `json:"stream_id"`
-	Volume   int `json:"volume"`
+	StreamID *int `json:"stream_id"`
+	Volume   *int `json:"volume"`
 }
 
 type audioSetAppMuteParams struct {
-	StreamID int  `json:"stream_id"`
-	Muted    bool `json:"muted"`
+	StreamID *int  `json:"stream_id"`
+	Muted    *bool `json:"muted"`
 }
 
 type audioMoveAppSinkParams struct {
-	StreamID int    `json:"stream_id"`
+	StreamID *int   `json:"stream_id"`
 	SinkName string `json:"sink_name"`
 }
 
@@ -191,7 +191,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid volume_set params: %w", err)
 		}
-		state, err := volumeCtrl.SetVolume(ctx, req.Volume)
+		if req.Volume == nil {
+			return "", fmt.Errorf("invalid volume_set params: volume is required")
+		}
+		state, err := volumeCtrl.SetVolume(ctx, *req.Volume)
 		if err != nil {
 			return "", err
 		}
@@ -223,7 +226,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid volume_set_mute params: %w", err)
 		}
-		state, err := volumeCtrl.SetMute(ctx, req.Muted)
+		if req.Muted == nil {
+			return "", fmt.Errorf("invalid volume_set_mute params: muted is required")
+		}
+		state, err := volumeCtrl.SetMute(ctx, *req.Muted)
 		if err != nil {
 			return "", err
 		}
@@ -294,7 +300,13 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid media_seek_relative params: %w", err)
 		}
-		state, err := mediaCtrl.SeekRelative(ctx, req.OffsetUs)
+		if req.OffsetUs == nil {
+			return "", fmt.Errorf("invalid media_seek_relative params: offset_us is required")
+		}
+		if *req.OffsetUs < -mediaMaxSeekOffsetUs || *req.OffsetUs > mediaMaxSeekOffsetUs {
+			return "", fmt.Errorf("invalid media_seek_relative params: offset_us out of bounds")
+		}
+		state, err := mediaCtrl.SeekRelative(ctx, *req.OffsetUs)
 		if err != nil {
 			return "", err
 		}
@@ -370,7 +382,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid display_set_brightness params: %w", err)
 		}
-		state, err := displayCtrl.SetBrightness(ctx, req.DisplayID, req.Target, req.Brightness)
+		if req.Brightness == nil {
+			return "", fmt.Errorf("invalid display_set_brightness params: brightness is required")
+		}
+		state, err := displayCtrl.SetBrightness(ctx, req.DisplayID, req.Target, *req.Brightness)
 		if err != nil {
 			return "", err
 		}
@@ -558,7 +573,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid audio_set_mic_volume params: %w", err)
 		}
-		state, err := audioCtrl.SetMicVolume(ctx, req.Volume)
+		if req.Volume == nil {
+			return "", fmt.Errorf("invalid audio_set_mic_volume params: volume is required")
+		}
+		state, err := audioCtrl.SetMicVolume(ctx, *req.Volume)
 		if err != nil {
 			return "", err
 		}
@@ -590,7 +608,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid audio_set_mic_mute params: %w", err)
 		}
-		state, err := audioCtrl.SetMicMute(ctx, req.Muted)
+		if req.Muted == nil {
+			return "", fmt.Errorf("invalid audio_set_mic_mute params: muted is required")
+		}
+		state, err := audioCtrl.SetMicMute(ctx, *req.Muted)
 		if err != nil {
 			return "", err
 		}
@@ -608,7 +629,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid audio_set_app_volume params: %w", err)
 		}
-		state, err := audioCtrl.SetAppVolume(ctx, req.StreamID, req.Volume)
+		if req.StreamID == nil || req.Volume == nil {
+			return "", fmt.Errorf("invalid audio_set_app_volume params: stream_id and volume are required")
+		}
+		state, err := audioCtrl.SetAppVolume(ctx, *req.StreamID, *req.Volume)
 		if err != nil {
 			return "", err
 		}
@@ -626,7 +650,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid audio_set_app_mute params: %w", err)
 		}
-		state, err := audioCtrl.SetAppMute(ctx, req.StreamID, req.Muted)
+		if req.StreamID == nil || req.Muted == nil {
+			return "", fmt.Errorf("invalid audio_set_app_mute params: stream_id and muted are required")
+		}
+		state, err := audioCtrl.SetAppMute(ctx, *req.StreamID, *req.Muted)
 		if err != nil {
 			return "", err
 		}
@@ -644,7 +671,10 @@ func executeMacroWithServices(
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid audio_move_app_sink params: %w", err)
 		}
-		state, err := audioCtrl.MoveAppSink(ctx, req.StreamID, req.SinkName)
+		if req.StreamID == nil {
+			return "", fmt.Errorf("invalid audio_move_app_sink params: stream_id is required")
+		}
+		state, err := audioCtrl.MoveAppSink(ctx, *req.StreamID, req.SinkName)
 		if err != nil {
 			return "", err
 		}

@@ -5,20 +5,73 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"ubuntu-control-panel/internal/transport"
 )
 
 func (m *Manager) registerSession(sess *Session) bool {
+	var replacedConn transport.Conn
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		_ = sess.Conn.Close()
 		return false
 	}
-	if existing, ok := m.activeSessions[sess.DeviceID]; ok {
-		_ = existing.Conn.Close()
+	dev, ok := m.store.Get(sess.DeviceID)
+	if !ok || !dev.Trusted || dev.PublicKeyBase64 != sess.PublicKeyBase64 {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return false
+	}
+	if existing, exists := m.activeSessions[sess.DeviceID]; exists {
+		existing.Reconnectable = false
+		replacedConn = existing.Conn
+	}
+	m.activeSessions[sess.DeviceID] = sess
+	waiters := m.sessionWaiters[sess.DeviceID]
+	delete(m.sessionWaiters, sess.DeviceID)
+	m.mu.Unlock()
+
+	if replacedConn != nil {
+		_ = replacedConn.Close()
+	}
+
+	for _, ch := range waiters {
+		select {
+		case ch <- sess:
+		default:
+		}
+	}
+
+	if m.callbacks.OnSessionStart != nil {
+		m.callbacks.OnSessionStart(sess)
+	}
+	return true
+}
+
+// registerSessionIfAbsent registers sess only if no active session already exists for sess.DeviceID.
+// Returns (existing, false) if an active session already exists (closing sess.Conn),
+// (sess, true) if sess was newly registered, or (nil, false) if the manager is closed or trust was revoked.
+func (m *Manager) registerSessionIfAbsent(sess *Session) (*Session, bool) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return nil, false
+	}
+	if existing, exists := m.activeSessions[sess.DeviceID]; exists {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return existing, false
+	}
+	dev, ok := m.store.Get(sess.DeviceID)
+	if !ok || !dev.Trusted || dev.PublicKeyBase64 != sess.PublicKeyBase64 {
+		m.mu.Unlock()
+		_ = sess.Conn.Close()
+		return nil, false
 	}
 	m.activeSessions[sess.DeviceID] = sess
 	waiters := m.sessionWaiters[sess.DeviceID]
@@ -35,7 +88,7 @@ func (m *Manager) registerSession(sess *Session) bool {
 	if m.callbacks.OnSessionStart != nil {
 		m.callbacks.OnSessionStart(sess)
 	}
-	return true
+	return sess, true
 }
 
 func (m *Manager) addSessionWaiter(deviceID string) chan *Session {
@@ -99,6 +152,9 @@ func (m *Manager) runSessionLoop(sess *Session, async bool) {
 }
 
 func (m *Manager) sessionLoop(sess *Session) {
+	macroSem := make(chan struct{}, maxConcurrentSessionMacros)
+	var macroWg sync.WaitGroup
+
 	defer func() {
 		m.mu.Lock()
 		current, ok := m.activeSessions[sess.DeviceID]
@@ -113,6 +169,8 @@ func (m *Manager) sessionLoop(sess *Session) {
 		m.mu.Unlock()
 
 		_ = sess.Conn.Close()
+		macroWg.Wait()
+
 		if !wasCurrent {
 			return
 		}
@@ -144,52 +202,100 @@ func (m *Manager) sessionLoop(sess *Session) {
 		switch msg.Type {
 		case transport.TypePing:
 			pongMsg, _ := json.Marshal(transport.Message{Type: transport.TypePong})
-			_ = sess.Conn.WriteMessage(pongMsg)
-
-		case transport.TypeMacroCmd:
-			var req transport.MacroCommandRequest
-			var resp *transport.MacroCommandResponse
-			if err := json.Unmarshal(msg.Payload, &req); err != nil {
-				resp = &transport.MacroCommandResponse{Success: false, Error: "invalid macro command payload"}
-			} else if m.callbacks.OnMacroCommand != nil {
-				out, err := m.callbacks.OnMacroCommand(sess.DeviceID, req)
-				if err != nil {
-					resp = &transport.MacroCommandResponse{Success: false, Error: err.Error()}
-				} else {
-					resp = out
-				}
-			} else {
-				resp = &transport.MacroCommandResponse{Success: false, Error: "no macro handler configured"}
+			if err := writeMessageWithDeadline(sess.Conn, pongMsg, defaultWriteTimeout); err != nil {
+				return
 			}
 
-			payload, _ := json.Marshal(resp)
-			respMsg, _ := json.Marshal(transport.Message{
-				Type:    transport.TypeMacroResp,
-				Payload: payload,
-			})
-			_ = sess.Conn.WriteMessage(respMsg)
+		case transport.TypeMacroCmd:
+			payloadCopy := append(json.RawMessage(nil), msg.Payload...)
+			select {
+			case macroSem <- struct{}{}:
+				macroWg.Add(1)
+				go func(rawPayload json.RawMessage) {
+					defer func() {
+						<-macroSem
+						macroWg.Done()
+					}()
+					var req transport.MacroCommandRequest
+					var resp *transport.MacroCommandResponse
+					if err := json.Unmarshal(rawPayload, &req); err != nil {
+						resp = &transport.MacroCommandResponse{Success: false, Error: "invalid macro command payload"}
+					} else if m.callbacks.OnMacroCommand != nil {
+						out, err := m.callbacks.OnMacroCommand(sess.DeviceID, req)
+						if err != nil {
+							resp = &transport.MacroCommandResponse{Success: false, Error: err.Error()}
+						} else if out == nil {
+							resp = &transport.MacroCommandResponse{Success: false, Error: "empty macro response"}
+						} else {
+							resp = out
+						}
+					} else {
+						resp = &transport.MacroCommandResponse{Success: false, Error: "no macro handler configured"}
+					}
+
+					payload, _ := json.Marshal(resp)
+					respMsg, _ := json.Marshal(transport.Message{
+						Type:    transport.TypeMacroResp,
+						Payload: payload,
+					})
+					if err := writeMessageWithDeadline(sess.Conn, respMsg, defaultWriteTimeout); err != nil {
+						_ = sess.Conn.Close()
+					}
+				}(payloadCopy)
+			default:
+				busyResp := &transport.MacroCommandResponse{Success: false, Error: "too many concurrent macro commands"}
+				payload, _ := json.Marshal(busyResp)
+				respMsg, _ := json.Marshal(transport.Message{
+					Type:    transport.TypeMacroResp,
+					Payload: payload,
+				})
+				if err := writeMessageWithDeadline(sess.Conn, respMsg, defaultWriteTimeout); err != nil {
+					return
+				}
+			}
 		}
 	}
 }
 
 // RemoveDevice revokes trust and closes active connection for a device.
 func (m *Manager) RemoveDevice(deviceID string) error {
+	if err := m.store.Remove(deviceID); err != nil {
+		return err
+	}
+
+	var activeSess *Session
+	var pendingConn transport.Conn
+
 	m.mu.Lock()
 	if sess, ok := m.activeSessions[deviceID]; ok {
 		delete(m.activeSessions, deviceID)
-		sess.Reconnectable = false
-		_ = sess.Conn.Close()
+		if sess != nil {
+			sess.Reconnectable = false
+			activeSess = sess
+		}
 	}
 	if pending, ok := m.pendingPairings[deviceID]; ok {
 		if pending.timer != nil {
 			pending.timer.Stop()
 		}
 		delete(m.pendingPairings, deviceID)
-		_ = pending.Conn.Close()
+		pendingConn = pending.Conn
 	}
 	m.mu.Unlock()
 
-	return m.store.Remove(deviceID)
+	if pendingConn != nil {
+		_ = pendingConn.Close()
+	}
+	if activeSess != nil {
+		if activeSess.Conn != nil {
+			_ = activeSess.Conn.Close()
+		}
+		if m.callbacks.OnSessionEnd != nil {
+			m.callbacks.OnSessionEnd(deviceID)
+		}
+	}
+
+	return nil
 }
 
 // DisconnectSession closes the active connection for a device without revoking trust.
@@ -205,8 +311,13 @@ func (m *Manager) DisconnectSession(deviceID string) error {
 	m.mu.Unlock()
 
 	if ok && sess != nil {
-		_ = sess.Conn.Close()
+		if sess.Conn != nil {
+			_ = sess.Conn.Close()
+		}
 		_ = m.store.UpdateTransport(deviceID, "none")
+		if m.callbacks.OnSessionEnd != nil {
+			m.callbacks.OnSessionEnd(deviceID)
+		}
 	}
 	return nil
 }
@@ -219,7 +330,11 @@ func (m *Manager) SendMessage(deviceID string, msgType string, payload any) erro
 	if !ok || sess == nil || sess.Conn == nil {
 		return fmt.Errorf("no active session for device %s", deviceID)
 	}
-	return writeEnvelope(sess.Conn, msgType, payload)
+	if err := writeEnvelopeWithDeadline(sess.Conn, msgType, payload, defaultWriteTimeout); err != nil {
+		_ = sess.Conn.Close()
+		return err
+	}
+	return nil
 }
 
 // BroadcastMessage sends an unsolicited protocol message to all active authenticated sessions.
@@ -240,17 +355,31 @@ func (m *Manager) BroadcastMessage(msgType string, payload any) {
 	if err != nil {
 		return
 	}
-	for _, s := range sessions {
-		_ = s.Conn.WriteMessage(data)
+	if len(sessions) == 1 {
+		if err := writeMessageWithDeadline(sessions[0].Conn, data, defaultWriteTimeout); err != nil {
+			_ = sessions[0].Conn.Close()
+		}
+		return
 	}
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Add(1)
+		go func(conn transport.Conn) {
+			defer wg.Done()
+			if err := writeMessageWithDeadline(conn, data, defaultWriteTimeout); err != nil {
+				_ = conn.Close()
+			}
+		}(s.Conn)
+	}
+	wg.Wait()
 }
 
-func writeEnvelope(conn transport.Conn, msgType string, payload any) error {
+func writeEnvelopeWithDeadline(conn transport.Conn, msgType string, payload any, timeout time.Duration) error {
 	data, err := marshalEnvelope(msgType, payload)
 	if err != nil {
 		return err
 	}
-	return conn.WriteMessage(data)
+	return writeMessageWithDeadline(conn, data, timeout)
 }
 
 func marshalEnvelope(msgType string, payload any) ([]byte, error) {

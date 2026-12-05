@@ -62,6 +62,9 @@ import (
 )
 
 func rasterizeIconFileToPNG(path string, maxSize int) ([]byte, error) {
+	if err := validateIconInputFile(path); err != nil {
+		return nil, fmt.Errorf("invalid icon input: %w", err)
+	}
 	if maxSize <= 0 {
 		maxSize = appIconTargetSize
 	}
@@ -88,6 +91,9 @@ func rasterizeIconFileToPNG(path string, maxSize int) ([]byte, error) {
 	}
 	if outBuf == nil || outLen == 0 {
 		return nil, fmt.Errorf("gdk-pixbuf returned empty PNG buffer")
+	}
+	if outLen > C.size_t(appIconMaxCGOOutBytes) {
+		return nil, fmt.Errorf("gdk-pixbuf output exceeds safe bound (%d bytes)", uint64(outLen))
 	}
 
 	return C.GoBytes(unsafe.Pointer(outBuf), C.int(outLen)), nil

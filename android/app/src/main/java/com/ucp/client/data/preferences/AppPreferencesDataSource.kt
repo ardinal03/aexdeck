@@ -2,35 +2,50 @@ package com.ucp.client.data.preferences
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ucp.client.BuildConfig
 import com.ucp.client.domain.model.AppPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
-private val Context.ucpDataStore: DataStore<Preferences> by preferencesDataStore(name = "ucp_settings")
+private val Context.ucpDataStore: DataStore<Preferences> by preferencesDataStore(
+  name = "ucp_settings",
+  corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 @Singleton
 class AppPreferencesDataSource @Inject constructor(
   @ApplicationContext private val context: Context,
 ) {
-  val preferencesFlow: Flow<AppPreferences> = context.ucpDataStore.data.map { prefs ->
-    AppPreferences(
-      devMode = prefs[KEY_DEV_MODE] ?: BuildConfig.DEBUG,
-      manualAddress = prefs[KEY_MANUAL_ADDRESS] ?: "",
-      linkDisplays = prefs[KEY_LINK_DISPLAYS] ?: true,
-      selectedChromeProfile = prefs[KEY_SELECTED_CHROME_PROFILE] ?: "",
-      lastWebOpenMode = prefs[KEY_LAST_WEB_OPEN_MODE] ?: "new_tab",
-      webLinksSeeded = prefs[KEY_WEB_LINKS_SEEDED] ?: false,
-    )
-  }
+  val preferencesFlow: Flow<AppPreferences> = context.ucpDataStore.data
+    .catch { err ->
+      if (err is IOException) {
+        emit(emptyPreferences())
+      } else {
+        throw err
+      }
+    }
+    .map { prefs ->
+      AppPreferences(
+        devMode = prefs[KEY_DEV_MODE] ?: BuildConfig.DEBUG,
+        manualAddress = prefs[KEY_MANUAL_ADDRESS] ?: "",
+        linkDisplays = prefs[KEY_LINK_DISPLAYS] ?: true,
+        selectedChromeProfile = prefs[KEY_SELECTED_CHROME_PROFILE] ?: "",
+        lastWebOpenMode = prefs[KEY_LAST_WEB_OPEN_MODE] ?: "new_tab",
+        webLinksSeeded = prefs[KEY_WEB_LINKS_SEEDED] ?: false,
+      )
+    }
 
   suspend fun setDevMode(enabled: Boolean) {
     context.ucpDataStore.edit { it[KEY_DEV_MODE] = enabled }

@@ -59,8 +59,7 @@ func NewDDCUtilBackend() *DDCUtilBackend {
 		targets:  make(map[string]ddcTarget),
 		lookPath: exec.LookPath,
 		runCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, name, args...)
-			return cmd.CombinedOutput()
+			return newCommandWithCLocale(ctx, name, args...).CombinedOutput()
 		},
 		checkI2CAccess: probeI2CDeviceAccess,
 	}
@@ -100,11 +99,15 @@ func (b *DDCUtilBackend) DetectExternal(
 		return buildUnavailableExternalDisplays(monitors, DisplayUnavailableI2CPermission), nil
 	}
 
-	detectCtx, cancel := context.WithTimeout(ctx, ddcDetectTimeout)
 	b.cmdMu.Lock()
+	if ctx.Err() != nil {
+		b.cmdMu.Unlock()
+		return nil, ctx.Err()
+	}
+	detectCtx, cancel := context.WithTimeout(ctx, ddcDetectTimeout)
 	out, err := b.runCmd(detectCtx, "ddcutil", "detect")
-	b.cmdMu.Unlock()
 	cancel()
+	b.cmdMu.Unlock()
 
 	outStr := string(out)
 	detected := parseDDCUtilDetect(outStr)
@@ -178,10 +181,12 @@ func (b *DDCUtilBackend) SetExternalBrightness(ctx context.Context, displayID st
 	}
 	raw := percentToRaw(percent, 0, maxVal)
 
-	setCtx, cancel := context.WithTimeout(ctx, ddcSetTimeout)
-	defer cancel()
-
 	b.cmdMu.Lock()
+	if ctx.Err() != nil {
+		b.cmdMu.Unlock()
+		return ctx.Err()
+	}
+	setCtx, cancel := context.WithTimeout(ctx, ddcSetTimeout)
 	out, err := b.runCmd(
 		setCtx,
 		"ddcutil",
@@ -189,6 +194,7 @@ func (b *DDCUtilBackend) SetExternalBrightness(ctx context.Context, displayID st
 		"setvcp", "10", strconv.Itoa(raw),
 		"--noverify",
 	)
+	cancel()
 	b.cmdMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("ddcutil setvcp bus %d -> %d failed: %w (%s)", target.Bus, raw, err, strings.TrimSpace(string(out)))
@@ -197,10 +203,12 @@ func (b *DDCUtilBackend) SetExternalBrightness(ctx context.Context, displayID st
 }
 
 func (b *DDCUtilBackend) readBrightnessVCP(ctx context.Context, bus int) (int, int, string, error) {
-	getCtx, cancel := context.WithTimeout(ctx, ddcGetTimeout)
-	defer cancel()
-
 	b.cmdMu.Lock()
+	if ctx.Err() != nil {
+		b.cmdMu.Unlock()
+		return 0, 0, "", ctx.Err()
+	}
+	getCtx, cancel := context.WithTimeout(ctx, ddcGetTimeout)
 	out, err := b.runCmd(
 		getCtx,
 		"ddcutil",
@@ -208,6 +216,7 @@ func (b *DDCUtilBackend) readBrightnessVCP(ctx context.Context, bus int) (int, i
 		"getvcp", "10",
 		"--brief",
 	)
+	cancel()
 	b.cmdMu.Unlock()
 
 	outStr := string(out)

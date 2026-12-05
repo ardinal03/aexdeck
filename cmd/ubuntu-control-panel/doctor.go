@@ -310,13 +310,12 @@ func checkFirewall(deps doctorDeps, tcpPort, udpPort int) doctorCheck {
 			Detail: "ufw inactive",
 		}
 	}
-	tcpOK := strings.Contains(out, fmt.Sprintf("%d/tcp", tcpPort)) || strings.Contains(out, fmt.Sprintf("%d ", tcpPort))
-	udpOK := strings.Contains(out, fmt.Sprintf("%d/udp", udpPort)) || strings.Contains(out, fmt.Sprintf("%d ", udpPort))
+	tcpOK, udpOK := ufwAllowsPorts(out, tcpPort, udpPort)
 	if tcpOK && udpOK {
 		return doctorCheck{
 			Name:   "Firewall (UFW)",
 			Status: statusOK,
-			Detail: fmt.Sprintf("ufw active with rules mentioning %d/tcp and %d/udp", tcpPort, udpPort),
+			Detail: fmt.Sprintf("ufw active with rules allowing %d/tcp and %d/udp", tcpPort, udpPort),
 		}
 	}
 	return doctorCheck{
@@ -325,4 +324,39 @@ func checkFirewall(deps doctorDeps, tcpPort, udpPort int) doctorCheck {
 		Detail: "ufw active; verify LAN rules for Ubuntu Control Panel ports",
 		Hint:   fmt.Sprintf("Allow with: sudo ufw allow %d/tcp && sudo ufw allow %d/udp", tcpPort, udpPort),
 	}
+}
+
+func ufwAllowsPorts(statusOutput string, tcpPort, udpPort int) (tcpOK bool, udpOK bool) {
+	tcpWithProto := fmt.Sprintf("%d/tcp", tcpPort)
+	tcpBare := fmt.Sprintf("%d", tcpPort)
+	udpWithProto := fmt.Sprintf("%d/udp", udpPort)
+	udpBare := fmt.Sprintf("%d", udpPort)
+
+	for _, line := range strings.Split(statusOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		portToken := strings.ToLower(fields[0])
+		actionIdx := 1
+		if strings.EqualFold(fields[1], "(v6)") {
+			actionIdx = 2
+		}
+		if actionIdx >= len(fields) {
+			continue
+		}
+		if !strings.EqualFold(fields[actionIdx], "ALLOW") {
+			continue
+		}
+		if actionIdx+1 < len(fields) && strings.EqualFold(fields[actionIdx+1], "OUT") {
+			continue
+		}
+		if portToken == tcpWithProto || portToken == tcpBare {
+			tcpOK = true
+		}
+		if portToken == udpWithProto || portToken == udpBare {
+			udpOK = true
+		}
+	}
+	return tcpOK, udpOK
 }

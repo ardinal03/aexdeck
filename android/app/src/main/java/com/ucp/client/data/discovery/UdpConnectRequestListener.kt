@@ -2,12 +2,12 @@ package com.ucp.client.data.discovery
 
 import android.content.Context
 import android.net.wifi.WifiManager
-import android.util.Log
 import com.ucp.client.data.crypto.Ed25519Crypto
 import com.ucp.client.data.crypto.Ed25519IdentityManager
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.DiscoveredHost
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -15,12 +15,15 @@ import java.net.SocketTimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
+import timber.log.Timber
 
 @Singleton
 class UdpConnectRequestListener @Inject constructor(
@@ -29,6 +32,8 @@ class UdpConnectRequestListener @Inject constructor(
 ) {
   private val seenLock = Any()
   private val seenWakePackets = LinkedHashMap<String, Long>(MAX_SEEN_WAKE_ENTRIES + 1, 0.75f, false)
+  internal var socketFactory: () -> DatagramSocket = { DatagramSocket(null) }
+  internal var bindRetryDelayMs: Long = BIND_RETRY_BASE_DELAY_MS
 
   fun listen(udpPort: Int): Flow<DiscoveredHost> = flow {
     val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -39,12 +44,7 @@ class UdpConnectRequestListener @Inject constructor(
 
     var socket: DatagramSocket? = null
     try {
-      socket = DatagramSocket(null).apply {
-        reuseAddress = true
-        broadcast = true
-        soTimeout = SOCKET_POLL_TIMEOUT_MS
-        bind(InetSocketAddress(udpPort))
-      }
+      socket = bindSocketWithRetry(udpPort) ?: return@flow
 
       val buffer = ByteArray(2048)
       val myDeviceId = identityManager.getIdentity().deviceId
@@ -60,11 +60,16 @@ class UdpConnectRequestListener @Inject constructor(
           val req = UcpProtocol.parseConnectRequest(data) ?: continue
 
           if (!verifyConnectRequest(req, sourceAddress, myDeviceId)) {
-            Log.d(TAG, "Ignored connect_req from $sourceAddress (verification failed)")
+            Timber.d("Ignored connect_req from %s (verification failed)", sourceAddress)
             continue
           }
 
-          Log.i(TAG, "Verified connect_req from $sourceAddress:${req.tcpPort} (host=${req.hostId.take(12)})")
+          Timber.i(
+            "Verified connect_req from %s:%d (host=%s)",
+            sourceAddress,
+            req.tcpPort,
+            req.hostId.take(12),
+          )
           emit(
             DiscoveredHost(
               hostId = req.hostId,
@@ -76,8 +81,10 @@ class UdpConnectRequestListener @Inject constructor(
           )
         } catch (_: SocketTimeoutException) {
           // Poll loop to check coroutine cancellation
-        } catch (_: Exception) {
-          // Ignore malformed or transient receive errors
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Timber.d(e, "Ignored malformed or transient wake packet error")
         }
       }
     } finally {
@@ -85,6 +92,45 @@ class UdpConnectRequestListener @Inject constructor(
       runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
     }
   }.flowOn(Dispatchers.IO)
+
+  private suspend fun bindSocketWithRetry(udpPort: Int): DatagramSocket? {
+    var delayMs = bindRetryDelayMs
+    repeat(MAX_BIND_ATTEMPTS) { attempt ->
+      if (!currentCoroutineContext().isActive) return null
+      var candidate: DatagramSocket? = null
+      try {
+        candidate = socketFactory().apply {
+          reuseAddress = true
+          broadcast = true
+          soTimeout = SOCKET_POLL_TIMEOUT_MS
+          bind(InetSocketAddress(udpPort))
+        }
+        return candidate
+      } catch (e: CancellationException) {
+        runCatching { candidate?.close() }
+        throw e
+      } catch (e: IOException) {
+        runCatching { candidate?.close() }
+        Timber.w(
+          e,
+          "UDP wake listener bind failed on port %d (attempt %d/%d)",
+          udpPort,
+          attempt + 1,
+          MAX_BIND_ATTEMPTS,
+        )
+      } catch (e: SecurityException) {
+        runCatching { candidate?.close() }
+        Timber.w(e, "UDP wake listener bind denied on port %d", udpPort)
+        return null
+      }
+      if (attempt + 1 < MAX_BIND_ATTEMPTS) {
+        delay(delayMs)
+        delayMs = (delayMs * 2L).coerceAtMost(BIND_RETRY_MAX_DELAY_MS)
+      }
+    }
+    Timber.w("UDP wake listener giving up after %d failed bind attempts on port %d", MAX_BIND_ATTEMPTS, udpPort)
+    return null
+  }
 
   internal fun verifyConnectRequest(
     req: UcpProtocol.ConnectRequestPacket,
@@ -137,10 +183,12 @@ class UdpConnectRequestListener @Inject constructor(
   }
 
   internal companion object {
-    const val TAG = "UcpWake"
     const val SOCKET_POLL_TIMEOUT_MS = 1_000
     const val WAKE_TIMESTAMP_WINDOW_SECONDS = 30L
     const val REPLAY_CACHE_TTL_MS = 120_000L
     const val MAX_SEEN_WAKE_ENTRIES = 64
+    const val MAX_BIND_ATTEMPTS = 5
+    const val BIND_RETRY_BASE_DELAY_MS = 250L
+    const val BIND_RETRY_MAX_DELAY_MS = 2_000L
   }
 }

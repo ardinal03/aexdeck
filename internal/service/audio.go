@@ -48,11 +48,14 @@ type AudioBackend interface {
 // AudioController manages PipeWire/PulseAudio output switching, microphone control,
 // and per-application volume mixing with event-driven real-time synchronization.
 type AudioController struct {
+	opMu              sync.Mutex
 	mu                sync.Mutex
 	backend           AudioBackend
 	onChange          func(transport.AudioStatePayload)
 	lastNonZeroMicVol int
 	hasCached         bool
+	refreshSeq        uint64
+	appliedSeq        uint64
 	cachedSnap        AudioSnapshot
 	cachedPayload     transport.AudioStatePayload
 	lastPublishedJSON string
@@ -81,10 +84,21 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 	if c.backend == nil {
 		return unavailableAudioState()
 	}
+	c.mu.Lock()
+	c.refreshSeq++
+	gen := c.refreshSeq
+	c.mu.Unlock()
+
 	snap, err := c.backend.GetSnapshot(ctx)
 	if err != nil {
 		unavail := unavailableAudioState()
 		c.mu.Lock()
+		if gen < c.appliedSeq {
+			out := cloneAudioState(c.cachedPayload)
+			c.mu.Unlock()
+			return out
+		}
+		c.appliedSeq = gen
 		c.hasCached = false
 		c.cachedPayload = unavail
 		c.mu.Unlock()
@@ -93,6 +107,12 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 	}
 
 	c.mu.Lock()
+	if gen < c.appliedSeq {
+		out := cloneAudioState(c.cachedPayload)
+		c.mu.Unlock()
+		return out
+	}
+	c.appliedSeq = gen
 	if snap.MicAvailable && snap.MicVolume > 0 {
 		c.lastNonZeroMicVol = clampVolume(snap.MicVolume)
 	}
@@ -113,12 +133,15 @@ func (c *AudioController) SetDefaultSink(ctx context.Context, sinkName string, m
 		return c.GetState(ctx), fmt.Errorf("sink_name is required")
 	}
 
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	if !hasSink(snap.Sinks, target) {
-		return c.Refresh(ctx), fmt.Errorf("audio output %q is not available", target)
+		return c.GetState(ctx), fmt.Errorf("audio output %q is not available", target)
 	}
 
 	if err := c.backend.SetDefaultSink(ctx, target); err != nil {
@@ -142,12 +165,15 @@ func (c *AudioController) SetDefaultSource(ctx context.Context, sourceName strin
 		return c.GetState(ctx), fmt.Errorf("source_name is required")
 	}
 
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	if !hasSource(snap.Sources, target) {
-		return c.Refresh(ctx), fmt.Errorf("audio input %q is not available", target)
+		return c.GetState(ctx), fmt.Errorf("audio input %q is not available", target)
 	}
 
 	if err := c.backend.SetDefaultSource(ctx, target); err != nil {
@@ -165,12 +191,16 @@ func (c *AudioController) SetDefaultSource(ctx context.Context, sourceName strin
 
 func (c *AudioController) SetMicVolume(ctx context.Context, requested int) (transport.AudioStatePayload, error) {
 	clamped := clampVolume(requested)
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	if !snap.MicAvailable || strings.TrimSpace(snap.DefaultSourceName) == "" {
-		return c.Refresh(ctx), fmt.Errorf("no microphone available")
+		return c.GetState(ctx), fmt.Errorf("no microphone available")
 	}
 	targetSource := snap.DefaultSourceName
 
@@ -206,12 +236,31 @@ func (c *AudioController) SetMicVolume(ctx context.Context, requested int) (tran
 }
 
 func (c *AudioController) SetMicMute(ctx context.Context, muted bool) (transport.AudioStatePayload, error) {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
+	return c.setMicMuteWithSnapLocked(ctx, snap, muted)
+}
+
+func (c *AudioController) ToggleMicMute(ctx context.Context) (transport.AudioStatePayload, error) {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
+	snap, err := c.ensureFreshSnapshot(ctx)
+	if err != nil {
+		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
+	}
+	effectivelyMuted := snap.MicMuted || snap.MicVolume == 0
+	return c.setMicMuteWithSnapLocked(ctx, snap, !effectivelyMuted)
+}
+
+func (c *AudioController) setMicMuteWithSnapLocked(ctx context.Context, snap AudioSnapshot, muted bool) (transport.AudioStatePayload, error) {
 	if !snap.MicAvailable || strings.TrimSpace(snap.DefaultSourceName) == "" {
-		return c.Refresh(ctx), fmt.Errorf("no microphone available")
+		return c.GetState(ctx), fmt.Errorf("no microphone available")
 	}
 	targetSource := snap.DefaultSourceName
 
@@ -242,27 +291,22 @@ func (c *AudioController) SetMicMute(ctx context.Context, muted bool) (transport
 	return c.Refresh(ctx), nil
 }
 
-func (c *AudioController) ToggleMicMute(ctx context.Context) (transport.AudioStatePayload, error) {
-	snap, err := c.ensureFreshSnapshot(ctx)
-	if err != nil {
-		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
-	}
-	effectivelyMuted := snap.MicMuted || snap.MicVolume == 0
-	return c.SetMicMute(ctx, !effectivelyMuted)
-}
-
 func (c *AudioController) SetAppVolume(ctx context.Context, streamID int, requested int) (transport.AudioStatePayload, error) {
 	if streamID < 0 {
 		return c.GetState(ctx), fmt.Errorf("invalid stream_id")
 	}
 	clamped := clampVolume(requested)
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	stream, ok := findAppStream(snap.AppStreams, streamID)
 	if !ok {
-		return c.Refresh(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
+		return c.GetState(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
 	}
 
 	if clamped == 0 {
@@ -290,13 +334,17 @@ func (c *AudioController) SetAppMute(ctx context.Context, streamID int, muted bo
 	if streamID < 0 {
 		return c.GetState(ctx), fmt.Errorf("invalid stream_id")
 	}
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	stream, ok := findAppStream(snap.AppStreams, streamID)
 	if !ok {
-		return c.Refresh(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
+		return c.GetState(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
 	}
 	if !muted && stream.Volume == 0 {
 		_ = c.backend.SetSinkInputVolume(ctx, streamID, defaultFallbackVolume)
@@ -312,15 +360,19 @@ func (c *AudioController) MoveAppSink(ctx context.Context, streamID int, sinkNam
 	if streamID < 0 || target == "" {
 		return c.GetState(ctx), fmt.Errorf("stream_id and sink_name are required")
 	}
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	snap, err := c.ensureFreshSnapshot(ctx)
 	if err != nil {
 		return unavailableAudioState(), fmt.Errorf("audio service unavailable: %w", err)
 	}
 	if _, ok := findAppStream(snap.AppStreams, streamID); !ok {
-		return c.Refresh(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
+		return c.GetState(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
 	}
 	if !hasSink(snap.Sinks, target) {
-		return c.Refresh(ctx), fmt.Errorf("audio output %q is not available", target)
+		return c.GetState(ctx), fmt.Errorf("audio output %q is not available", target)
 	}
 	if err := c.backend.MoveSinkInput(ctx, streamID, target); err != nil {
 		return c.Refresh(ctx), fmt.Errorf("move app stream: %w", err)

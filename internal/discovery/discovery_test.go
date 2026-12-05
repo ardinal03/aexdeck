@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -133,5 +134,40 @@ func TestSendConnectRequestAndSigningPayload(t *testing.T) {
 	expectedSigned := string(ConnectRequestSigningPayload(got.ProtocolVersion, got.HostID, got.TargetDeviceID, got.TCPPort, got.Timestamp, got.HostIP))
 	if got.Signature != "sig:"+expectedSigned {
 		t.Fatalf("expected signature over host_ip-bound payload %q, got %q", expectedSigned, got.Signature)
+	}
+}
+
+func TestStopIdempotencyAndDiscoverUDPValidation(t *testing.T) {
+	udpListener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := udpListener.LocalAddr().(*net.UDPAddr).Port
+	_ = udpListener.Close()
+
+	responder, err := StartUDPResponder("127.0.0.1", port, "host-1", 8443, "Host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Double Stop() must not panic.
+	responder.Stop()
+	responder.Stop()
+
+	var nilMgr *Manager
+	nilMgr.Stop()
+	mgr := &Manager{fallback: responder}
+	mgr.Stop()
+	mgr.Stop()
+
+	for _, badPort := range []int{0, -1, 65536} {
+		if _, err := DiscoverUDP(context.Background(), badPort); err == nil {
+			t.Fatalf("expected DiscoverUDP to reject port %d", badPort)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := DiscoverUDP(ctx, 8444); err == nil {
+		t.Fatalf("expected DiscoverUDP to fail immediately on cancelled context")
 	}
 }

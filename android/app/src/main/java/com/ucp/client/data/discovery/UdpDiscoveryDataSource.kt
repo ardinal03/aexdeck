@@ -10,7 +10,10 @@ import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @Singleton
@@ -32,7 +35,7 @@ class UdpDiscoveryDataSource @Inject constructor() {
 
         val deadline = System.currentTimeMillis() + timeoutMs
         val buffer = ByteArray(2048)
-        while (System.currentTimeMillis() < deadline) {
+        while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
           val packet = DatagramPacket(buffer, buffer.size)
           try {
             socket.receive(packet)
@@ -49,6 +52,8 @@ class UdpDiscoveryDataSource @Inject constructor() {
             }
           } catch (_: SocketTimeoutException) {
             // Keep waiting until overall deadline
+          } catch (e: CancellationException) {
+            throw e
           } catch (_: Exception) {
             // Ignore malformed packets
           }

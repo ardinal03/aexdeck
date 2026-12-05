@@ -14,6 +14,7 @@ import (
 	_ "image/png"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,16 +28,23 @@ import (
 )
 
 const (
-	mediaCmdTimeout          = 3 * time.Second
-	mediaEventDebounce       = 60 * time.Millisecond
-	mediaTransitionGrace     = 1400 * time.Millisecond
-	mediaArtworkMaxDim       = 160
-	mediaArtworkMaxRead     = 5 * 1024 * 1024 // 5 MiB source cap
-	mediaArtworkMaxWebPRaw  = 96 * 1024       // 96 KiB raw WebP pass-through cap
-	mediaArtworkCacheLimit   = 32
-	mediaArtworkSourcesLimit = 64
-	mediaArtworkHTTPTimeout  = 4 * time.Second
+	mediaCmdTimeout           = 3 * time.Second
+	mediaPerPlayerSyncTimeout = 1500 * time.Millisecond
+	mediaEventDebounce        = 60 * time.Millisecond
+	mediaTransitionGrace      = 1400 * time.Millisecond
+	mediaArtworkMaxDim        = 160
+	mediaArtworkMaxImageDim   = 4096
+	mediaArtworkMaxPixels     = 16_000_000
+	mediaArtworkMaxRead       = 5 * 1024 * 1024 // 5 MiB source cap
+	mediaArtworkMaxWebPRaw    = 96 * 1024       // 96 KiB raw WebP pass-through cap
+	mediaArtworkCacheLimit    = 32
+	mediaArtworkSourcesLimit  = 64
+	mediaArtworkHTTPTimeout   = 4 * time.Second
+	mediaArtworkMaxRedirects  = 3
+	mediaMaxSeekOffsetUs      = int64(24 * time.Hour / time.Microsecond)
 )
+
+var mediaArtworkMaxDataURILen = base64.StdEncoding.EncodedLen(mediaArtworkMaxRead) + 128
 
 const (
 	PlaybackStatusPlaying = "Playing"
@@ -94,6 +102,7 @@ type trackedMediaPlayer struct {
 	observedAt        time.Time
 	transitionSince   time.Time
 	lastTrackChangeAt time.Time
+	artworkID         string
 }
 
 type artworkCacheEntry struct {
@@ -131,12 +140,100 @@ func NewMediaController(backend MediaBackend, onChange func(transport.MediaState
 		backend:        backend,
 		onChange:       onChange,
 		now:            time.Now,
-		httpClient:     &http.Client{Timeout: mediaArtworkHTTPTimeout},
+		httpClient:     newHardenedArtworkHTTPClient(),
 		available:      true,
 		players:        make(map[string]*trackedMediaPlayer),
 		artworkSources: make(map[string]string),
 		artworkCache:   make(map[string]artworkCacheEntry),
 	}
+}
+
+func newHardenedArtworkHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   3 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid artwork address: %w", err)
+			}
+			var ips []net.IP
+			if parsed := net.ParseIP(host); parsed != nil {
+				ips = []net.IP{parsed}
+			} else {
+				resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil {
+					return nil, fmt.Errorf("resolve artwork host: %w", err)
+				}
+				if len(resolved) == 0 {
+					return nil, fmt.Errorf("artwork host resolved to no addresses")
+				}
+				ips = make([]net.IP, 0, len(resolved))
+				for _, r := range resolved {
+					ips = append(ips, r.IP)
+				}
+			}
+			for _, ip := range ips {
+				if !isPublicArtworkIP(ip) {
+					return nil, fmt.Errorf("blocked non-public artwork IP address")
+				}
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("failed to connect to artwork host")
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   mediaArtworkHTTPTimeout,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > mediaArtworkMaxRedirects {
+				return fmt.Errorf("too many artwork redirects (max %d)", mediaArtworkMaxRedirects)
+			}
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+func isPublicArtworkIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// Reject 0.0.0.0/8 ("this network") and 100.64.0.0/10 (CGNAT / RFC 6598).
+		if ip[0] == 0 || (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127) {
+			return false
+		}
+	}
+	if !ip.IsGlobalUnicast() {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return true
 }
 
 // GetState refreshes active MPRIS sessions and returns the current synchronized snapshot.
@@ -249,6 +346,13 @@ func (c *MediaController) Previous(ctx context.Context) (transport.MediaStatePay
 // ±10s/±20s offsets instead of clamping to ±5s MediaSession seekforward/seekbackward, falling back
 // to Seek(offset) otherwise.
 func (c *MediaController) SeekRelative(ctx context.Context, offsetUs int64) (transport.MediaStatePayload, error) {
+	if offsetUs < -mediaMaxSeekOffsetUs || offsetUs > mediaMaxSeekOffsetUs {
+		c.mu.Lock()
+		state := c.buildPayloadLocked()
+		c.mu.Unlock()
+		return state, fmt.Errorf("seek offset_us %d outside bounds [%d, %d]", offsetUs, -mediaMaxSeekOffsetUs, mediaMaxSeekOffsetUs)
+	}
+
 	c.mu.Lock()
 	snap, err := c.requireActivePlayerLocked(ctx)
 	if err != nil {
@@ -272,7 +376,7 @@ func (c *MediaController) SeekRelative(ctx context.Context, offsetUs int64) (tra
 	var targetPos int64
 	if hasPos {
 		clampedCur := clampMediaPosition(curPos, durationUs)
-		targetPos = clampMediaPosition(clampedCur+offsetUs, durationUs)
+		targetPos = clampMediaPosition(safeAddInt64(clampedCur, offsetUs), durationUs)
 		effectiveOffset = targetPos - clampedCur
 	}
 
@@ -526,7 +630,9 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 		if busName == "" {
 			continue
 		}
-		snap, err := c.backend.GetPlayerSnapshot(ctx, busName)
+		playerCtx, cancel := context.WithTimeout(ctx, mediaPerPlayerSyncTimeout)
+		snap, err := c.backend.GetPlayerSnapshot(playerCtx, busName)
+		cancel()
 		if err != nil {
 			// Skip vanished or unresponsive players without failing the whole sync.
 			continue
@@ -745,6 +851,7 @@ func (c *MediaController) buildPayloadLocked() transport.MediaStatePayload {
 	snap := tp.snapshot
 	playerName := friendlyPlayerName(snap)
 	artID, artURL, artInline := c.registerArtworkLocked(snap.ArtURL)
+	tp.artworkID = artID
 
 	summaries := make([]transport.MediaPlayerSummary, 0, len(c.players))
 	for busName, p := range c.players {
@@ -823,6 +930,9 @@ func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, ar
 		return id, "", true
 
 	case strings.HasPrefix(lower, "data:image/"):
+		if len(trimmed) > mediaArtworkMaxDataURILen {
+			return "", "", false
+		}
 		id := shortHash(trimmed)
 		c.putArtworkSourceLocked(id, trimmed)
 		return id, "", true
@@ -849,10 +959,11 @@ func (c *MediaController) putArtworkSourceLocked(id, sourceURL string) {
 		return
 	}
 
-	activeArtURLs := make(map[string]bool, len(c.players))
+	activeArtIDs := make(map[string]bool, len(c.players)+1)
+	activeArtIDs[id] = true
 	for _, tp := range c.players {
-		if u := strings.TrimSpace(tp.snapshot.ArtURL); u != "" {
-			activeArtURLs[u] = true
+		if tp.artworkID != "" {
+			activeArtIDs[tp.artworkID] = true
 		}
 	}
 
@@ -860,7 +971,7 @@ func (c *MediaController) putArtworkSourceLocked(id, sourceURL string) {
 	for _, candidate := range c.artworkSourcesOrder {
 		if len(c.artworkSources) > mediaArtworkSourcesLimit && candidate != id {
 			_, inCache := c.artworkCache[candidate]
-			if !inCache && !activeArtURLs[c.artworkSources[candidate]] {
+			if !inCache && !activeArtIDs[candidate] {
 				delete(c.artworkSources, candidate)
 				continue
 			}
@@ -868,6 +979,19 @@ func (c *MediaController) putArtworkSourceLocked(id, sourceURL string) {
 		kept = append(kept, candidate)
 	}
 	c.artworkSourcesOrder = kept
+
+	// Hard cap fallback: if still above limit (e.g., many cached/active entries), evict oldest non-current entries.
+	if len(c.artworkSources) > mediaArtworkSourcesLimit {
+		kept = c.artworkSourcesOrder[:0]
+		for _, candidate := range c.artworkSourcesOrder {
+			if len(c.artworkSources) > mediaArtworkSourcesLimit && candidate != id {
+				delete(c.artworkSources, candidate)
+				continue
+			}
+			kept = append(kept, candidate)
+		}
+		c.artworkSourcesOrder = kept
+	}
 }
 
 func (c *MediaController) putArtworkCacheLocked(id string, entry artworkCacheEntry) {
@@ -890,9 +1014,14 @@ func (c *MediaController) fetchArtworkBytes(ctx context.Context, sourceURL strin
 		if err != nil {
 			return nil, "", err
 		}
-		st, err := os.Stat(path)
+		f, err := os.Open(path)
 		if err != nil {
 			return nil, "", fmt.Errorf("artwork file unavailable: %w", err)
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return nil, "", fmt.Errorf("artwork file stat failed: %w", err)
 		}
 		if !st.Mode().IsRegular() {
 			return nil, "", fmt.Errorf("artwork path is not a regular file")
@@ -900,13 +1029,19 @@ func (c *MediaController) fetchArtworkBytes(ctx context.Context, sourceURL strin
 		if st.Size() <= 0 || st.Size() > mediaArtworkMaxRead {
 			return nil, "", fmt.Errorf("artwork file size %d outside bounds", st.Size())
 		}
-		data, err := os.ReadFile(path)
+		data, err := io.ReadAll(io.LimitReader(f, mediaArtworkMaxRead+1))
 		if err != nil {
 			return nil, "", err
+		}
+		if len(data) == 0 || len(data) > mediaArtworkMaxRead {
+			return nil, "", fmt.Errorf("artwork file size outside bounds")
 		}
 		return data, detectImageMime(data, filepath.Ext(path)), nil
 
 	case strings.HasPrefix(lower, "data:image/"):
+		if len(sourceURL) > mediaArtworkMaxDataURILen {
+			return nil, "", fmt.Errorf("data URI artwork exceeds encoded length limit")
+		}
 		comma := strings.IndexByte(sourceURL, ',')
 		if comma < 0 {
 			return nil, "", fmt.Errorf("invalid data URI")
@@ -915,6 +1050,9 @@ func (c *MediaController) fetchArtworkBytes(ctx context.Context, sourceURL strin
 		payload := sourceURL[comma+1:]
 		if !strings.Contains(strings.ToLower(meta), ";base64") {
 			return nil, "", fmt.Errorf("unsupported non-base64 data URI")
+		}
+		if base64.StdEncoding.DecodedLen(len(payload)) > mediaArtworkMaxRead {
+			return nil, "", fmt.Errorf("data URI artwork size outside bounds")
 		}
 		mimeType := strings.Split(meta, ";")[0]
 		data, err := base64.StdEncoding.DecodeString(payload)
@@ -1004,6 +1142,16 @@ func mediaPayloadSemanticallyEqual(a, b transport.MediaStatePayload) bool {
 	return true
 }
 
+func safeAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
 func clampMediaPosition(posUs, durationUs int64) int64 {
 	if posUs < 0 {
 		return 0
@@ -1063,18 +1211,22 @@ func fileURLToPath(raw string) (string, error) {
 	if u.Scheme != "file" {
 		return "", fmt.Errorf("not a file URL")
 	}
-	p, err := url.PathUnescape(u.Path)
-	if err != nil {
-		return "", err
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", fmt.Errorf("remote file URL host %q not allowed", u.Host)
 	}
-	if p == "" {
-		return "", fmt.Errorf("empty file path")
+	p := u.Path
+	if p == "" || strings.ContainsRune(p, '\x00') {
+		return "", fmt.Errorf("empty or invalid file path")
 	}
 	return filepath.Clean(p), nil
 }
 
+func isWebPBytes(data []byte) bool {
+	return len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+}
+
 func detectImageMime(data []byte, hint string) string {
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+	if isWebPBytes(data) {
 		return "image/webp"
 	}
 	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
@@ -1096,13 +1248,24 @@ func detectImageMime(data []byte, hint string) string {
 	}
 }
 
-func encodeCompactThumbnail(raw []byte, mimeHint string) ([]byte, string, error) {
-	// Android Coil natively decodes WebP; pass through small WebP thumbnails directly.
-	if detectImageMime(raw, mimeHint) == "image/webp" {
+func encodeCompactThumbnail(raw []byte, _ string) ([]byte, string, error) {
+	// Android Coil natively decodes WebP; pass through small WebP thumbnails directly
+	// only when the payload carries authentic RIFF....WEBP magic bytes.
+	if isWebPBytes(raw) {
 		if len(raw) <= mediaArtworkMaxWebPRaw {
 			return raw, "image/webp", nil
 		}
 		return nil, "", fmt.Errorf("webp artwork exceeds inline limit (%d bytes)", len(raw))
+	}
+
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to inspect artwork image config: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > mediaArtworkMaxImageDim || cfg.Height > mediaArtworkMaxImageDim ||
+		int64(cfg.Width)*int64(cfg.Height) > mediaArtworkMaxPixels {
+		return nil, "", fmt.Errorf("artwork dimensions %dx%d exceed safe limits", cfg.Width, cfg.Height)
 	}
 
 	src, _, err := image.Decode(bytes.NewReader(raw))

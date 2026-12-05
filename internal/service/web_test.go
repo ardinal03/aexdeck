@@ -256,7 +256,7 @@ func TestWebControllerOpenURLModesAndFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if res.Browser != "gio" || captured.binary != "/usr/bin/gio" || !reflect.DeepEqual(captured.args, []string{"open", "https://x.com"}) {
+		if res.Browser != "gio" || captured.binary != "/usr/bin/gio" || !reflect.DeepEqual(captured.args, []string{"open", "--", "https://x.com"}) {
 			t.Fatalf("unexpected gio fallback: res=%+v call=%+v", res, captured)
 		}
 	})
@@ -331,5 +331,27 @@ func TestExecuteMacroWebActions(t *testing.T) {
 	want := []string{"/usr/bin/google-chrome", "--profile-directory=Default", "--app=https://chatgpt.com"}
 	if !reflect.DeepEqual(launchedArgs, want) {
 		t.Fatalf("launched = %v, want %v", launchedArgs, want)
+	}
+}
+
+func TestWebHardeningURLProfileAndLocalStateBounds(t *testing.T) {
+	for _, badURL := range []string{"https://:443/path", "https:///nohost", "https://example.com/\x00foo", "javascript:alert(1)"} {
+		if _, err := validateWebURL(badURL); err == nil {
+			t.Fatalf("expected validateWebURL(%q) to fail", badURL)
+		}
+	}
+	for _, badToken := range []string{"", ".", "..", "-flag", "Profile/1", "Profile\x001"} {
+		if isSafeProfileDirToken(badToken) {
+			t.Fatalf("expected isSafeProfileDirToken(%q) = false", badToken)
+		}
+	}
+
+	tmpDir := t.TempDir()
+	dirAsState := filepath.Join(tmpDir, "Local State")
+	if err := os.MkdirAll(dirAsState, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readChromeLocalStateBounded(dirAsState); err == nil {
+		t.Fatalf("expected readChromeLocalStateBounded to reject directory")
 	}
 }

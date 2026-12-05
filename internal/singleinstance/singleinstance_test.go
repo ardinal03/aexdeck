@@ -2,7 +2,9 @@ package singleinstance
 
 import (
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -104,5 +106,44 @@ func TestSingleInstanceDoubleCloseAndStalledClient(t *testing.T) {
 	case <-openedCh:
 	case <-time.After(1 * time.Second):
 		t.Fatalf("ReceiveOpen blocked by stalled client")
+	}
+}
+
+func TestSingleInstanceStaleSocketTakeoverAndOversizedPayload(t *testing.T) {
+	tmpDir := t.TempDir()
+	runtimeName := "test-ucp-stale"
+
+	// Create a stale socket file with nobody listening and no flock held.
+	sock := socketPath(tmpDir, runtimeName)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close listener without unlinking? On Go, net.UnixListener.Close() unlinks unless SetUnlinkOnClose(false).
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = ln.Close()
+
+	inst, err := Acquire(tmpDir, runtimeName)
+	if err != nil {
+		t.Fatalf("expected Acquire to clean up stale socket under flock: %v", err)
+	}
+	defer inst.Close()
+
+	var opened atomic.Int32
+	inst.ReceiveOpen(func() {
+		opened.Add(1)
+	})
+
+	// Oversized JSON payload > maxOpenMessageBytes must NOT trigger onOpen.
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = conn.Write([]byte(`"` + strings.Repeat("A", 128) + `"` + "\n"))
+	_ = conn.Close()
+
+	time.Sleep(100 * time.Millisecond)
+	if opened.Load() != 0 {
+		t.Fatalf("oversized OPEN payload should not trigger callback")
 	}
 }

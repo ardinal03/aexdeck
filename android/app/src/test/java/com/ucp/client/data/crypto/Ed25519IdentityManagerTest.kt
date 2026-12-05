@@ -17,6 +17,9 @@ class Ed25519IdentityManagerTest {
     override fun putString(key: String, value: String) {
       data[key] = value
     }
+    override fun remove(key: String) {
+      data.remove(key)
+    }
   }
 
   @Test
@@ -80,5 +83,88 @@ class Ed25519IdentityManagerTest {
     val pub = Ed25519Crypto.decodeBase64(identity.publicKeyBase64)
     assertEquals(32, pub.size)
     assertNotNull(store.getString("ed25519_seed_b64"))
+  }
+
+  @Test
+  fun `unpinHostPublicKey removes pinned key and ignores blank hostId`() {
+    val store = InMemorySecretStore()
+    val manager = Ed25519IdentityManager(store) { "Pixel 9" }
+
+    manager.pinHostPublicKey("host-1", "pub-1")
+    manager.pinHostPublicKey("host-2", "pub-2")
+    assertEquals("pub-1", manager.getPinnedHostPublicKey("host-1"))
+    assertEquals("pub-2", manager.getPinnedHostPublicKey("host-2"))
+
+    manager.unpinHostPublicKey("   ")
+    assertEquals("pub-1", manager.getPinnedHostPublicKey("host-1"))
+
+    manager.unpinHostPublicKey(" host-1 ")
+    assertNull(manager.getPinnedHostPublicKey("host-1"))
+    assertEquals("pub-2", manager.getPinnedHostPublicKey("host-2"))
+  }
+
+  @Test
+  fun `keystore read failure fails closed without overwriting seed and recovers on retry`() {
+    val seed = Ed25519Crypto.generatePrivateKeySeed()
+    val seedB64 = Ed25519Crypto.encodeBase64(seed)
+    var failKeystore = true
+    var putCalls = 0
+
+    val flakyStore = object : SecretKeyValueStore {
+      override fun getString(key: String): String? {
+        if (failKeystore) throw IllegalStateException("Android Keystore unavailable")
+        return if (key == "ed25519_seed_b64") seedB64 else null
+      }
+
+      override fun putString(key: String, value: String) {
+        putCalls++
+        if (failKeystore) throw IllegalStateException("Android Keystore unavailable")
+      }
+
+      override fun remove(key: String) = Unit
+    }
+
+    val manager = Ed25519IdentityManager(flakyStore) { "Pixel 9" }
+
+    var threw = false
+    try {
+      manager.getIdentity()
+    } catch (_: IllegalStateException) {
+      threw = true
+    }
+    assertTrue("Expected Keystore outage to fail closed", threw)
+    assertEquals("Must never overwrite existing seed on Keystore failure", 0, putCalls)
+
+    // Once Keystore recovers, subsequent call succeeds and restores original seed.
+    failKeystore = false
+    val recovered = manager.getIdentity()
+    val expectedPubB64 = Ed25519Crypto.encodeBase64(Ed25519Crypto.publicKeyFromSeed(seed))
+    assertEquals(expectedPubB64, recovered.publicKeyBase64)
+    assertEquals(0, putCalls)
+  }
+
+  @Test
+  fun `undecrypted v1 ciphertext seed fails closed instead of regenerating`() {
+    var putCalls = 0
+    val store = object : SecretKeyValueStore {
+      override fun getString(key: String): String? =
+        if (key == "ed25519_seed_b64") "v1:AAAAciphertext" else null
+
+      override fun putString(key: String, value: String) {
+        putCalls++
+      }
+
+      override fun remove(key: String) = Unit
+    }
+
+    val manager = Ed25519IdentityManager(store) { "Pixel 9" }
+    var threw = false
+    try {
+      manager.getIdentity()
+    } catch (_: IllegalStateException) {
+      threw = true
+    }
+    assertTrue("Expected un-decrypted v1 seed to fail closed", threw)
+    assertEquals("Must never overwrite v1 ciphertext seed", 0, putCalls)
   }
 }

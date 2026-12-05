@@ -13,7 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Android About & Diagnostics:** Added `host_version` reporting in `ucp-1` handshake responses, an in-app **About & Diagnostics** sheet on the Dashboard and Pairing Settings, and 1-tap sanitized Markdown diagnostic report copying.
 - **Cross-Stack Protocol Contract Tests:** Added shared `testdata/protocol_golden/fixtures.json` verified simultaneously by Go (`internal/transport`) and Android (`ProtocolContractTest`).
 - **Automated CI Quality Gates & Release Pipeline:** Added `golangci-lint`, `govulncheck`, `.deb` smoke verification, Android Lint, R8 `assembleRelease` check, Detekt, Dependabot, and tag-triggered GitHub Releases (`.deb`, `.apk`, `SHA256SUMS.txt`).
-- **Open-Source Community Documentation:** Added `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, GitHub Issue/PR templates, and README troubleshooting guide.
+- **Open-Source Community Documentation:** Added `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/audit-workflow.md` (5-phase full-stack audit playbook), GitHub Issue/PR templates, and README troubleshooting guide.
 
 ### Changed
 - **Ubuntu Official Target:** Standardized `.deb` packaging and CI officially on **Ubuntu 24.04 LTS+** (`noble` and `26.04+`).
@@ -26,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - Hardened Android 14/15 `UcpConnectionService` foreground service promotion (`CHANGE_NETWORK_STATE`, immediate `stopSelf()` on promotion failure, and Android 15 `onTimeout` handling).
+- **Full-Stack Security & Reliability Hardening:** Enforced strict 64-char hex challenge nonce validation on both Go and Android, atomic trust revocation (`RemoveDevice`) & Keystore fail-closed storage with key unpinning on host removal, bounded pre-auth framing & write deadlines, SSRF/image-bomb/WebP-magic guards in `MediaController`, XDG/icon path traversal & CGO bounds, GTK3 thread/lifecycle safety, scoped `udev` rules (`0x03*` I2C & `pwm*_enable`), `flock` single-instance locking, and hardened CI/release workflows.
 
 ## [1.1.0] - 2026-12-03
 

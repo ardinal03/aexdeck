@@ -231,6 +231,13 @@ See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBU
 | [docs/display-power-battery.md](docs/display-power-battery.md) | Multi-monitor Display (Mutter/DDC/CI/gamma) & Night Light, UPower/BlueZ/Galaxy Buds Battery, and Power/Thermal/Fan Control |
 | [docs/apps-and-web-links.md](docs/apps-and-web-links.md) | Hybrid XDG Application Launcher, native icon rasterization/caching, Macro Deck pinning, and Web Links / Chrome Profiles |
 | [docs/android-ui-system.md](docs/android-ui-system.md) | Android architecture (Hilt, Room v3, Keystore AES-GCM, Android 14/15 FGS, Diagnostics) and Compose UI Design System |
+| [docs/audit-workflow.md](docs/audit-workflow.md) | Repeatable 5-phase full-stack security & reliability audit playbook, grep patterns, and verification gates |
+
+---
+
+## 🙏 Acknowledgments
+
+Developed and hardened through full-stack architecture, security audit, and cross-platform engineering collaboration with **Google Antigravity**.
 
 ---
 

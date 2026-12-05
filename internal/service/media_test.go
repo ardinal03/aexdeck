@@ -4,15 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -633,5 +640,73 @@ func TestMediaControllerTransitionGraceHoldsTransientStopped(t *testing.T) {
 	state = ctrl.SyncNow(ctx)
 	if state.PlaybackStatus != PlaybackStatusStopped {
 		t.Fatalf("expected Stopped after grace expiry, got %q", state.PlaybackStatus)
+	}
+}
+
+func TestMediaArtworkSSRFBlockingAndFileDataGuards(t *testing.T) {
+	blockedIPs := []string{
+		"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.1.10",
+		"169.254.169.254", "100.64.0.1", "0.0.0.0", "fe80::1", "fc00::1", "224.0.0.1",
+	}
+	for _, s := range blockedIPs {
+		if ip := net.ParseIP(s); ip == nil || isPublicArtworkIP(ip) {
+			t.Fatalf("expected %s to be blocked by isPublicArtworkIP", s)
+		}
+	}
+	if !isPublicArtworkIP(net.ParseIP("8.8.8.8")) {
+		t.Fatalf("expected public IP 8.8.8.8 to be allowed")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("secret-metadata"))
+	}))
+	defer srv.Close()
+
+	ctrl := NewMediaController(&fakeMediaBackend{}, nil)
+	if _, _, err := ctrl.fetchArtworkBytes(context.Background(), srv.URL+"/latest/meta-data/"); err == nil {
+		t.Fatalf("expected hardened HTTP client to block loopback SSRF request to %s", srv.URL)
+	}
+
+	if _, err := fileURLToPath("file://attacker.example/etc/passwd"); err == nil {
+		t.Fatalf("expected remote host in file:// URL to be rejected")
+	}
+	if p, err := fileURLToPath("file://localhost/tmp/cover.png"); err != nil || p != "/tmp/cover.png" {
+		t.Fatalf("expected file://localhost path accepted, got p=%q err=%v", p, err)
+	}
+
+	oversizedData := "data:image/png;base64," + strings.Repeat("A", mediaArtworkMaxDataURILen+10)
+	if _, _, err := ctrl.fetchArtworkBytes(context.Background(), oversizedData); err == nil {
+		t.Fatalf("expected oversized data URI to be rejected")
+	}
+	if safeAddInt64(math.MaxInt64-10, 50) != math.MaxInt64 {
+		t.Fatalf("expected safeAddInt64 to clamp positive overflow")
+	}
+	if safeAddInt64(math.MinInt64+10, -50) != math.MinInt64 {
+		t.Fatalf("expected safeAddInt64 to clamp negative overflow")
+	}
+}
+
+func TestMediaThumbnailDecompressionBombAndWebPMagic(t *testing.T) {
+	// Construct a PNG signature + IHDR claiming 5000x5000 pixels (exceeds 4096x4096).
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], 5000)
+	binary.BigEndian.PutUint32(ihdr[4:8], 5000)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // RGB
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	buf.WriteString("IHDR")
+	buf.Write(ihdr)
+	crc := crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr...))
+	_ = binary.Write(&buf, binary.BigEndian, crc)
+
+	if _, _, err := encodeCompactThumbnail(buf.Bytes(), "image/png"); err == nil || !strings.Contains(err.Error(), "exceed safe limits") {
+		t.Fatalf("expected oversized PNG dimensions to be rejected by DecodeConfig, got %v", err)
+	}
+
+	// Non-WebP bytes must NOT bypass decoding even if mimeHint claims image/webp.
+	if _, mime, err := encodeCompactThumbnail([]byte("<html>not webp</html>"), "image/webp"); err == nil {
+		t.Fatalf("expected fake WebP payload to be rejected, got mime=%q", mime)
 	}
 }

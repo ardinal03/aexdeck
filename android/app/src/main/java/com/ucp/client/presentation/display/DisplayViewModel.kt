@@ -132,13 +132,16 @@ class DisplayViewModel @Inject constructor(
     viewModelScope.launch {
       _uiState.update { it.copy(isRefreshing = true) }
       bannerController.dismiss()
-      val res = refreshDisplayStateUseCase()
-      _uiState.update { current -> current.copy(isRefreshing = false) }
-      if (!res.success) {
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to refresh displays" },
-          severity = BannerSeverity.ERROR,
-        )
+      try {
+        val res = refreshDisplayStateUseCase()
+        if (!res.success) {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to refresh displays" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        _uiState.update { current -> current.copy(isRefreshing = false) }
       }
     }
   }

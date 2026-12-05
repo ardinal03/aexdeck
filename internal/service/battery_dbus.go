@@ -60,13 +60,24 @@ func (b *DBusBatteryBackend) getConn() (*dbus.Conn, error) {
 	return conn, nil
 }
 
-func (b *DBusBatteryBackend) resetConn() {
+func (b *DBusBatteryBackend) resetConn(failed *dbus.Conn) {
 	b.mu.Lock()
-	if b.conn != nil {
+	if b.conn != nil && (failed == nil || b.conn == failed) {
 		_ = b.conn.Close()
 		b.conn = nil
 	}
 	b.mu.Unlock()
+}
+
+func (b *DBusBatteryBackend) Close() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.conn = nil
+	b.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
 }
 
 func (b *DBusBatteryBackend) GetUPowerDevices(ctx context.Context, refresh bool) ([]UPowerDeviceSnapshot, error) {
@@ -79,7 +90,7 @@ func (b *DBusBatteryBackend) GetUPowerDevices(ctx context.Context, refresh bool)
 	var paths []dbus.ObjectPath
 	if err := rootObj.CallWithContext(ctx, upowerIface+".EnumerateDevices", 0).Store(&paths); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return nil, fmt.Errorf("upower EnumerateDevices: %w", err)
 	}
@@ -135,7 +146,7 @@ func (b *DBusBatteryBackend) GetBlueZDevices(ctx context.Context) ([]BlueZDevice
 	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 	if err := rootObj.CallWithContext(ctx, dbusObjectManagerIface+".GetManagedObjects", 0).Store(&managed); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return nil, fmt.Errorf("bluez GetManagedObjects: %w", err)
 	}

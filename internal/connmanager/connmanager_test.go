@@ -476,7 +476,7 @@ func TestOutboundRejectsEmptyHostSignature(t *testing.T) {
 		_, _ = fc.ReadMessage() // handshake_req
 		chPayload, _ := json.Marshal(transport.AuthChallengeRequest{
 			ProtocolVersion: transport.ProtocolVersion,
-			ChallengeHex:    "0123456789abcdef0123456789abcdef",
+			ChallengeHex:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			Timestamp:       time.Now().Unix(),
 			HostSignature:   "",
 		})

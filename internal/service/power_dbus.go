@@ -60,13 +60,24 @@ func (b *DBusPowerBackend) getConn() (*dbus.Conn, error) {
 	return conn, nil
 }
 
-func (b *DBusPowerBackend) resetConn() {
+func (b *DBusPowerBackend) resetConn(failed *dbus.Conn) {
 	b.mu.Lock()
-	if b.conn != nil {
+	if b.conn != nil && (failed == nil || b.conn == failed) {
 		_ = b.conn.Close()
 		b.conn = nil
 	}
 	b.mu.Unlock()
+}
+
+func (b *DBusPowerBackend) Close() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.conn = nil
+	b.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
 }
 
 func (b *DBusPowerBackend) GetPowerProfile(ctx context.Context) (PowerProfileSnapshot, error) {
@@ -102,7 +113,7 @@ func (b *DBusPowerBackend) GetPowerProfile(ctx context.Context) (PowerProfileSna
 	}
 
 	if !conn.Connected() {
-		b.resetConn()
+		b.resetConn(conn)
 	}
 	return PowerProfileSnapshot{}, fmt.Errorf("power profiles unavailable: %w", lastErr)
 }
@@ -124,7 +135,7 @@ func (b *DBusPowerBackend) SetPowerProfile(ctx context.Context, profile string) 
 	}
 
 	if !conn.Connected() {
-		b.resetConn()
+		b.resetConn(conn)
 	}
 	return fmt.Errorf("set power profile %q: %w", profile, lastErr)
 }
@@ -150,7 +161,7 @@ func (b *DBusPowerBackend) GetPowerActions(ctx context.Context) (transport.Power
 	canPowerOff, err3 := canCall("CanPowerOff")
 	if err1 != nil && err2 != nil && err3 != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return transport.PowerActionsPayload{}, fmt.Errorf("logind capabilities unavailable: %w", err1)
 	}
@@ -184,11 +195,11 @@ func (b *DBusPowerBackend) ExecutePowerAction(ctx context.Context, action string
 		if callErr := obj.CallWithContext(ctx, login1Iface+"."+dbusMethod, 0, false).Err; callErr == nil {
 			return nil
 		} else if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, "systemctl", systemctlArg)
+	cmd := exec.CommandContext(ctx, "systemctl", "--no-ask-password", systemctlArg)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl %s failed: %w: %s", systemctlArg, err, strings.TrimSpace(string(out)))

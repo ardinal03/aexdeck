@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grandcat/zeroconf"
@@ -24,6 +25,7 @@ type Config struct {
 type Manager struct {
 	mdns     *MDNSAnnouncer
 	fallback *UDPResponder
+	stopOnce sync.Once
 }
 
 type Endpoint struct {
@@ -56,17 +58,23 @@ func Start(cfg Config) (*Manager, error) {
 }
 
 func (m *Manager) Stop() {
-	if m.mdns != nil {
-		m.mdns.Stop()
+	if m == nil {
+		return
 	}
-	if m.fallback != nil {
-		m.fallback.Stop()
-	}
+	m.stopOnce.Do(func() {
+		if m.mdns != nil {
+			m.mdns.Stop()
+		}
+		if m.fallback != nil {
+			m.fallback.Stop()
+		}
+	})
 }
 
 const (
 	defaultMDNSDiscoverWindow = 2 * time.Second
 	defaultUDPDiscoverWindow  = 1 * time.Second
+	maxUDPDiscoveredEndpoints = 64
 )
 
 // ConnectRequest is a signed UDP wake packet sent by the Ubuntu host to ask a trusted
@@ -103,15 +111,19 @@ func (m *Manager) Discover(ctx context.Context, udpPort int) ([]Endpoint, error)
 
 	resolver, err := zeroconf.NewResolver(nil)
 	if err == nil {
-		entries := make(chan *zeroconf.ServiceEntry)
+		entries := make(chan *zeroconf.ServiceEntry, 16)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			_ = resolver.Browse(mdnsCtx, "_ubuntu-control._tcp", "local.", entries)
 		}()
+	mdnsLoop:
 		for {
 			select {
-			case entry := <-entries:
+			case entry, ok := <-entries:
+				if !ok {
+					break mdnsLoop
+				}
 				if entry == nil {
 					continue
 				}
@@ -132,15 +144,27 @@ func (m *Manager) Discover(ctx context.Context, udpPort int) ([]Endpoint, error)
 					}
 				}
 			case <-done:
-				goto fallback
+				break mdnsLoop
 			case <-mdnsCtx.Done():
+				break mdnsLoop
+			}
+		}
+		mdnsCancel()
+		// Drain remaining entries until Browse closes the channel/exits so zeroconf goroutines never block.
+		for {
+			select {
+			case _, ok := <-entries:
+				if !ok {
+					goto fallback
+				}
+			case <-done:
 				goto fallback
 			}
 		}
 	}
 
 fallback:
-	if udpPort > 0 && ctx.Err() == nil {
+	if isValidDiscoveryTCPPort(udpPort) && ctx.Err() == nil {
 		udpCtx, udpCancel := boundedSubContext(ctx, defaultUDPDiscoverWindow)
 		udpResults, udpErr := DiscoverUDP(udpCtx, udpPort)
 		udpCancel()
@@ -188,7 +212,7 @@ func SendSignedConnectRequest(
 	signFn func(payload []byte) string,
 	sweepLocalSubnet ...bool,
 ) error {
-	if udpPort <= 0 {
+	if udpPort <= 0 || udpPort > 65535 {
 		return fmt.Errorf("invalid UDP port %d", udpPort)
 	}
 
@@ -322,7 +346,7 @@ func localNonLoopbackIPv4Nets() []localIPv4Net {
 	}
 	var out []localIPv4Net
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -449,7 +473,7 @@ func localSubnet24HostIPv4s() []net.IP {
 	}
 	var out []net.IP
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -488,7 +512,7 @@ func localBroadcastIPv4s() []net.IP {
 		return out
 	}
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -515,6 +539,12 @@ func localBroadcastIPv4s() []net.IP {
 }
 
 func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
+	if !isValidDiscoveryTCPPort(port) {
+		return nil, fmt.Errorf("invalid UDP port %d", port)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	deadline, _ := ctx.Deadline()
 	if deadline.IsZero() {
 		deadline = time.Now().Add(750 * time.Millisecond)
@@ -523,7 +553,23 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+
+	readDone := make(chan struct{})
+	cancelWatchDone := make(chan struct{})
+	go func() {
+		defer close(cancelWatchDone)
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-readDone:
+		}
+	}()
+	defer func() {
+		close(readDone)
+		<-cancelWatchDone
+		_ = conn.Close()
+	}()
+
 	_ = conn.SetDeadline(deadline)
 	payload, _ := json.Marshal(DiscoverRequest{Type: "discover_req"})
 	broadcastAddr := &net.UDPAddr{IP: net.IPv4bcast, Port: port}
@@ -534,6 +580,9 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 	seen := make(map[string]Endpoint)
 	buf := make([]byte, 2048)
 	for {
+		if ctx.Err() != nil {
+			break
+		}
 		n, remote, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			break
@@ -545,8 +594,12 @@ func DiscoverUDP(ctx context.Context, port int) ([]Endpoint, error) {
 		if !isValidDiscoveryTCPPort(resp.TCPPort) {
 			continue
 		}
+		key := remote.IP.String() + fmt.Sprintf(":%d", resp.TCPPort)
+		if _, exists := seen[key]; !exists && len(seen) >= maxUDPDiscoveredEndpoints {
+			break
+		}
 		endpoint := Endpoint{HostID: resp.HostID, Address: remote.IP.String(), Port: resp.TCPPort, Transport: "udp"}
-		seen[remote.IP.String()+fmt.Sprintf(":%d", resp.TCPPort)] = endpoint
+		seen[key] = endpoint
 	}
 	out := make([]Endpoint, 0, len(seen))
 	for _, endpoint := range seen {

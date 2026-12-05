@@ -99,13 +99,24 @@ func (b *DBusDisplayBackend) getConn() (*dbus.Conn, error) {
 	return conn, nil
 }
 
-func (b *DBusDisplayBackend) resetConn() {
+func (b *DBusDisplayBackend) resetConn(failed *dbus.Conn) {
 	b.mu.Lock()
-	if b.conn != nil {
+	if b.conn != nil && (failed == nil || b.conn == failed) {
 		_ = b.conn.Close()
 		b.conn = nil
 	}
 	b.mu.Unlock()
+}
+
+func (b *DBusDisplayBackend) Close() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.conn = nil
+	b.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
 }
 
 func (b *DBusDisplayBackend) GetMonitors(ctx context.Context) ([]MonitorDescriptor, error) {
@@ -123,7 +134,7 @@ func (b *DBusDisplayBackend) GetMonitors(ctx context.Context) ([]MonitorDescript
 	call := obj.CallWithContext(ctx, mutterDisplayIface+".GetCurrentState", 0)
 	if err := call.Store(&serial, &monitors, &logical, &props); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return nil, fmt.Errorf("mutter GetCurrentState: %w", err)
 	}
@@ -161,7 +172,7 @@ func (b *DBusDisplayBackend) getMutterBacklights(ctx context.Context) (uint32, [
 	var v dbus.Variant
 	if err := obj.CallWithContext(ctx, dbusPropsIface+".Get", 0, mutterDisplayIface, "Backlight").Store(&v); err != nil {
 		if !conn.Connected() {
-			b.resetConn()
+			b.resetConn(conn)
 		}
 		return 0, nil, err
 	}
@@ -248,14 +259,14 @@ func (b *DBusDisplayBackend) SetBuiltinBrightness(ctx context.Context, connector
 }
 
 func (b *DBusDisplayBackend) setMutterBrightness(ctx context.Context, connector string, percent int) error {
-	conn, err := b.getConn()
-	if err != nil {
-		return err
-	}
-	obj := conn.Object(mutterDisplayBus, mutterDisplayPath)
-
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
+		conn, err := b.getConn()
+		if err != nil {
+			return err
+		}
+		obj := conn.Object(mutterDisplayBus, mutterDisplayPath)
+
 		serial, snaps, err := b.getMutterBacklights(ctx)
 		if err != nil {
 			return err
@@ -277,8 +288,7 @@ func (b *DBusDisplayBackend) setMutterBrightness(ctx context.Context, connector 
 		}
 		lastErr = call.Err
 		if !conn.Connected() {
-			b.resetConn()
-			return lastErr
+			b.resetConn(conn)
 		}
 	}
 	return lastErr
@@ -399,7 +409,13 @@ func (b *DBusDisplayBackend) setSysfsBrightness(ctx context.Context, connector s
 	if dir == "" {
 		dir = "/sys/class/backlight"
 	}
-	return os.WriteFile(filepath.Join(dir, target.Connector, "brightness"), []byte(strconv.Itoa(rawVal)), 0644)
+	f, err := os.OpenFile(filepath.Join(dir, target.Connector, "brightness"), os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(strconv.Itoa(rawVal))
+	return err
 }
 
 func readSysfsInt(path string) (int, error) {
@@ -446,11 +462,11 @@ func (b *DBusDisplayBackend) GetNightLight(ctx context.Context) (NightLightSnaps
 	if auto, err := gsettingsGetBool(ctx, gsettingsColorSchema, "night-light-schedule-automatic"); err == nil {
 		snap.Schedule.Automatic = auto
 	}
-	if from, err := gsettingsGetFloat(ctx, gsettingsColorSchema, "night-light-schedule-from"); err == nil {
-		snap.Schedule.From = from
+	if from, err := gsettingsGetFloat(ctx, gsettingsColorSchema, "night-light-schedule-from"); err == nil && !math.IsNaN(from) && !math.IsInf(from, 0) {
+		snap.Schedule.From = math.Max(0, math.Min(24, from))
 	}
-	if to, err := gsettingsGetFloat(ctx, gsettingsColorSchema, "night-light-schedule-to"); err == nil {
-		snap.Schedule.To = to
+	if to, err := gsettingsGetFloat(ctx, gsettingsColorSchema, "night-light-schedule-to"); err == nil && !math.IsNaN(to) && !math.IsInf(to, 0) {
+		snap.Schedule.To = math.Max(0, math.Min(24, to))
 	}
 
 	if !snap.Supported {
@@ -473,15 +489,20 @@ func (b *DBusDisplayBackend) SetNightLightTemperature(ctx context.Context, tempe
 }
 
 func (b *DBusDisplayBackend) SetNightLightSchedule(ctx context.Context, schedule NightLightSchedule) error {
+	sanitized, ok := sanitizeNightLightSchedule(schedule)
+	if !ok {
+		return fmt.Errorf("invalid night light schedule bounds")
+	}
 	autoStr := "false"
-	if schedule.Automatic {
+	if sanitized.Automatic {
 		autoStr = "true"
 	}
 	if err := gsettingsSet(ctx, gsettingsColorSchema, "night-light-schedule-automatic", autoStr); err != nil {
 		return err
 	}
-	fromStr := strconv.FormatFloat(schedule.From, 'f', 2, 64)
-	toStr := strconv.FormatFloat(schedule.To, 'f', 2, 64)
+	// Values are strictly bounded in [0, 24] so formatted strings can never begin with '-'.
+	fromStr := strconv.FormatFloat(sanitized.From, 'f', 2, 64)
+	toStr := strconv.FormatFloat(sanitized.To, 'f', 2, 64)
 	if err := gsettingsSet(ctx, gsettingsColorSchema, "night-light-schedule-from", fromStr); err != nil {
 		return err
 	}

@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -106,6 +107,8 @@ class NsdDiscoveryDataSource @Inject constructor(
     try {
       nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
       delay(timeoutMs)
+    } catch (e: CancellationException) {
+      throw e
     } catch (_: Exception) {
       // Fall back silently to UDP results
     } finally {

@@ -1,3 +1,4 @@
 # Allow active local desktop sessions (uaccess) and members of the i2c group
 # to control external monitor brightness via DDC/CI without root privileges.
-KERNEL=="i2c-[0-9]*", GROUP="i2c", MODE="0660", TAG+="uaccess"
+# Scoped to display controller (PCI class 0x03*) I2C buses so SMBus/SPD/EC buses are not exposed.
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", ATTRS{class}=="0x03*", GROUP="i2c", MODE="0660", TAG+="uaccess"

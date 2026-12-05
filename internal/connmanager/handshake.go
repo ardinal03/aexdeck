@@ -53,7 +53,8 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	}
 	defer stopHsWatch()
 
-	// Enforce a strict deadline across the entire unauthenticated handshake + challenge phase.
+	// Enforce a strict deadline and pre-auth frame size cap across the entire unauthenticated handshake + challenge phase.
+	setConnMaxMessageSize(conn, transport.PreAuthMaxMessageSize)
 	setConnDeadline(conn, time.Now().Add(m.effectiveHandshakeTimeout()))
 
 	// 1. Read HandshakeRequest
@@ -79,6 +80,11 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 
 	if req.ProtocolVersion != transport.ProtocolVersion {
 		_ = m.sendHandshakeResponse(conn, transport.StatusError, "unsupported protocol version")
+		_ = conn.Close()
+		return
+	}
+	if len(req.DeviceName) > maxDeviceNameLen {
+		_ = m.sendHandshakeResponse(conn, transport.StatusError, "device name exceeds maximum length")
 		_ = conn.Close()
 		return
 	}
@@ -110,6 +116,8 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		return
 	}
 
+	deviceName := sanitizeDeviceName(req.DeviceName)
+
 	// 3. Check if device is trusted in store
 	dev, found := m.store.Get(req.DeviceID)
 	if found && dev.Trusted {
@@ -127,7 +135,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 
 		stillTrusted, err := m.store.UpdateIfTrusted(identity.Device{
 			ID:              req.DeviceID,
-			Name:            req.DeviceName,
+			Name:            deviceName,
 			PublicKeyBase64: req.PublicKeyBase64,
 			Trusted:         true,
 			ActiveTransport: string(conn.TransportType()),
@@ -142,7 +150,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 
 		sess := &Session{
 			DeviceID:        req.DeviceID,
-			DeviceName:      req.DeviceName,
+			DeviceName:      deviceName,
 			PublicKeyBase64: req.PublicKeyBase64,
 			ActiveTransport: conn.TransportType(),
 			RemoteAddr:      conn.RemoteAddr(),
@@ -150,9 +158,13 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			ConnectedAt:     time.Now(),
 		}
 
-		_ = m.sendHandshakeResponse(conn, transport.StatusApproved, "")
+		if err := m.sendHandshakeResponse(conn, transport.StatusApproved, ""); err != nil {
+			_ = conn.Close()
+			return
+		}
 		stopHsWatch()
 		setConnDeadline(conn, time.Time{})
+		setConnMaxMessageSize(conn, transport.MaxMessageSize)
 		releaseSlot()
 		if !m.registerSession(sess) {
 			return
@@ -165,6 +177,51 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	if err := m.authenticateChallenge(conn, pubKey); err != nil {
 		_ = m.sendHandshakeResponse(conn, transport.StatusError, "authentication challenge failed")
 		_ = conn.Close()
+		return
+	}
+
+	// Re-check whether the device became trusted while the challenge was in flight.
+	if devNow, foundNow := m.store.Get(req.DeviceID); foundNow && devNow.Trusted {
+		if devNow.PublicKeyBase64 != req.PublicKeyBase64 {
+			_ = m.sendHandshakeResponse(conn, transport.StatusError, "trusted public key mismatch")
+			_ = conn.Close()
+			return
+		}
+		stillTrusted, err := m.store.UpdateIfTrusted(identity.Device{
+			ID:              req.DeviceID,
+			Name:            deviceName,
+			PublicKeyBase64: req.PublicKeyBase64,
+			Trusted:         true,
+			ActiveTransport: string(conn.TransportType()),
+			LastIP:          extractRemoteIP(conn.RemoteAddr()),
+			LastSeen:        time.Now(),
+		})
+		if err != nil || !stillTrusted {
+			_ = m.sendHandshakeResponse(conn, transport.StatusRejected, "device trust revoked")
+			_ = conn.Close()
+			return
+		}
+		sess := &Session{
+			DeviceID:        req.DeviceID,
+			DeviceName:      deviceName,
+			PublicKeyBase64: req.PublicKeyBase64,
+			ActiveTransport: conn.TransportType(),
+			RemoteAddr:      conn.RemoteAddr(),
+			Conn:            conn,
+			ConnectedAt:     time.Now(),
+		}
+		if err := m.sendHandshakeResponse(conn, transport.StatusApproved, ""); err != nil {
+			_ = conn.Close()
+			return
+		}
+		stopHsWatch()
+		setConnDeadline(conn, time.Time{})
+		setConnMaxMessageSize(conn, transport.MaxMessageSize)
+		releaseSlot()
+		if !m.registerSession(sess) {
+			return
+		}
+		m.runSessionLoop(sess, false)
 		return
 	}
 
@@ -195,7 +252,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 
 	pending := &PendingPairing{
 		DeviceID:        req.DeviceID,
-		DeviceName:      req.DeviceName,
+		DeviceName:      deviceName,
 		PublicKeyBase64: req.PublicKeyBase64,
 		Transport:       conn.TransportType(),
 		RemoteAddr:      conn.RemoteAddr(),
@@ -203,8 +260,15 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		RequestedAt:     time.Now(),
 	}
 
+	var replacedConn transport.Conn
 	m.mu.Lock()
 	if m.closed {
+		m.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	// Re-verify device did not become trusted concurrently before inserting into pendingPairings.
+	if devNow, foundNow := m.store.Get(req.DeviceID); foundNow && devNow.Trusted {
 		m.mu.Unlock()
 		_ = conn.Close()
 		return
@@ -222,19 +286,30 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		if existing.timer != nil {
 			existing.timer.Stop()
 		}
-		_ = existing.Conn.Close()
+		replacedConn = existing.Conn
 	}
 
 	// Store pending record in known_devices store (untrusted state) only after admission checks pass.
-	_ = m.store.AddOrUpdate(identity.Device{
+	if err := m.store.AddOrUpdate(identity.Device{
 		ID:              req.DeviceID,
-		Name:            req.DeviceName,
+		Name:            deviceName,
 		PublicKeyBase64: req.PublicKeyBase64,
 		Trusted:         false,
 		ActiveTransport: string(conn.TransportType()),
 		LastIP:          extractRemoteIP(conn.RemoteAddr()),
 		LastSeen:        time.Now(),
-	})
+	}); err != nil {
+		if hasExisting {
+			delete(m.pendingPairings, req.DeviceID)
+		}
+		m.mu.Unlock()
+		if replacedConn != nil {
+			_ = replacedConn.Close()
+		}
+		_ = m.sendHandshakeResponse(conn, transport.StatusError, "failed to record pending pairing")
+		_ = conn.Close()
+		return
+	}
 
 	ttl := m.pendingPairingTTL
 	if ttl <= 0 {
@@ -246,6 +321,11 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	m.pendingPairings[req.DeviceID] = pending
 	m.mu.Unlock()
 
+	if replacedConn != nil {
+		_ = replacedConn.Close()
+	}
+
+	releaseSlot()
 	if m.callbacks.OnPendingPairing != nil {
 		m.callbacks.OnPendingPairing(*pending)
 	}
@@ -287,16 +367,35 @@ func (m *Manager) deleteChallenge(nonce string) {
 
 func (m *Manager) expirePendingPairing(deviceID string, target *PendingPairing) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	current, ok := m.pendingPairings[deviceID]
 	if !ok || current != target {
 		m.mu.Unlock()
 		return
 	}
 	delete(m.pendingPairings, deviceID)
-	_ = m.store.RemoveIfUntrusted(deviceID)
+	m.wg.Add(1)
 	m.mu.Unlock()
+	defer m.wg.Done()
 
-	_ = m.sendHandshakeResponse(target.Conn, transport.StatusError, "pairing request expired")
+	_ = m.store.RemoveIfUntrusted(deviceID)
+
+	done := make(chan struct{})
+	stopWatchDone := make(chan struct{})
+	go func() {
+		defer close(stopWatchDone)
+		select {
+		case <-m.stopCh:
+			_ = target.Conn.Close()
+		case <-done:
+		}
+	}()
+	_ = m.sendHandshakeResponseWithTimeout(target.Conn, transport.StatusError, "pairing request expired", expiryWriteTimeout)
+	close(done)
+	<-stopWatchDone
 	_ = target.Conn.Close()
 }
 
@@ -323,7 +422,7 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 		Payload: reqPayload,
 	})
 
-	if err := conn.WriteMessage(msgData); err != nil {
+	if err := writeMessageWithDeadline(conn, msgData, defaultWriteTimeout); err != nil {
 		return err
 	}
 
@@ -362,6 +461,10 @@ func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte
 }
 
 func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errMsg string) error {
+	return m.sendHandshakeResponseWithTimeout(conn, status, errMsg, defaultWriteTimeout)
+}
+
+func (m *Manager) sendHandshakeResponseWithTimeout(conn transport.Conn, status string, errMsg string, timeout time.Duration) error {
 	resp := transport.HandshakeResponse{
 		ProtocolVersion: transport.ProtocolVersion,
 		Status:          status,
@@ -379,12 +482,16 @@ func (m *Manager) sendHandshakeResponse(conn transport.Conn, status string, errM
 		Type:    transport.TypeHandshakeResp,
 		Payload: payload,
 	})
-	return conn.WriteMessage(msgData)
+	return writeMessageWithDeadline(conn, msgData, timeout)
 }
 
 // ApprovePairing approves a pending pairing request for a device.
 func (m *Manager) ApprovePairing(deviceID string) error {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return fmt.Errorf("connection manager closed")
+	}
 	pending, ok := m.pendingPairings[deviceID]
 	if ok {
 		if pending.timer != nil {
@@ -404,7 +511,11 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 	}
 	_ = m.store.UpdateLastIP(deviceID, extractRemoteIP(pending.RemoteAddr))
 
-	_ = m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, "")
+	if err := m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, ""); err != nil {
+		_ = pending.Conn.Close()
+		return fmt.Errorf("failed to send pairing approval: %w", err)
+	}
+	setConnMaxMessageSize(pending.Conn, transport.MaxMessageSize)
 
 	sess := &Session{
 		DeviceID:        pending.DeviceID,
@@ -417,7 +528,7 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 	}
 
 	if !m.registerSession(sess) {
-		return fmt.Errorf("connection manager closed")
+		return fmt.Errorf("connection manager closed or device trust revoked")
 	}
 	m.runSessionLoop(sess, true)
 	return nil
@@ -432,7 +543,6 @@ func (m *Manager) RejectPairing(deviceID string) error {
 			pending.timer.Stop()
 		}
 		delete(m.pendingPairings, deviceID)
-		_ = m.store.RemoveIfUntrusted(deviceID)
 	}
 	m.mu.Unlock()
 
@@ -440,6 +550,7 @@ func (m *Manager) RejectPairing(deviceID string) error {
 		return fmt.Errorf("no pending pairing for device %s", deviceID)
 	}
 
+	_ = m.store.RemoveIfUntrusted(deviceID)
 	_ = m.sendHandshakeResponse(pending.Conn, transport.StatusRejected, "pairing request rejected by host user")
 	_ = pending.Conn.Close()
 	return nil

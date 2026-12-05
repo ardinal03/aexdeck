@@ -57,6 +57,12 @@ interface SavedHostDao {
   @Query("SELECT * FROM saved_hosts ORDER BY lastConnectedAtMs DESC LIMIT 1")
   suspend fun getMostRecent(): SavedHostEntity?
 
+  @Query("SELECT * FROM saved_hosts WHERE hostKey = :hostKey LIMIT 1")
+  suspend fun getByKey(hostKey: String): SavedHostEntity?
+
+  @Query("SELECT COUNT(*) FROM saved_hosts WHERE hostId = :hostId")
+  suspend fun countByHostId(hostId: String): Int
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(host: SavedHostEntity)
 

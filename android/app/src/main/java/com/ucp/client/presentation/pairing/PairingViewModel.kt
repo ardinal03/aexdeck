@@ -81,7 +81,12 @@ class PairingViewModel @Inject constructor(
 
     viewModelScope.launch {
       savedHostRepository.observeSavedHosts().collect { saved ->
-        _uiState.update { it.copy(savedHosts = saved.toImmutableList()) }
+        _uiState.update { current ->
+          current.copy(
+            savedHosts = saved.toImmutableList(),
+            hosts = enrichDiscoveredHostsWithSavedIds(current.hosts, saved).toImmutableList(),
+          )
+        }
       }
     }
 
@@ -196,14 +201,15 @@ class PairingViewModel @Inject constructor(
         val hosts = runCatching { discoverHostsUseCase(udpPort) }
           .onFailure { err -> if (err is CancellationException) throw err }
           .getOrDefault(emptyList())
-        _uiState.update {
-          it.copy(
+        _uiState.update { current ->
+          val enriched = enrichDiscoveredHostsWithSavedIds(hosts, current.savedHosts)
+          current.copy(
             isDiscovering = false,
-            hosts = hosts.toImmutableList(),
-            lastMessage = if (hosts.isEmpty()) {
+            hosts = enriched.toImmutableList(),
+            lastMessage = if (enriched.isEmpty()) {
               "No Ubuntu hosts found on local network"
             } else {
-              "${hosts.size} Ubuntu host${if (hosts.size == 1) "" else "s"} nearby"
+              "${enriched.size} Ubuntu host${if (enriched.size == 1) "" else "s"} nearby"
             },
           )
         }
@@ -218,15 +224,21 @@ class PairingViewModel @Inject constructor(
   }
 
   fun connect(host: DiscoveredHost) {
+    val resolvedHost = if (host.hostId.isNotBlank()) {
+      host
+    } else {
+      val savedId = findSavedHostId(host.address, host.tcpPort, _uiState.value.savedHosts)
+      if (savedId.isNotEmpty()) host.copy(hostId = savedId) else host
+    }
     viewModelScope.launch {
       _uiState.update {
         it.copy(
-          selectedHost = host,
+          selectedHost = resolvedHost,
           showPairingSheet = true,
-          lastMessage = "Connecting to ${host.name}...",
+          lastMessage = "Connecting to ${resolvedHost.name}...",
         )
       }
-      connectHostUseCase(host)
+      connectHostUseCase(resolvedHost)
     }
   }
 
@@ -241,9 +253,10 @@ class PairingViewModel @Inject constructor(
         viewModelScope.launch {
           preferencesRepository.setManualAddress(raw)
         }
+        val expectedHostId = findSavedHostId(parsed.address, parsed.port, _uiState.value.savedHosts)
         connect(
           DiscoveredHost(
-            hostId = "",
+            hostId = expectedHostId,
             address = parsed.address,
             tcpPort = parsed.port,
             source = "manual",
@@ -251,6 +264,37 @@ class PairingViewModel @Inject constructor(
           ),
         )
         return true
+      }
+    }
+  }
+
+  private fun findSavedHostId(
+    address: String,
+    tcpPort: Int,
+    savedHosts: List<SavedHost>,
+  ): String = savedHosts
+    .firstOrNull { saved ->
+      saved.address.equals(address, ignoreCase = true) && saved.tcpPort == tcpPort
+    }
+    ?.hostId
+    ?.trim()
+    .orEmpty()
+
+  private fun enrichDiscoveredHostsWithSavedIds(
+    discovered: List<DiscoveredHost>,
+    savedHosts: List<SavedHost>,
+  ): List<DiscoveredHost> {
+    if (discovered.isEmpty() || savedHosts.isEmpty()) return discovered
+    val savedByEndpoint = savedHosts
+      .filter { it.hostId.isNotBlank() }
+      .associateBy { "${it.address.lowercase()}:${it.tcpPort}" }
+    if (savedByEndpoint.isEmpty()) return discovered
+    return discovered.map { host ->
+      if (host.hostId.isNotBlank()) {
+        host
+      } else {
+        val savedId = savedByEndpoint["${host.address.lowercase()}:${host.tcpPort}"]?.hostId?.trim()
+        if (!savedId.isNullOrEmpty()) host.copy(hostId = savedId) else host
       }
     }
   }

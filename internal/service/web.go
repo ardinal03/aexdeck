@@ -84,7 +84,7 @@ func validateWebURL(raw string) (string, error) {
 		return "", fmt.Errorf("url exceeds maximum length of %d characters", maxWebURLLength)
 	}
 	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			return "", fmt.Errorf("url contains invalid control or whitespace characters")
 		}
 	}
@@ -96,7 +96,7 @@ func validateWebURL(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("unsupported url scheme %q: only http and https are allowed", parsed.Scheme)
 	}
-	if strings.TrimSpace(parsed.Host) == "" {
+	if strings.TrimSpace(parsed.Hostname()) == "" {
 		return "", fmt.Errorf("url must include a valid host")
 	}
 	return trimmed, nil
@@ -116,7 +116,7 @@ func validateWebOpenMode(raw string) (string, error) {
 }
 
 func isSafeProfileDirToken(dir string) bool {
-	if dir == "" || len(dir) > 128 {
+	if dir == "" || dir == "." || dir == ".." || len(dir) > 128 {
 		return false
 	}
 	if strings.HasPrefix(dir, "-") {
@@ -126,7 +126,7 @@ func isSafeProfileDirToken(dir string) bool {
 		return false
 	}
 	for _, r := range dir {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return false
 		}
 	}

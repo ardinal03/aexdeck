@@ -36,12 +36,14 @@ const (
 	galaxyBudsPlacementInClosedCase uint8 = 4
 	galaxyBudsPlacementCharging     uint8 = 5
 
-	galaxyBudsSDPTimeout       = 4 * time.Second
-	galaxyBudsReadTimeout      = 1500 * time.Millisecond
-	galaxyBudsMinRetryBackoff  = 3 * time.Second
-	galaxyBudsMaxRetryBackoff  = 30 * time.Second
-	galaxyBudsRefreshWaitLimit = 2 * time.Second
-	galaxyBudsMaxFrameBufSize  = 16 * 1024
+	galaxyBudsSDPTimeout               = 4 * time.Second
+	galaxyBudsDialTimeout              = 5 * time.Second
+	galaxyBudsReadTimeout              = 1500 * time.Millisecond
+	galaxyBudsFastPathMaxSilentTimeout = 4
+	galaxyBudsMinRetryBackoff          = 3 * time.Second
+	galaxyBudsMaxRetryBackoff          = 30 * time.Second
+	galaxyBudsRefreshWaitLimit         = 2 * time.Second
+	galaxyBudsMaxFrameBufSize          = 16 * 1024
 )
 
 // GalaxyBudsBatterySnapshot holds per-earbud and charging-case telemetry parsed from
@@ -288,7 +290,7 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 		m.mu.Unlock()
 		backoff = galaxyBudsMinRetryBackoff
 
-		gotValidFrame, readErr := m.readLoop(ctx, sess, conn)
+		gotValidFrame, readErr := m.readLoopWithTimeout(ctx, sess, conn, fromFastPath)
 		_ = conn.Close()
 
 		m.mu.Lock()
@@ -326,6 +328,10 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 }
 
 func (m *GalaxyBudsBatteryMonitor) readLoop(ctx context.Context, sess *galaxyBudsSession, conn *rfcommConn) (bool, error) {
+	return m.readLoopWithTimeout(ctx, sess, conn, false)
+}
+
+func (m *GalaxyBudsBatteryMonitor) readLoopWithTimeout(ctx context.Context, sess *galaxyBudsSession, conn *rfcommConn, failOnSilentFastPath bool) (bool, error) {
 	// Ensure socket unblocks promptly on context cancellation without closing fd concurrently.
 	stopCancel := make(chan struct{})
 	cancelDone := make(chan struct{})
@@ -345,6 +351,7 @@ func (m *GalaxyBudsBatteryMonitor) readLoop(ctx context.Context, sess *galaxyBud
 	tmp := make([]byte, 1024)
 	buf := make([]byte, 0, 2048)
 	gotValidFrame := false
+	consecutiveTimeouts := 0
 
 	for {
 		if ctx.Err() != nil {
@@ -352,7 +359,16 @@ func (m *GalaxyBudsBatteryMonitor) readLoop(ctx context.Context, sess *galaxyBud
 		}
 		n, err := conn.Read(tmp)
 		if err != nil {
-			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EINTR) {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+				if failOnSilentFastPath && !gotValidFrame {
+					consecutiveTimeouts++
+					if consecutiveTimeouts >= galaxyBudsFastPathMaxSilentTimeout {
+						return false, fmt.Errorf("rfcomm fast-path channel silent after %d read timeouts", consecutiveTimeouts)
+					}
+				}
 				continue
 			}
 			return gotValidFrame, err
@@ -360,6 +376,7 @@ func (m *GalaxyBudsBatteryMonitor) readLoop(ctx context.Context, sess *galaxyBud
 		if n == 0 {
 			return gotValidFrame, errors.New("rfcomm EOF")
 		}
+		consecutiveTimeouts = 0
 
 		buf = append(buf, tmp[:n]...)
 		if len(buf) > galaxyBudsMaxFrameBufSize {
@@ -703,10 +720,15 @@ func galaxyBudsSnapshotsEquivalent(a, b GalaxyBudsBatterySnapshot) bool {
 // resolveGalaxyBudsRFCOMMChannel queries SDP via sdptool to find the RFCOMM channel
 // for sppUUID, returning (channel, true) only when SDP genuinely resolved a channel.
 func resolveGalaxyBudsRFCOMMChannel(ctx context.Context, mac, sppUUID string) (uint8, bool) {
+	normMAC := normalizeBluetoothMAC(mac)
+	if normMAC == "" {
+		return 0, false
+	}
+
 	sdpCtx, cancel := context.WithTimeout(ctx, galaxyBudsSDPTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(sdpCtx, "sdptool", "records", strings.ToUpper(mac))
+	cmd := exec.CommandContext(sdpCtx, "sdptool", "records", strings.ToUpper(normMAC))
 	out, err := cmd.Output()
 	if err == nil {
 		if ch, ok := parseSDPToolRFCOMMChannel(string(out), sppUUID); ok {
@@ -798,41 +820,82 @@ func dialGalaxyBudsRFCOMM(ctx context.Context, mac string, channel uint8) (*rfco
 		return nil, err
 	}
 
-	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, unix.BTPROTO_RFCOMM)
+	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.BTPROTO_RFCOMM)
 	if err != nil {
 		return nil, fmt.Errorf("rfcomm socket: %w", err)
 	}
 	conn := &rfcommConn{fd: fd}
 
-	tv := unix.NsecToTimeval(galaxyBudsReadTimeout.Nanoseconds())
-	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
-	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv)
-
-	doneDial := make(chan struct{})
-	cancelDone := make(chan struct{})
-	go func() {
-		defer close(cancelDone)
-		select {
-		case <-ctx.Done():
-			conn.Shutdown()
-		case <-doneDial:
-		}
-	}()
-
 	err = unix.Connect(fd, &unix.SockaddrRFCOMM{
 		Addr:    addr,
 		Channel: channel,
 	})
-	close(doneDial)
-	<-cancelDone
 	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("rfcomm connect: %w", err)
+		if !errors.Is(err, unix.EINPROGRESS) && !errors.Is(err, unix.EALREADY) {
+			_ = conn.Close()
+			return nil, fmt.Errorf("rfcomm connect: %w", err)
+		}
+		deadline := time.Now().Add(galaxyBudsDialTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+		for {
+			if ctx.Err() != nil {
+				_ = conn.Close()
+				return nil, ctx.Err()
+			}
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				_ = conn.Close()
+				return nil, fmt.Errorf("rfcomm connect timed out")
+			}
+			waitMs := 200
+			if remMs := int(rem.Milliseconds()); remMs < waitMs {
+				if remMs <= 0 {
+					waitMs = 1
+				} else {
+					waitMs = remMs
+				}
+			}
+			n, pollErr := unix.Poll(pfd, waitMs)
+			if pollErr != nil {
+				if errors.Is(pollErr, unix.EINTR) {
+					continue
+				}
+				_ = conn.Close()
+				return nil, fmt.Errorf("rfcomm connect poll: %w", pollErr)
+			}
+			if n == 0 {
+				continue
+			}
+			soErr, sockErr := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+			if sockErr != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("rfcomm connect status: %w", sockErr)
+			}
+			if soErr != 0 {
+				_ = conn.Close()
+				return nil, fmt.Errorf("rfcomm connect: %w", unix.Errno(soErr))
+			}
+			break
+		}
 	}
+
 	if ctx.Err() != nil {
 		_ = conn.Close()
 		return nil, ctx.Err()
 	}
+
+	// Switch back to blocking mode with bounded SO_RCVTIMEO/SO_SNDTIMEO for readLoop.
+	if err := unix.SetNonblock(fd, false); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("rfcomm blocking mode: %w", err)
+	}
+	tv := unix.NsecToTimeval(galaxyBudsReadTimeout.Nanoseconds())
+	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
+	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv)
+
 	return conn, nil
 }
 
@@ -840,14 +903,12 @@ func (c *rfcommConn) Read(p []byte) (int, error) {
 	return unix.Read(c.fd, p)
 }
 
-// Shutdown unblocks in-flight Connect/Read syscalls without closing the underlying fd.
+// Shutdown unblocks in-flight Read syscalls without closing the underlying fd.
 func (c *rfcommConn) Shutdown() {
 	c.mu.Lock()
-	closed := c.closed
-	fd := c.fd
-	c.mu.Unlock()
-	if !closed && fd >= 0 {
-		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
+	defer c.mu.Unlock()
+	if !c.closed && c.fd >= 0 {
+		_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
 	}
 }
 
@@ -855,12 +916,12 @@ func (c *rfcommConn) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.closed = true
-		fd := c.fd
-		c.mu.Unlock()
-		if fd >= 0 {
-			_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-			closeErr = unix.Close(fd)
+		if c.fd >= 0 {
+			_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
+			closeErr = unix.Close(c.fd)
+			c.fd = -1
 		}
 	})
 	return closeErr

@@ -2,6 +2,8 @@ package com.ucp.client.data.repository
 
 import android.content.Context
 import com.ucp.client.data.crypto.Ed25519IdentityManager
+import com.ucp.client.data.local.SavedHostDao
+import com.ucp.client.data.local.SavedHostEntity
 import com.ucp.client.data.network.NetworkMonitor
 import com.ucp.client.data.remote.UcpTlsClient
 import com.ucp.client.domain.model.ConnectionState
@@ -11,6 +13,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -166,5 +169,83 @@ class RepositoryImplsTest {
     assertNotNull(waiterResult)
     assertArrayEquals(pngBytes, waiterResult)
     coVerify(exactly = 2) { tlsClient.sendMacro("app-icon-shared-icon", "app_get_icon", any()) }
+  }
+
+  @Test
+  fun savedHostRepositoryUnpinsHostKeyOnlyWhenLastEndpointForHostIsRemoved() = runTest {
+    val testDispatcher = StandardTestDispatcher(testScheduler)
+    val dao = mockk<SavedHostDao>(relaxed = true)
+    val identityManager = mockk<Ed25519IdentityManager>(relaxed = true)
+    val repo = SavedHostRepositoryImpl(dao, identityManager, testDispatcher)
+
+    val entity1 = SavedHostEntity(
+      hostKey = "192.168.1.10:8443",
+      hostId = "host-xyz",
+      name = "Ubuntu",
+      address = "192.168.1.10",
+      tcpPort = 8443,
+      source = "udp",
+      lastConnectedAtMs = 100L,
+    )
+
+    // Another endpoint still references host-xyz -> must NOT unpin yet.
+    coEvery { dao.getByKey("192.168.1.10:8443") } returns entity1
+    coEvery { dao.countByHostId("host-xyz") } returns 1
+    repo.removeSavedHost("192.168.1.10", 8443)
+    coVerify(exactly = 1) { dao.deleteByKey("192.168.1.10:8443") }
+    verify(exactly = 0) { identityManager.unpinHostPublicKey(any()) }
+
+    // Last endpoint referencing host-xyz removed -> MUST unpin host public key.
+    coEvery { dao.countByHostId("host-xyz") } returns 0
+    repo.removeSavedHost("192.168.1.10", 8443)
+    verify(exactly = 1) { identityManager.unpinHostPublicKey("host-xyz") }
+  }
+
+  @Test
+  fun appsRepositoryRejectsOversizedIcons() = runTest {
+    val testDispatcher = StandardTestDispatcher(testScheduler)
+    val tlsClient = mockk<UcpTlsClient>(relaxed = true)
+    val context = mockk<Context>(relaxed = true)
+    val cacheDir = tempFolder.newFolder("cache_oversized")
+    every { context.cacheDir } returns cacheDir
+
+    val hugeBytes = ByteArray(129 * 1024) { 0x42 }
+    val hugeB64 = Base64.toBase64String(hugeBytes)
+    val output = """{"icon_id":"huge-icon","mime_type":"image/png","data_base64":"$hugeB64"}"""
+    coEvery { tlsClient.sendMacro("app-icon-huge-icon", "app_get_icon", any()) } returns
+      MacroResult(success = true, output = output)
+
+    val repo = AppsRepositoryImpl(tlsClient, context, testDispatcher)
+    assertNull(repo.getAppIcon("huge-icon"))
+    assertNull(repo.getCachedAppIconSync("huge-icon"))
+  }
+
+  @Test
+  fun mediaRepositoryRejectsOversizedArtworkAndEnforcesTotalByteBudget() = runTest {
+    val tlsClient = mockk<UcpTlsClient>(relaxed = true)
+    val repo = MediaRepositoryImpl(tlsClient)
+
+    // Entry > 1 MiB must be rejected.
+    val oversized = ByteArray(1024 * 1024 + 1) { 0x11 }
+    val oversizedJson = """{"artwork_id":"too-big","mime_type":"image/jpeg","data_base64":"${Base64.toBase64String(oversized)}"}"""
+    coEvery { tlsClient.sendMacro("media-get-artwork", "media_get_artwork", any()) } returns
+      MacroResult(success = true, output = oversizedJson)
+    assertNull(repo.getArtwork("too-big"))
+
+    // 9 entries of 1 MiB each exceed the 8 MiB total budget -> oldest entry ("art-0") must be evicted.
+    val oneMib = ByteArray(1024 * 1024) { 0x22 }
+    val oneMibB64 = Base64.toBase64String(oneMib)
+    for (i in 0..8) {
+      val id = "art-$i"
+      coEvery { tlsClient.sendMacro("media-get-artwork", "media_get_artwork", any()) } returns
+        MacroResult(success = true, output = """{"artwork_id":"$id","mime_type":"image/jpeg","data_base64":"$oneMibB64"}""")
+      assertNotNull(repo.getArtwork(id))
+    }
+
+    // Requesting art-0 again must trigger a new RPC because it was evicted by the 8 MiB cap.
+    coEvery { tlsClient.sendMacro("media-get-artwork", "media_get_artwork", any()) } returns
+      MacroResult(success = true, output = """{"artwork_id":"art-0","mime_type":"image/jpeg","data_base64":"$oneMibB64"}""")
+    assertNotNull(repo.getArtwork("art-0"))
+    coVerify(exactly = 11) { tlsClient.sendMacro("media-get-artwork", "media_get_artwork", any()) }
   }
 }

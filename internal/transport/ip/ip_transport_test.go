@@ -2,6 +2,7 @@ package ip
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -188,5 +189,59 @@ func TestNilListenerSafetyAndBadDial(t *testing.T) {
 	dialer := NewDialer(nil, transport.TransportWiFi)
 	if _, err := dialer.Dial("127.0.0.1:1", 200*time.Millisecond); err == nil {
 		t.Fatalf("expected error dialing closed port")
+	}
+}
+
+func TestListenClonesTLSConfigAndEnforcesTLS12(t *testing.T) {
+	cfg := selfSignedTLSConfig(t)
+	cfg.MinVersion = tls.VersionTLS10 // below TLS 1.2
+
+	listener, err := Listen("127.0.0.1:0", cfg, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("Listen error: %v", err)
+	}
+	defer listener.Close()
+
+	// Caller's TLSConfig must not be mutated.
+	if cfg.MinVersion != tls.VersionTLS10 {
+		t.Fatalf("expected caller tls.Config to remain unmutated, got MinVersion=%x", cfg.MinVersion)
+	}
+
+	// Accept one connection and verify TLS 1.0 client is rejected.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.ReadMessage()
+	}()
+
+	legacyConn, err := tls.Dial("tcp", listener.Addr(), &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS10,
+		MaxVersion:         tls.VersionTLS10,
+	})
+	if err == nil {
+		_ = legacyConn.Close()
+		t.Fatalf("expected TLS 1.0 handshake to be rejected by listener enforcing TLS 1.2+")
+	}
+	<-done
+}
+
+func TestDialerClonesTLSConfigAndDialContextCancel(t *testing.T) {
+	orig := &tls.Config{MinVersion: tls.VersionTLS12}
+	dialer := NewDialer(orig, transport.TransportWiFi)
+	orig.MinVersion = tls.VersionTLS13
+	if dialer.tlsConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("expected NewDialer to clone tlsConfig, got %x", dialer.tlsConfig.MinVersion)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialer.DialContext(ctx, "127.0.0.1:1"); err == nil {
+		t.Fatalf("expected DialContext to fail immediately on cancelled context")
 	}
 }

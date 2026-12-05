@@ -119,23 +119,26 @@ class WebLinksViewModel @Inject constructor(
     if (_uiState.value.isRefreshingProfiles) return
     viewModelScope.launch {
       _uiState.update { it.copy(isRefreshingProfiles = true) }
-      val result = webLinksRepository.fetchChromeProfiles()
-      _uiState.update { it.copy(isRefreshingProfiles = false) }
-      result.onSuccess { catalog ->
-        if (!silent) {
-          val msg = if (catalog.profiles.isNotEmpty()) {
-            "Synced ${catalog.profiles.size} Chrome profile${if (catalog.profiles.size == 1) "" else "s"}"
-          } else if (catalog.chromeAvailable) {
-            "Chrome detected · using Default profile"
-          } else {
-            "Chrome not found · using Default Browser"
+      try {
+        val result = webLinksRepository.fetchChromeProfiles()
+        result.onSuccess { catalog ->
+          if (!silent) {
+            val msg = if (catalog.profiles.isNotEmpty()) {
+              "Synced ${catalog.profiles.size} Chrome profile${if (catalog.profiles.size == 1) "" else "s"}"
+            } else if (catalog.chromeAvailable) {
+              "Chrome detected · using Default profile"
+            } else {
+              "Chrome not found · using Default Browser"
+            }
+            bannerController.show(msg, BannerSeverity.INFO)
           }
-          bannerController.show(msg, BannerSeverity.INFO)
+        }.onFailure { err ->
+          if (!silent) {
+            bannerController.show(err.message ?: "Failed to sync Chrome profiles", BannerSeverity.ERROR)
+          }
         }
-      }.onFailure { err ->
-        if (!silent) {
-          bannerController.show(err.message ?: "Failed to sync Chrome profiles", BannerSeverity.ERROR)
-        }
+      } finally {
+        _uiState.update { it.copy(isRefreshingProfiles = false) }
       }
     }
   }
@@ -199,28 +202,27 @@ class WebLinksViewModel @Inject constructor(
 
     viewModelScope.launch {
       _uiState.update { it.copy(isLaunching = true) }
-      preferencesRepository.setLastWebOpenMode(chosenMode.wireValue)
-      val res = webLinksRepository.openWebLink(
-        url = link.url,
-        profileDir = chosenProfileDir,
-        openMode = chosenMode,
-      )
-      _uiState.update {
-        it.copy(
-          isLaunching = false,
-          pendingLaunchLink = if (res.success) null else it.pendingLaunchLink,
+      try {
+        preferencesRepository.setLastWebOpenMode(chosenMode.wireValue)
+        val res = webLinksRepository.openWebLink(
+          url = link.url,
+          profileDir = chosenProfileDir,
+          openMode = chosenMode,
         )
-      }
-      if (res.success) {
-        bannerController.show(
-          "Opened ${link.title} · $profileLabel (${chosenMode.label})",
-          BannerSeverity.SUCCESS,
-        )
-      } else {
-        bannerController.show(
-          res.error.ifBlank { "Failed to open ${link.title}" },
-          BannerSeverity.ERROR,
-        )
+        if (res.success) {
+          _uiState.update { it.copy(pendingLaunchLink = null) }
+          bannerController.show(
+            "Opened ${link.title} · $profileLabel (${chosenMode.label})",
+            BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            res.error.ifBlank { "Failed to open ${link.title}" },
+            BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        _uiState.update { it.copy(isLaunching = false) }
       }
     }
   }

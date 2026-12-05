@@ -91,6 +91,7 @@ class ConnectionRepositoryImpl @Inject constructor(
 @Singleton
 class SavedHostRepositoryImpl @Inject constructor(
   private val savedHostDao: SavedHostDao,
+  private val identityManager: Ed25519IdentityManager,
   @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : SavedHostRepository {
   override fun observeSavedHosts(): Flow<List<SavedHost>> =
@@ -116,7 +117,13 @@ class SavedHostRepositoryImpl @Inject constructor(
   }
 
   override suspend fun removeSavedHost(address: String, tcpPort: Int) = withContext(ioDispatcher) {
-    savedHostDao.deleteByKey("$address:$tcpPort")
+    val key = "$address:$tcpPort"
+    val existing = savedHostDao.getByKey(key)
+    savedHostDao.deleteByKey(key)
+    val hostId = existing?.hostId?.trim().orEmpty()
+    if (hostId.isNotEmpty() && savedHostDao.countByHostId(hostId) == 0) {
+      identityManager.unpinHostPublicKey(hostId)
+    }
   }
 }
 

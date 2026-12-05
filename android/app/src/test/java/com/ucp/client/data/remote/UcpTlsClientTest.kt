@@ -148,6 +148,45 @@ class UcpTlsClientTest {
   }
 
   @Test
+  fun validateChallengeRequestAcceptsStrict64CharHexAndRejectsOraclePayloads() {
+    val nowSec = System.currentTimeMillis() / 1_000L
+    val validHex = "0123456789abcdefABCDEF01234567890123456789abcdefABCDEF0123456789"
+    client.validateChallengeRequest(
+      UcpProtocol.ChallengeRequestDto(
+        protocolVersion = UcpProtocol.VERSION,
+        challengeHex = validHex,
+        timestamp = nowSec,
+        hostSignature = "dGVzdHNpZw==",
+      ),
+    )
+
+    val invalidChallenges = listOf(
+      "",
+      "abcdef0123456789", // too short (16 chars)
+      validHex.dropLast(1), // 63 chars
+      validHex + "a", // 65 chars
+      "g".repeat(64), // non-hex character
+      "ucp-1\nconnect_req\nhost\ndev\n8443\n1700000000\n192.168.1.5".padEnd(64, 'a'), // newline oracle payload
+      " ".repeat(64),
+    )
+    for (bad in invalidChallenges) {
+      try {
+        client.validateChallengeRequest(
+          UcpProtocol.ChallengeRequestDto(
+            protocolVersion = UcpProtocol.VERSION,
+            challengeHex = bad,
+            timestamp = nowSec,
+            hostSignature = "dGVzdHNpZw==",
+          ),
+        )
+        fail("Expected IOException for invalid challenge_hex: '$bad'")
+      } catch (e: IOException) {
+        assertTrue(e.message.orEmpty().contains("Invalid challenge nonce"))
+      }
+    }
+  }
+
+  @Test
   fun commandTimeoutExceedsHostMacroTimeout() {
     assertEquals(20_000L, UcpTlsClient.COMMAND_TIMEOUT_MS)
   }

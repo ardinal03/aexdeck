@@ -1,5 +1,6 @@
 package com.ucp.client.data.protocol
 
+import java.net.URI
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 object UcpProtocol {
   const val VERSION = "ucp-1"
   const val TIMESTAMP_WINDOW_SECONDS = 300L
+  const val MAX_ARTWORK_URL_LENGTH = 2048
 
   const val TYPE_HANDSHAKE_REQ = "handshake_req"
   const val TYPE_HANDSHAKE_RESP = "handshake_resp"
@@ -501,6 +503,22 @@ object UcpProtocol {
     @SerialName("host_name") val hostName: String = "",
   )
 
+  fun isValidChallengeHex(value: String): Boolean =
+    value.length == 64 && value.all { ch ->
+      ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+    }
+
+  fun sanitizeArtworkUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_ARTWORK_URL_LENGTH) return ""
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return ""
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ""
+    if (!uri.scheme.equals("https", ignoreCase = true)) return ""
+    val host = uri.host?.trim().orEmpty()
+    if (host.isEmpty()) return ""
+    return trimmed
+  }
+
   fun handshakeRequestSigningPayload(
     deviceId: String,
     deviceName: String,
@@ -615,7 +633,8 @@ object UcpProtocol {
     if (payload == null || payload !is JsonObject) return null
     if (!payload.containsKey("has_active_player")) return null
     return runCatching {
-      json.decodeFromJsonElement(MediaStateDto.serializer(), payload)
+      val raw = json.decodeFromJsonElement(MediaStateDto.serializer(), payload)
+      raw.copy(artworkUrl = sanitizeArtworkUrl(raw.artworkUrl))
     }.getOrNull()
   }
 

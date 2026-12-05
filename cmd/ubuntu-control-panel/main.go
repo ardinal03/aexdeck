@@ -22,34 +22,112 @@ func rotateLogIfOversized(path string, maxBytes int64) {
 	if maxBytes <= 0 || path == "" {
 		return
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() < maxBytes {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() < maxBytes {
 		return
 	}
+	rotateLogFile(path)
+}
+
+func rotateLogFile(path string) {
 	backup := path + ".1"
-	_ = os.Remove(backup)
+	if info, err := os.Lstat(backup); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.Mode().IsRegular()) {
+		_ = os.Remove(backup)
+	}
 	if err := os.Rename(path, backup); err == nil {
 		_ = os.Chmod(backup, 0600)
 	}
 }
 
-func setupLogging(logPath string, debug bool) *os.File {
-	rotateLogIfOversized(logPath, maxLogFileBytes)
+func openLogFileStrict(path string) (*os.File, int64, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("log path %s is not a regular file", path)
+	}
+	_ = f.Chmod(0600)
+	return f, info.Size(), nil
+}
+
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	file     *os.File
+	size     int64
+}
+
+func newRotatingLogWriter(path string, maxBytes int64) (*rotatingLogWriter, error) {
+	rotateLogIfOversized(path, maxBytes)
+	f, size, err := openLogFileStrict(path)
+	if err != nil {
+		return nil, err
+	}
+	return &rotatingLogWriter{
+		path:     path,
+		maxBytes: maxBytes,
+		file:     f,
+		size:     size,
+	}, nil
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.file == nil {
+		return 0, os.ErrClosed
+	}
+	if w.maxBytes > 0 && w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
+		_ = w.file.Close()
+		w.file = nil
+		rotateLogFile(w.path)
+		f, size, err := openLogFileStrict(w.path)
+		if err != nil {
+			return 0, err
+		}
+		w.file = f
+		w.size = size
+	}
+	n, err := w.file.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+
+func setupLogging(logPath string, debug bool) io.Closer {
 	level := slog.LevelInfo
 	if debug {
 		level = slog.LevelDebug
 	}
 
 	var output io.Writer = os.Stderr
-	var logFile *os.File
-	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
-		_ = f.Chmod(0600)
-		logFile = f
+	var logCloser io.Closer
+	if rw, err := newRotatingLogWriter(logPath, maxLogFileBytes); err == nil {
+		logCloser = rw
 		// Mirror to stderr when running under systemd/journald or explicit --debug.
 		if debug || os.Getenv("JOURNAL_STREAM") != "" {
-			output = io.MultiWriter(f, os.Stderr)
+			output = io.MultiWriter(rw, os.Stderr)
 		} else {
-			output = f
+			output = rw
 		}
 	}
 
@@ -57,7 +135,7 @@ func setupLogging(logPath string, debug bool) *os.File {
 		Level: level,
 	}))
 	slog.SetDefault(logger)
-	return logFile
+	return logCloser
 }
 
 type cliAction int
@@ -103,25 +181,38 @@ func printUsage(w io.Writer) {
 }
 
 func main() {
-	cfg := config.Load()
-	opts := parseCLIArgs(os.Args[1:])
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	opts := parseCLIArgs(args)
 
 	switch opts.action {
 	case actionVersion:
 		fmt.Println(buildinfo.Summary())
-		return
+		return 0
 	case actionHelp:
 		printUsage(os.Stdout)
-		return
-	case actionDoctor:
-		os.Exit(runDoctor(os.Stdout, cfg, defaultDoctorDeps()))
+		return 0
+	}
+
+	cfg := config.Load()
+
+	if opts.action == actionDoctor {
+		return runDoctor(os.Stdout, cfg, defaultDoctorDeps())
 	}
 
 	debug := opts.debug || cfg.Development || os.Getenv("UCP_DEBUG") == "1"
-	logFile := setupLogging(cfg.LogFile, debug)
-	if logFile != nil {
-		defer logFile.Close()
+	logCloser := setupLogging(cfg.LogFile, debug)
+	var closeLogOnce sync.Once
+	closeLog := func() {
+		closeLogOnce.Do(func() {
+			if logCloser != nil {
+				_ = logCloser.Close()
+			}
+		})
 	}
+	defer closeLog()
 
 	slog.Info("starting ubuntu-control-panel",
 		"version", buildinfo.Version,
@@ -132,24 +223,24 @@ func main() {
 
 	if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) {
 		slog.Info("existing instance notified")
-		return
+		return 0
 	}
 
 	instance, err := singleinstance.Acquire(cfg.ConfigDir, cfg.RuntimeName)
 	if err != nil {
 		// One final repeat-launch check handles a race between two processes.
 		if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) {
-			return
+			return 0
 		}
 		slog.Error("could not acquire single-instance lock", "error", err)
-		return
+		return 1
 	}
 	defer instance.Close()
 
 	background, err := service.Start(cfg.DataDir, cfg.HTTPSPort, cfg.MDNSPort, cfg.Development)
 	if err != nil {
 		slog.Error("background service startup failed", "error", err)
-		return
+		return 1
 	}
 
 	var shutdownOnce sync.Once
@@ -166,14 +257,17 @@ func main() {
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
 	go func() {
 		<-signals
 		if !desktop.QuitCurrent() {
 			shutdown()
+			closeLog()
 			os.Exit(0)
 		}
 	}()
 
 	slog.Info("background services ready", "https_port", cfg.HTTPSPort)
 	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), shutdown)
+	return 0
 }

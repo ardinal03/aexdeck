@@ -3,6 +3,7 @@ package identity
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,7 +43,9 @@ func NewStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create data dir %s: %w", dataDir, err)
 	}
-	_ = os.Chmod(dataDir, 0700)
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to set permissions on data dir %s: %w", dataDir, err)
+	}
 
 	filePath := filepath.Join(dataDir, "known_devices.json")
 	s := &Store{
@@ -72,8 +75,8 @@ func validateDevice(d Device) error {
 }
 
 func (s *Store) load() error {
-	data, err := os.ReadFile(s.filePath)
-	if os.IsNotExist(err) {
+	data, err := readFileStrict(s.filePath, maxKnownDevicesBytes)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -176,7 +179,15 @@ func (s *Store) AddOrUpdate(device Device) error {
 	}
 
 	s.devices[device.ID] = device
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if ok {
+			s.devices[device.ID] = existing
+		} else {
+			delete(s.devices, device.ID)
+		}
+		return err
+	}
+	return nil
 }
 
 // UpdateIfTrusted atomically updates metadata for an existing trusted device whose public key matches.
@@ -219,12 +230,17 @@ func (s *Store) Remove(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.devices[id]; !ok {
+	existing, ok := s.devices[id]
+	if !ok {
 		return nil
 	}
 
 	delete(s.devices, id)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = existing
+		return err
+	}
+	return nil
 }
 
 // RemoveIfUntrusted atomically removes a device only if it is present and still untrusted.
@@ -238,7 +254,11 @@ func (s *Store) RemoveIfUntrusted(id string) error {
 	}
 
 	delete(s.devices, id)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = d
+		return err
+	}
+	return nil
 }
 
 // SetTrusted sets the trusted flag of a device.
@@ -251,10 +271,15 @@ func (s *Store) SetTrusted(id string, trusted bool) error {
 		return fmt.Errorf("device %s not found", id)
 	}
 
+	existing := d
 	d.Trusted = trusted
 	d.LastSeen = time.Now()
 	s.devices[id] = d
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = existing
+		return err
+	}
+	return nil
 }
 
 // UpdateTransport updates the active transport and last seen time for a device.
@@ -267,10 +292,15 @@ func (s *Store) UpdateTransport(id string, transport string) error {
 		return fmt.Errorf("device %s not found", id)
 	}
 
+	existing := d
 	d.ActiveTransport = transport
 	d.LastSeen = time.Now()
 	s.devices[id] = d
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = existing
+		return err
+	}
+	return nil
 }
 
 // UpdateEndpoint persists the latest discovered network endpoint for a device.
@@ -283,13 +313,18 @@ func (s *Store) UpdateEndpoint(id, address string, port int, transport, hostID s
 		return fmt.Errorf("device %s not found", id)
 	}
 
+	existing := d
 	d.EndpointAddress = address
 	d.EndpointPort = port
 	d.EndpointHostID = hostID
 	d.ActiveTransport = transport
 	d.LastSeen = time.Now()
 	s.devices[id] = d
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = existing
+		return err
+	}
+	return nil
 }
 
 // UpdateLastIP persists the latest observed IP address for a device (used for unicast UDP wake).
@@ -305,8 +340,13 @@ func (s *Store) UpdateLastIP(id, ip string) error {
 		return fmt.Errorf("device %s not found", id)
 	}
 
+	existing := d
 	d.LastIP = ip
 	d.LastSeen = time.Now()
 	s.devices[id] = d
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.devices[id] = existing
+		return err
+	}
+	return nil
 }

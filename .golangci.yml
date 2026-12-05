@@ -11,6 +11,8 @@ linters:
     - unused
     - misspell
     - bodyclose
+    - errcheck
+    - gosec
 
 linters-settings:
   govet:
@@ -19,6 +21,20 @@ linters-settings:
       - unusedwrite
   misspell:
     locale: US
+  errcheck:
+    exclude-functions:
+      - (io.Closer).Close
+      - (*os.File).Close
+      - (net.Conn).Close
+      - (net.Listener).Close
+      - (*net.UDPConn).Close
+      - (*github.com/godbus/dbus/v5.Conn).Close
+  gosec:
+    excludes:
+      - G104 # Covered by errcheck with targeted excludes
+      - G115 # Bounded integer conversions in protocol framing, audio/display metrics, and CGO
+      - G204 # Audited allowlisted subprocess invocations (enforced by audit-invariants.sh)
+      - G304 # Audited sysfs, XDG desktop/icon, and config file reads
 
 issues:
   max-issues-per-linter: 50
@@ -28,3 +44,9 @@ issues:
       linters:
         - bodyclose
         - unused
+        - errcheck
+        - gosec
+    - path: internal/transport/ip/ip_transport\.go
+      linters:
+        - gosec
+      text: "G402"

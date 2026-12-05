@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   host-go:
     name: Ubuntu Host (Go + .deb)
@@ -38,8 +42,17 @@ jobs:
 
       - name: Run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           govulncheck ./...
+
+      - name: ShellCheck scripts & security invariants audit
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          shellcheck scripts/*.sh .agents/skills/ucp-security-review/scripts/audit-invariants.sh
+          ./.agents/skills/ucp-security-review/scripts/audit-invariants.sh
 
       - name: Vet
         run: go vet ./...
@@ -55,6 +68,9 @@ jobs:
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/ubuntu-control-panel.service"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh"
 
   android-client:
@@ -85,9 +101,14 @@ jobs:
       - name: Run Detekt static analysis
         run: |
           DETEKT_VERSION="1.23.8"
-          curl -sSL "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
-            -o /tmp/detekt-cli.jar
-          java -jar /tmp/detekt-cli.jar \
+          # Official Maven Central SHA-256 for detekt-cli-1.23.8-all.jar
+          DETEKT_SHA256="3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245"
+          DETEKT_JAR="$RUNNER_TEMP/detekt-cli.jar"
+          curl --fail --show-error --silent --location \
+            "https://repo1.maven.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
+            -o "$DETEKT_JAR"
+          printf '%s  %s\n' "$DETEKT_SHA256" "$DETEKT_JAR" | sha256sum -c -
+          java -jar "$DETEKT_JAR" \
             --input android/app/src/main/java \
             --config android/config/detekt/detekt.yml \
             --build-upon-default-config
