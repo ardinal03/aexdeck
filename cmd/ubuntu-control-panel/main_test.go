@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ubuntu-control-panel/internal/config"
+)
+
+func TestParseCLIArgs(t *testing.T) {
+	if got := parseCLIArgs(nil); got.action != actionRun || got.debug {
+		t.Fatalf("unexpected default opts: %+v", got)
+	}
+	if got := parseCLIArgs([]string{"--version"}); got.action != actionVersion {
+		t.Fatalf("expected actionVersion, got %+v", got)
+	}
+	if got := parseCLIArgs([]string{"doctor"}); got.action != actionDoctor {
+		t.Fatalf("expected actionDoctor, got %+v", got)
+	}
+	if got := parseCLIArgs([]string{"--help"}); got.action != actionHelp {
+		t.Fatalf("expected actionHelp, got %+v", got)
+	}
+	if got := parseCLIArgs([]string{"--debug"}); got.action != actionRun || !got.debug {
+		t.Fatalf("expected debug run opts, got %+v", got)
+	}
+}
+
+func TestRotateLogIfOversized(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "application.log")
+
+	// Small file should not rotate.
+	if err := os.WriteFile(logPath, []byte("small"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLogIfOversized(logPath, 1024)
+	if _, err := os.Stat(logPath + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("small log file should not have rotated")
+	}
+
+	// Oversized file should rotate to .1 with 0600 mode.
+	big := bytes.Repeat([]byte("x"), 2048)
+	if err := os.WriteFile(logPath, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLogIfOversized(logPath, 1024)
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("original oversized log should have been renamed")
+	}
+	info, err := os.Stat(logPath + ".1")
+	if err != nil {
+		t.Fatalf("expected rotated backup log: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("rotated backup mode = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestRunDoctorAllHealthy(t *testing.T) {
+	deps := doctorDeps{
+		getenv: func(k string) string {
+			switch k {
+			case "DBUS_SESSION_BUS_ADDRESS":
+				return "unix:path=/run/user/1000/bus"
+			case "WAYLAND_DISPLAY":
+				return "wayland-0"
+			default:
+				return ""
+			}
+		},
+		lookPath: func(name string) (string, error) {
+			return "/usr/bin/" + name, nil
+		},
+		runCmd: func(_ context.Context, name string, args ...string) (string, error) {
+			switch name {
+			case "pactl":
+				return "Server Name: PulseAudio (on PipeWire 1.0.5)\n", nil
+			case "systemctl":
+				return "active\n", nil
+			case "ufw":
+				return "Status: active\n8443/tcp ALLOW IN\n8444/udp ALLOW IN\n", nil
+			default:
+				return "", nil
+			}
+		},
+		readFile: func(path string) ([]byte, error) {
+			return []byte("[General]\nExperimental = true\n"), nil
+		},
+		glob: func(pattern string) ([]string, error) {
+			if strings.Contains(pattern, "i2c") {
+				return []string{"/dev/i2c-1"}, nil
+			}
+			return []string{"/sys/class/hwmon/hwmon3/pwm1_enable"}, nil
+		},
+		openRW: func(string) error { return nil },
+	}
+
+	var buf bytes.Buffer
+	code := runDoctor(&buf, config.Config{
+		HTTPSPort: 8443,
+		DataDir:   "/tmp/ucp",
+		LogFile:   "/tmp/ucp/application.log",
+	}, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d:\n%s", code, buf.String())
+	}
+	if !strings.Contains(buf.String(), "Summary: 0 failed, 0 warnings") {
+		t.Fatalf("expected 0 failed 0 warnings:\n%s", buf.String())
+	}
+}
+
+func TestRunDoctorMissingCriticalDeps(t *testing.T) {
+	deps := doctorDeps{
+		getenv:   func(string) string { return "" },
+		lookPath: func(string) (string, error) { return "", errors.New("not found") },
+		runCmd:   func(context.Context, string, ...string) (string, error) { return "", errors.New("fail") },
+		readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		glob:     func(string) ([]string, error) { return nil, nil },
+		openRW:   func(string) error { return os.ErrPermission },
+	}
+
+	var buf bytes.Buffer
+	code := runDoctor(&buf, config.Config{
+		Development: true,
+		HTTPSPort:   18443,
+		DataDir:     "/tmp/ucp-dev",
+		LogFile:     "/tmp/ucp-dev/application.log",
+	}, deps)
+
+	if code != 1 {
+		t.Fatalf("expected exit 1 when D-Bus and pactl are missing, got %d", code)
+	}
+	if !strings.Contains(buf.String(), "[FAIL]") {
+		t.Fatalf("expected [FAIL] markers in output:\n%s", buf.String())
+	}
+}

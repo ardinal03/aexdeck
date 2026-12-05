@@ -17,14 +17,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Retrofit / OkHttp
--keepattributes Signature, Exceptions
--keepclassmembers,allowshrinking,allowobfuscation interface * {
-    @retrofit2.http.* <methods>;
-}
+# OkHttp (used by Coil ImageLoader)
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn retrofit2.**
 
 # BouncyCastle Ed25519
 -dontwarn org.bouncycastle.**
@@ -34,6 +29,3 @@
 # Room
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
-
-# Google Tink (androidx.security.crypto) compile-only errorprone annotations
--dontwarn com.google.errorprone.annotations.**

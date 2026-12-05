@@ -1,26 +1,57 @@
 package ip
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"ubuntu-control-panel/internal/transport"
 )
 
+func selfSignedTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
 func TestClassifyInterface(t *testing.T) {
 	sysDir := t.TempDir()
 
-	// Wireless interface (wireless dir)
 	if err := os.MkdirAll(filepath.Join(sysDir, "wlp2s0", "wireless"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Wireless interface (phy80211 dir)
 	if err := os.MkdirAll(filepath.Join(sysDir, "wlan0", "phy80211"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Wired Ethernet interface
 	if err := os.MkdirAll(filepath.Join(sysDir, "enp3s0"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -50,5 +81,112 @@ func TestDetectTransportForLocalAddrFallback(t *testing.T) {
 	loopback := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8443}
 	if got := detectTransportForLocalAddr(loopback, transport.TransportWiFi); got != transport.TransportWiFi {
 		t.Fatalf("loopback addr = %s, want wifi", got)
+	}
+}
+
+func TestListenAcceptDialPlainTCP(t *testing.T) {
+	listener, err := Listen("127.0.0.1:0", nil, "")
+	if err != nil {
+		t.Fatalf("Listen error: %v", err)
+	}
+	defer listener.Close()
+
+	if listener.TransportType() != transport.TransportWiFi {
+		t.Fatalf("default transport = %q, want wifi", listener.TransportType())
+	}
+	if listener.Addr() == "" {
+		t.Fatalf("expected non-empty Addr")
+	}
+
+	dialer := NewDialer(nil, "")
+	if dialer.TransportType() != transport.TransportWiFi {
+		t.Fatalf("default dialer transport = %q, want wifi", dialer.TransportType())
+	}
+
+	acceptedCh := make(chan transport.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			acceptedCh <- conn
+		}
+	}()
+
+	clientConn, err := dialer.Dial(listener.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial error: %v", err)
+	}
+	defer clientConn.Close()
+
+	serverConn := <-acceptedCh
+	defer serverConn.Close()
+
+	want := []byte(`{"type":"ping"}`)
+	if err := clientConn.WriteMessage(want); err != nil {
+		t.Fatalf("client WriteMessage error: %v", err)
+	}
+	got, err := serverConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("server ReadMessage error: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestListenAcceptDialTLS(t *testing.T) {
+	serverTLS := selfSignedTLSConfig(t)
+	listener, err := Listen("127.0.0.1:0", serverTLS, transport.TransportLAN)
+	if err != nil {
+		t.Fatalf("TLS Listen error: %v", err)
+	}
+	defer listener.Close()
+
+	if listener.TransportType() != transport.TransportLAN {
+		t.Fatalf("transport = %q, want lan", listener.TransportType())
+	}
+
+	want := []byte(`{"type":"pong"}`)
+	serverErrCh := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		defer conn.Close()
+		serverErrCh <- conn.WriteMessage(want)
+	}()
+
+	dialer := NewDialer(&tls.Config{}, transport.TransportLAN)
+	clientConn, err := dialer.Dial(listener.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("TLS Dial error: %v", err)
+	}
+	defer clientConn.Close()
+
+	got, err := clientConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("client ReadMessage error: %v", err)
+	}
+	if err := <-serverErrCh; err != nil {
+		t.Fatalf("server WriteMessage error: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestNilListenerSafetyAndBadDial(t *testing.T) {
+	nilL := &IPListener{}
+	if nilL.Addr() != "" {
+		t.Fatalf("expected empty Addr for nil listener")
+	}
+	if err := nilL.Close(); err != nil {
+		t.Fatalf("expected nil Close error, got %v", err)
+	}
+
+	dialer := NewDialer(nil, transport.TransportWiFi)
+	if _, err := dialer.Dial("127.0.0.1:1", 200*time.Millisecond); err == nil {
+		t.Fatalf("expected error dialing closed port")
 	}
 }

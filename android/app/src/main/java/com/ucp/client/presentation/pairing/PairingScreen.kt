@@ -409,6 +409,8 @@ fun PairingScreen(
     PairingSettingsSheet(
       devMode = state.devMode,
       identity = state.identity,
+      connectionState = state.connectionState,
+      isLocalNetworkAvailable = state.isLocalNetworkAvailable,
       onToggleDevMode = viewModel::toggleDevMode,
       onDismiss = { showSettingsSheet = false },
     )

@@ -296,7 +296,11 @@ class UcpTlsClient @Inject constructor(
         _batteryState.value = BatteryState()
         _audioState.value = AudioState()
         _powerState.value = PowerState()
-        _state.value = ConnectionState.Connected(host, resp.hostId)
+        _state.value = ConnectionState.Connected(
+          host = host,
+          hostId = resp.hostId,
+          hostVersion = resp.hostVersion,
+        )
         true
       }
     }
@@ -748,6 +752,7 @@ class UcpTlsClient @Inject constructor(
       status = dto.status,
       hostId = dto.hostId,
       hostPublicKey = dto.hostPublicKey,
+      hostVersion = dto.hostVersion,
       error = dto.error,
     )
   }
@@ -830,6 +835,7 @@ class UcpTlsClient @Inject constructor(
     val status: String,
     val hostId: String,
     val hostPublicKey: String,
+    val hostVersion: String = "",
     val error: String,
   )
 

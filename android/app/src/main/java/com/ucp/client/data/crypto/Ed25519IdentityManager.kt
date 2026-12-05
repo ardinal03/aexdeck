@@ -3,12 +3,18 @@ package com.ucp.client.data.crypto
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import com.ucp.client.domain.model.DeviceIdentity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 import javax.inject.Singleton
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
@@ -51,20 +57,165 @@ object Ed25519Crypto {
   }
 }
 
-@Singleton
-class Ed25519IdentityManager @Inject constructor(
-  @ApplicationContext private val context: Context,
-) {
-  private val lock = Any()
-  private val prefs: SharedPreferences by lazy { createEncryptedPrefsWithMigration() }
+/**
+ * Pure AES-256-GCM envelope helper used to encrypt secret values with an Android Keystore key
+ * (versioned format: "v1:<base64(iv[12] || ciphertext+tag)>").
+ */
+internal object AesGcmSecretCipher {
+  private const val TRANSFORMATION = "AES/GCM/NoPadding"
+  private const val TAG_LENGTH_BITS = 128
+  private const val IV_LENGTH_BYTES = 12
+  private const val PREFIX_V1 = "v1:"
 
+  fun encrypt(secretKey: SecretKey, plaintext: String, associatedData: String): String {
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+    val iv = cipher.iv
+    require(iv.size == IV_LENGTH_BYTES) { "Unexpected GCM IV length: ${iv.size}" }
+    cipher.updateAAD(associatedData.toByteArray(StandardCharsets.UTF_8))
+    val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+    val combined = ByteArray(iv.size + ciphertext.size)
+    System.arraycopy(iv, 0, combined, 0, iv.size)
+    System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+    return PREFIX_V1 + Base64.toBase64String(combined)
+  }
+
+  fun decrypt(secretKey: SecretKey, encoded: String, associatedData: String): String? {
+    if (!encoded.startsWith(PREFIX_V1)) return null
+    return runCatching {
+      val combined = Base64.decode(encoded.removePrefix(PREFIX_V1))
+      if (combined.size <= IV_LENGTH_BYTES) return null
+      val iv = combined.copyOfRange(0, IV_LENGTH_BYTES)
+      val ciphertext = combined.copyOfRange(IV_LENGTH_BYTES, combined.size)
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BITS, iv))
+      cipher.updateAAD(associatedData.toByteArray(StandardCharsets.UTF_8))
+      String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+    }.getOrNull()
+  }
+}
+
+internal interface SecretKeyValueStore {
+  fun getString(key: String): String?
+  fun putString(key: String, value: String)
+}
+
+internal class AndroidKeystoreSecretStore(
+  private val context: Context,
+) : SecretKeyValueStore {
+  private val lock = Any()
+
+  private val secretKey: SecretKey? by lazy {
+    runCatching { loadOrCreateKeystoreKey() }
+      .onFailure { err ->
+        Timber.w(err, "Android Keystore unavailable; falling back to private SharedPreferences")
+      }
+      .getOrNull()
+  }
+
+  private val prefs: SharedPreferences by lazy {
+    val target = context.getSharedPreferences(KEYSTORE_PREFS_NAME, Context.MODE_PRIVATE)
+    migrateLegacyPlainPrefs(target)
+    target
+  }
+
+  override fun getString(key: String): String? = synchronized(lock) {
+    val raw = prefs.getString(key, null) ?: return@synchronized null
+    val keyObj = secretKey
+    if (keyObj != null && raw.startsWith("v1:")) {
+      return@synchronized AesGcmSecretCipher.decrypt(keyObj, raw, associatedData = key)
+    }
+    if (raw.startsWith("v1:")) {
+      Timber.w("Encrypted entry %s cannot be decrypted without Keystore key", key)
+      return@synchronized null
+    }
+    raw
+  }
+
+  override fun putString(key: String, value: String) = synchronized(lock) {
+    val keyObj = secretKey
+    val stored = if (keyObj != null) {
+      runCatching { AesGcmSecretCipher.encrypt(keyObj, value, associatedData = key) }
+        .onFailure { err -> Timber.w(err, "Keystore encryption failed for %s; storing privately", key) }
+        .getOrDefault(value)
+    } else {
+      value
+    }
+    prefs.edit().putString(key, stored).apply()
+  }
+
+  private fun migrateLegacyPlainPrefs(target: SharedPreferences) {
+    val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+    val legacyEntries = legacy.all
+    if (legacyEntries.isEmpty() || target.contains(KEY_PRIVATE_SEED)) return
+
+    val keyObj = secretKey
+    val editor = target.edit()
+    var migrated = 0
+    legacyEntries.forEach { (k, v) ->
+      if (v is String) {
+        val valueToStore = if (keyObj != null) {
+          runCatching { AesGcmSecretCipher.encrypt(keyObj, v, associatedData = k) }.getOrDefault(v)
+        } else {
+          v
+        }
+        editor.putString(k, valueToStore)
+        migrated++
+      }
+    }
+    if (migrated > 0 && editor.commit()) {
+      legacy.edit().clear().apply()
+      Timber.i("Migrated %d legacy identity entries to Android Keystore storage", migrated)
+    }
+  }
+
+  private fun loadOrCreateKeystoreKey(): SecretKey {
+    val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+    if (existing != null) return existing
+
+    val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+    val spec = KeyGenParameterSpec.Builder(
+      KEYSTORE_ALIAS,
+      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+    )
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setKeySize(256)
+      .setRandomizedEncryptionRequired(true)
+      .build()
+    keyGenerator.init(spec)
+    return keyGenerator.generateKey()
+  }
+
+  private companion object {
+    const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    const val KEYSTORE_ALIAS = "ucp_identity_aes_gcm_v1"
+    const val LEGACY_PREFS_NAME = "ucp_identity"
+    const val KEYSTORE_PREFS_NAME = "ucp_identity_ks_v1"
+    const val KEY_PRIVATE_SEED = "ed25519_seed_b64"
+  }
+}
+
+@Singleton
+class Ed25519IdentityManager internal constructor(
+  private val store: SecretKeyValueStore,
+  private val deviceNameProvider: () -> String,
+) {
+  @Inject
+  constructor(@ApplicationContext context: Context) : this(
+    store = AndroidKeystoreSecretStore(context),
+    deviceNameProvider = ::defaultDeviceName,
+  )
+
+  private val lock = Any()
   private val privateKeySeed: ByteArray by lazy { loadOrCreateSeed() }
   private val publicKeyBytes: ByteArray by lazy { Ed25519Crypto.publicKeyFromSeed(privateKeySeed) }
 
   fun getIdentity(): DeviceIdentity = DeviceIdentity(
     deviceId = Ed25519Crypto.deviceId(publicKeyBytes),
     publicKeyBase64 = Ed25519Crypto.encodeBase64(publicKeyBytes),
-    deviceName = buildDeviceName(),
+    deviceName = deviceNameProvider(),
   )
 
   fun sign(message: ByteArray): ByteArray =
@@ -73,79 +224,39 @@ class Ed25519IdentityManager @Inject constructor(
   fun getPinnedHostPublicKey(hostId: String): String? {
     val cleanId = hostId.trim()
     if (cleanId.isEmpty()) return null
-    return prefs.getString("$KEY_TRUSTED_HOST_PREFIX$cleanId", null)
+    return store.getString("$KEY_TRUSTED_HOST_PREFIX$cleanId")
   }
 
   fun pinHostPublicKey(hostId: String, publicKeyBase64: String) {
     val cleanId = hostId.trim()
     val cleanPub = publicKeyBase64.trim()
     if (cleanId.isEmpty() || cleanPub.isEmpty()) return
-    prefs.edit().putString("$KEY_TRUSTED_HOST_PREFIX$cleanId", cleanPub).apply()
-  }
-
-  private fun createEncryptedPrefsWithMigration(): SharedPreferences {
-    val encrypted = runCatching {
-      val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-      EncryptedSharedPreferences.create(
-        context,
-        ENCRYPTED_PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-      )
-    }.onFailure { err ->
-      Timber.w(err, "EncryptedSharedPreferences unavailable; falling back to private prefs")
-    }.getOrNull()
-
-    if (encrypted == null) {
-      return context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
-    // One-time seamless migration from legacy plain SharedPreferences so existing paired devices stay trusted.
-    val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-    val legacyEntries = legacy.all
-    if (legacyEntries.isNotEmpty() && !encrypted.contains(KEY_PRIVATE_SEED)) {
-      val editor = encrypted.edit()
-      legacyEntries.forEach { (k, v) ->
-        if (v is String) {
-          editor.putString(k, v)
-        }
-      }
-      if (editor.commit()) {
-        legacy.edit().clear().apply()
-        Timber.i("Migrated Ed25519 identity and %d entries to EncryptedSharedPreferences", legacyEntries.size)
-      }
-    }
-    return encrypted
+    store.putString("$KEY_TRUSTED_HOST_PREFIX$cleanId", cleanPub)
   }
 
   private fun loadOrCreateSeed(): ByteArray = synchronized(lock) {
-    val existing = prefs.getString(KEY_PRIVATE_SEED, null)
+    val existing = store.getString(KEY_PRIVATE_SEED)
     if (existing != null) {
-      val decoded = Ed25519Crypto.decodeBase64(existing)
-      if (decoded.size == 32) return@synchronized decoded
+      val decoded = runCatching { Ed25519Crypto.decodeBase64(existing) }.getOrNull()
+      if (decoded != null && decoded.size == 32) return@synchronized decoded
     }
     val generated = Ed25519Crypto.generatePrivateKeySeed()
-    prefs.edit().putString(KEY_PRIVATE_SEED, Ed25519Crypto.encodeBase64(generated)).apply()
+    store.putString(KEY_PRIVATE_SEED, Ed25519Crypto.encodeBase64(generated))
     generated
   }
 
-  private fun buildDeviceName(): String {
-    val manufacturer = Build.MANUFACTURER.orEmpty().trim()
-    val model = Build.MODEL.orEmpty().trim()
-    return when {
-      model.isEmpty() -> "Android Client"
-      manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
-      else -> "$manufacturer $model"
-    }
-  }
-
   private companion object {
-    const val LEGACY_PREFS_NAME = "ucp_identity"
-    const val ENCRYPTED_PREFS_NAME = "ucp_identity_encrypted"
     const val KEY_PRIVATE_SEED = "ed25519_seed_b64"
     const val KEY_TRUSTED_HOST_PREFIX = "trusted_host_pub_"
+
+    fun defaultDeviceName(): String {
+      val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+      val model = Build.MODEL.orEmpty().trim()
+      return when {
+        model.isEmpty() -> "Android Client"
+        manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
+        else -> "$manufacturer $model"
+      }
+    }
   }
 }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DisplaySettings
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -57,7 +58,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +82,8 @@ import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.PowerState
 import com.ucp.client.presentation.apps.NativeAppIconBox
+import com.ucp.client.presentation.common.AboutDiagnosticsSheet
+import com.ucp.client.presentation.common.DiagnosticSnapshot
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.common.ucpAmbientBackdrop
@@ -102,6 +107,7 @@ fun DashboardScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val connected = state.connectionState as? ConnectionState.Connected
+  var showDiagnosticsSheet by remember { mutableStateOf(false) }
 
   val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
 
@@ -167,6 +173,7 @@ fun DashboardScreen(
           viewModel.exitEditDeckMode()
           onOpenPairingManage()
         },
+        onOpenDiagnostics = { showDiagnosticsSheet = true },
         onPing = viewModel::ping,
         onDisconnect = handleDisconnect,
       )
@@ -251,6 +258,17 @@ fun DashboardScreen(
       )
     }
   }
+
+    if (showDiagnosticsSheet) {
+      AboutDiagnosticsSheet(
+        snapshot = DiagnosticSnapshot(
+          connectionState = state.connectionState,
+          isLocalNetworkAvailable = state.isLocalNetworkAvailable,
+          lastPingMs = state.lastPingMs,
+        ),
+        onDismiss = { showDiagnosticsSheet = false },
+      )
+    }
   }
 }
 
@@ -260,6 +278,7 @@ private fun DashboardUnifiedTopBar(
   hostSubtitle: String,
   lastPingMs: Long?,
   onOpenPairingManage: () -> Unit,
+  onOpenDiagnostics: () -> Unit,
   onPing: () -> Unit,
   onDisconnect: () -> Unit,
 ) {
@@ -346,6 +365,24 @@ private fun DashboardUnifiedTopBar(
         style = MaterialTheme.typography.labelMedium,
         fontFamily = if (lastPingMs != null) UbuntuMonoFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
         color = if (lastPingMs != null) UcpColors.EmeraldConnected else UcpColors.TextPrimary,
+      )
+    }
+
+    // Compact Diagnostics Info Squircle
+    Box(
+      modifier = Modifier
+        .size(36.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateSurface)
+        .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(12.dp))
+        .clickable(onClick = onOpenDiagnostics),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Info,
+        contentDescription = "About and diagnostics",
+        tint = UcpColors.TextSecondary,
+        modifier = Modifier.size(17.dp),
       )
     }
 

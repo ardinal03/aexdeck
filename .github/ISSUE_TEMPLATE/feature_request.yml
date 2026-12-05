@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an improvement or new control capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the workflow you want to control from your Android device.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this work on Ubuntu GNOME and the Android app?
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Security / Permission Considerations
+      description: Does this require D-Bus, PipeWire, udev, or other Linux permissions (without arbitrary shell execution)?

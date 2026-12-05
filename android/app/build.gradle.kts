@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -7,6 +9,30 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
+val localProps = Properties().apply {
+  val f = rootProject.file("local.properties")
+  if (f.isFile) {
+    f.inputStream().use { load(it) }
+  }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+  (findProperty(propKey) as String?)?.takeIf { it.isNotBlank() }
+    ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+    ?: localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingProp("ucp.signing.storeFile", "UCP_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("ucp.signing.storePassword", "UCP_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("ucp.signing.keyAlias", "UCP_KEY_ALIAS")
+val releaseKeyPassword = signingProp("ucp.signing.keyPassword", "UCP_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+  !releaseStorePassword.isNullOrBlank() &&
+  !releaseKeyAlias.isNullOrBlank() &&
+  !releaseKeyPassword.isNullOrBlank()
+
+val ucpVersionName = (findProperty("ucpVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.2.0"
+val ucpVersionCode = (findProperty("ucpVersionCode") as String?)?.toIntOrNull() ?: 3
+
 android {
   namespace = "com.ucp.client"
   compileSdk = 35
@@ -15,14 +41,28 @@ android {
     applicationId = "com.ucp.client"
     minSdk = 24
     targetSdk = 35
-    versionCode = 2
-    versionName = "1.0.0"
+    versionCode = ucpVersionCode
+    versionName = ucpVersionName
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(releaseStoreFile!!)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(
         getDefaultProguardFile("proguard-android-optimize.txt"),
         "proguard-rules.pro",
@@ -44,12 +84,28 @@ android {
     buildConfig = true
   }
 
+  lint {
+    abortOnError = true
+    warningsAsErrors = false
+    checkReleaseBuilds = false
+    disable += setOf(
+      "GradleDependency",
+      "NewerVersionAvailable",
+      "AndroidGradlePluginVersion",
+    )
+  }
+
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
       excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     }
   }
+}
+
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+  arg("room.incremental", "true")
 }
 
 dependencies {
@@ -72,17 +128,13 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.room.ktx)
   ksp(libs.androidx.room.compiler)
-  implementation(libs.androidx.security.crypto)
   implementation(libs.hilt.android)
   ksp(libs.hilt.compiler)
   implementation(libs.androidx.hilt.navigation.compose)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.collections.immutable)
   implementation(libs.kotlinx.serialization.json)
-  implementation(libs.retrofit)
-  implementation(libs.retrofit.converter.kotlinx.serialization)
   implementation(libs.okhttp)
-  implementation(libs.okhttp.logging.interceptor)
   implementation(libs.lottie.compose)
   implementation(libs.coil.compose)
   implementation(libs.reorderable)

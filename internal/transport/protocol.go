@@ -47,6 +47,7 @@ type HandshakeResponse struct {
 	Status          string `json:"status"`
 	HostID          string `json:"host_id"`
 	HostPublicKey   string `json:"host_public_key"`
+	HostVersion     string `json:"host_version,omitempty"`
 	Timestamp       int64  `json:"timestamp,omitempty"`
 	Signature       string `json:"signature,omitempty"`
 	Error           string `json:"error,omitempty"`

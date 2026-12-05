@@ -6,8 +6,9 @@
 
 [![Go](https://img.shields.io/badge/Host-Go%201.24%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Protocol](https://img.shields.io/badge/Protocol-ucp--1%20(TLS%20%2B%20Ed25519)-10B981)](docs/android-server-protocol.md)
+[![CI](https://github.com/ardinal03/ubuntu-control-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/ardinal03/ubuntu-control-panel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](LICENSE)
 
 </div>
@@ -79,10 +80,43 @@ flowchart LR
 
 ---
 
-## 🚀 Quick Start
+## 📦 Installation (GitHub Releases — Recommended)
+
+Pre-built **Ubuntu 24.04 LTS+ (`.deb`)** packages and **Android (`.apk`)** binaries are published on the [GitHub Releases](https://github.com/ardinal03/ubuntu-control-panel/releases) page with `SHA256SUMS.txt`.
+
+### 1. Install the Ubuntu Host (`.deb`)
+```bash
+sudo apt install ./ubuntu-control-panel_<version>_amd64.deb
+
+# Start & enable automatic startup with your GNOME session (systemd --user)
+systemctl --user daemon-reload
+systemctl --user enable --now ubuntu-control-panel.service
+
+# Verify prerequisites, permissions, and ports
+ubuntu-control-panel doctor
+```
+
+Optional hardware enhancements (bundled inside the `.deb`):
+```bash
+# External monitor brightness via DDC/CI (most monitors work out-of-the-box via uaccess)
+sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh
+
+# Bluetooth headset battery reporting (BlueZ Experimental)
+sudo /usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh
+
+# Laptop fan Auto <-> Max Boost control (adds user to ucp-fan group)
+sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh
+```
+
+### 2. Install the Android Client (`.apk`)
+Download `ubuntu-control-panel-android-v<version>.apk` from Releases, install on Android 7.0+ (API 24+), connect both devices to the same Wi-Fi/LAN, and approve the pairing dialog on Ubuntu.
+
+---
+
+## 🛠️ Building from Source
 
 ### 1. Ubuntu Host Prerequisites
-Install the build/runtime dependencies on Ubuntu (22.04 / 24.04 / 26.04+):
+Official target: **Ubuntu 24.04 LTS+** (`noble` / `26.04+`):
 
 ```bash
 sudo apt update
@@ -162,7 +196,29 @@ ubuntu-control-panel/
 
 ---
 
+## 🩺 Troubleshooting
+
+Run the built-in host diagnostic tool first:
+```bash
+ubuntu-control-panel doctor
+journalctl --user -u ubuntu-control-panel.service -n 50 --no-pager
+```
+
+- **Phone cannot discover or reach Ubuntu host:** Ensure both devices are on the same Wi-Fi/LAN (AP/client isolation disabled). If UFW is enabled, allow LAN ports:
+  ```bash
+  sudo ufw allow 8443/tcp
+  sudo ufw allow 8444/udp
+  ```
+- **External monitor brightness says unavailable:** Run `sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh` (or install `ddcutil` with `sudo apt install ddcutil`). Software Mutter gamma dimming is used automatically if the monitor lacks DDC/CI.
+- **Fan Boost shows "Setup required":** Run `sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh`, then log out and back in so the `ucp-fan` group takes effect.
+- **Connection drops when phone screen locks:** Disable aggressive OEM battery optimization for **UCP Client** in Android Settings → Apps → Battery → Unrestricted.
+- **Filing a bug report:** Paste both `ubuntu-control-panel doctor` output and the Android **About & Diagnostics → Copy Report** snippet into a GitHub Issue.
+
+---
+
 ## 📚 Documentation
+
+See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | Document | Description |
 |---|---|

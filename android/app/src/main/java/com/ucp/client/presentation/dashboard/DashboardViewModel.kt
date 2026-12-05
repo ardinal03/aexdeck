@@ -46,11 +46,8 @@ import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
 import com.ucp.client.domain.usecase.ToggleMuteUseCase
 import com.ucp.client.domain.usecase.UnpinAppTileUseCase
 import com.ucp.client.presentation.common.BannerSeverity
-import com.ucp.client.presentation.common.InAppBanner
 import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -62,119 +59,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import javax.inject.Inject
-
-data class DashboardUiState(
-  val connectionState: ConnectionState = ConnectionState.Disconnected,
-  val isLocalNetworkAvailable: Boolean = true,
-  val volumeState: VolumeState = VolumeState(),
-  val isDraggingVolume: Boolean = false,
-  val mediaState: MediaState = MediaState(),
-  val displayState: DisplayState = DisplayState(),
-  val batteryState: BatteryState = BatteryState(),
-  val powerState: PowerState = PowerState(),
-  val isTogglingFan: Boolean = false,
-  val audioState: AudioState = AudioState(),
-  val appsCatalog: AppsCatalogState = AppsCatalogState(),
-  val selectedBatteryDeviceId: String? = null,
-  val isRefreshingBattery: Boolean = false,
-  val mediaArtworkBytes: ByteArray? = null,
-  val mediaArtworkBytesId: String = "",
-  val pendingMediaSeekSeconds: Int = 0,
-  val mediaSeekPulseKey: Int = 0,
-  val macroTiles: ImmutableList<MacroTile> = persistentListOf(),
-  val isEditDeckMode: Boolean = false,
-  val appIconBytesById: Map<String, ByteArray> = emptyMap(),
-  val lastPingMs: Long? = null,
-  val executingTileId: String? = null,
-  val lastMessage: String = "",
-  val banner: InAppBanner? = null,
-) {
-  val pinnedApps: List<MacroTile>
-    get() = macroTiles.filter { it.isPinnedApp }
-
-  val hasPinnedApps: Boolean
-    get() = macroTiles.any { it.isPinnedApp }
-
-  val isLockScreenExecuting: Boolean
-    get() = executingTileId == DashboardViewModel.LOCK_SCREEN_TILE_ID
-
-  override fun equals(other: Any?): Boolean {
-    if (this === other) return true
-    if (other !is DashboardUiState) return false
-    return connectionState == other.connectionState &&
-      isLocalNetworkAvailable == other.isLocalNetworkAvailable &&
-      volumeState == other.volumeState &&
-      isDraggingVolume == other.isDraggingVolume &&
-      mediaState == other.mediaState &&
-      displayState == other.displayState &&
-      batteryState == other.batteryState &&
-      powerState == other.powerState &&
-      isTogglingFan == other.isTogglingFan &&
-      audioState == other.audioState &&
-      appsCatalog == other.appsCatalog &&
-      selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
-      isRefreshingBattery == other.isRefreshingBattery &&
-      (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
-      mediaArtworkBytesId == other.mediaArtworkBytesId &&
-      pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
-      mediaSeekPulseKey == other.mediaSeekPulseKey &&
-      macroTiles == other.macroTiles &&
-      isEditDeckMode == other.isEditDeckMode &&
-      mapsContentEquals(appIconBytesById, other.appIconBytesById) &&
-      lastPingMs == other.lastPingMs &&
-      executingTileId == other.executingTileId &&
-      lastMessage == other.lastMessage &&
-      banner == other.banner
-  }
-
-  override fun hashCode(): Int {
-    var result = connectionState.hashCode()
-    result = 31 * result + isLocalNetworkAvailable.hashCode()
-    result = 31 * result + volumeState.hashCode()
-    result = 31 * result + isDraggingVolume.hashCode()
-    result = 31 * result + mediaState.hashCode()
-    result = 31 * result + displayState.hashCode()
-    result = 31 * result + batteryState.hashCode()
-    result = 31 * result + powerState.hashCode()
-    result = 31 * result + isTogglingFan.hashCode()
-    result = 31 * result + audioState.hashCode()
-    result = 31 * result + appsCatalog.hashCode()
-    result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
-    result = 31 * result + isRefreshingBattery.hashCode()
-    result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
-    result = 31 * result + mediaArtworkBytesId.hashCode()
-    result = 31 * result + pendingMediaSeekSeconds
-    result = 31 * result + mediaSeekPulseKey
-    result = 31 * result + macroTiles.hashCode()
-    result = 31 * result + isEditDeckMode.hashCode()
-    result = 31 * result + mapContentHashCode(appIconBytesById)
-    result = 31 * result + (lastPingMs?.hashCode() ?: 0)
-    result = 31 * result + (executingTileId?.hashCode() ?: 0)
-    result = 31 * result + lastMessage.hashCode()
-    result = 31 * result + (banner?.hashCode() ?: 0)
-    return result
-  }
-}
-
-private fun mapsContentEquals(
-  first: Map<String, ByteArray>,
-  second: Map<String, ByteArray>,
-): Boolean {
-  if (first.size != second.size) return false
-  for ((key, value) in first) {
-    val otherValue = second[key] ?: return false
-    if (!value.contentEquals(otherValue)) return false
-  }
-  return true
-}
-
-private fun mapContentHashCode(map: Map<String, ByteArray>): Int {
-  var sum = 0
-  for ((key, value) in map) {
-    sum += key.hashCode() xor value.contentHashCode()
-  }
-  return sum
-}
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(

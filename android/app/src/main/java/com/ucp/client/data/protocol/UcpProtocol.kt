@@ -78,6 +78,7 @@ object UcpProtocol {
     val status: String = "",
     @SerialName("host_id") val hostId: String = "",
     @SerialName("host_public_key") val hostPublicKey: String = "",
+    @SerialName("host_version") val hostVersion: String = "",
     val timestamp: Long = 0L,
     val signature: String = "",
     val error: String = "",

@@ -1,0 +1,15 @@
+[Unit]
+Description=Ubuntu Control Panel Desktop Daemon
+Documentation=https://github.com/ardinal03/ubuntu-control-panel
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service pulseaudio.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ubuntu-control-panel
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target

@@ -156,7 +156,7 @@ interface WebLinkDao {
 @Database(
   entities = [SavedHostEntity::class, MacroTileEntity::class, WebLinkEntity::class],
   version = 3,
-  exportSchema = false,
+  exportSchema = true,
 )
 abstract class UcpDatabase : RoomDatabase() {
   abstract fun savedHostDao(): SavedHostDao

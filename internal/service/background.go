@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	"ubuntu-control-panel/internal/buildinfo"
 	"ubuntu-control-panel/internal/connmanager"
 	"ubuntu-control-panel/internal/desktop"
 	"ubuntu-control-panel/internal/discovery"
@@ -311,6 +312,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}
 
 	b.connManager = connmanager.NewManager(hostIdent, store, callbacks)
+	b.connManager.SetHostVersion(buildinfo.Version)
 	b.volumeCtrl.StartWatcher(bgCtx)
 	b.mediaCtrl.StartWatcher(bgCtx)
 	b.displayCtrl.StartWatcher(bgCtx)
@@ -333,7 +335,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"running","service":"ubuntu-control-panel","host_id":"%s"}`, hostIdent.ID)))
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"running","service":"ubuntu-control-panel","version":"%s","host_id":"%s"}`, buildinfo.Version, hostIdent.ID)))
 	})
 	b.server = &http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(httpsPort+1000)),

@@ -6,9 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   host-go:
-    name: Ubuntu Host (Go)
+    name: Ubuntu Host (Go + .deb)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -28,17 +31,34 @@ jobs:
           go-version: '1.24'
           cache: true
 
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.64.8
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
       - name: Vet
         run: go vet ./...
 
-      - name: Unit & E2E tests (race detector)
-        run: go test -race ./...
+      - name: Unit, Contract & E2E tests (race detector)
+        run: go test -race -cover ./...
 
-      - name: Build host binary
-        run: ./scripts/build.sh
+      - name: Build binary & .deb package smoke check
+        run: |
+          ./scripts/package.sh
+          ./build/ubuntu-control-panel --version
+          DEB_FILE=$(ls dist/ubuntu-control-panel_*.deb | head -n1)
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/ubuntu-control-panel.service"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh"
 
   android-client:
-    name: Android Client (Kotlin)
+    name: Android Client (Kotlin + Lint + R8)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +70,32 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android unit tests
+      - name: Run unit & protocol contract tests
         working-directory: android
         run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Run Android Lint
+        working-directory: android
+        run: ./gradlew lintDebug --no-daemon
+
+      - name: Verify R8 minified release build
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Run Detekt static analysis
+        run: |
+          DETEKT_VERSION="1.23.8"
+          curl -sSL "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
+            -o /tmp/detekt-cli.jar
+          java -jar /tmp/detekt-cli.jar \
+            --input android/app/src/main/java \
+            --config android/config/detekt/detekt.yml \
+            --build-upon-default-config
+
+      - name: Upload Android Lint report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report
+          path: android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore

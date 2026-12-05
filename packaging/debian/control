@@ -1,12 +1,13 @@
 Package: ubuntu-control-panel
-Version: 1.1.0
+Version: 1.2.0
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.34), libgtk-3-0, libayatana-appindicator3-1, libgdk-pixbuf-2.0-0, librsvg2-common, libglib2.0-bin, pulseaudio-utils, avahi-daemon
+Depends: libc6 (>= 2.38), libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libgdk-pixbuf-2.0-0, librsvg2-common, libglib2.0-bin, pulseaudio-utils, avahi-daemon
 Recommends: ddcutil, bluez
 Maintainer: ardinal311 <ardinal.bts@gli.id>
 Description: Ubuntu Control Panel desktop control daemon
- A local-first Ubuntu GNOME background daemon with a GTK3 AppIndicator tray,
- mutual Ed25519 TLS transport (ucp-1), mDNS/UDP discovery, and real-time
- audio, media, multi-monitor display, battery, and application launcher controls.
+ A local-first Ubuntu 24.04+ GNOME background daemon with a GTK3 AppIndicator
+ tray, systemd user service autostart, mutual Ed25519 TLS transport (ucp-1),
+ mDNS/UDP discovery, and real-time audio, media, multi-monitor display,
+ power/thermal/fan, battery, web links, and application launcher controls.

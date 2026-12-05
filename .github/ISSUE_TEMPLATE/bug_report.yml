@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug on the Ubuntu Host daemon or Android Client
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Including the host `doctor` output and Android diagnostic report helps us diagnose LAN, D-Bus, and hardware issues quickly.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Ubuntu Host Daemon (Go / .deb)
+        - Android Client (Kotlin / APK)
+        - Both / Protocol (ucp-1)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: host-doctor
+    attributes:
+      label: Ubuntu Host Diagnostics (`ubuntu-control-panel doctor`)
+      description: Run `ubuntu-control-panel doctor` in a terminal and paste the output here.
+      render: shell
+
+  - type: textarea
+    id: android-diagnostics
+    attributes:
+      label: Android Diagnostics (Copy Report)
+      description: Open About & Diagnostics (info icon on Dashboard or Settings on Pairing screen), tap "Copy Report", and paste here.
+      render: markdown
+
+  - type: input
+    id: ubuntu-version
+    attributes:
+      label: Ubuntu Version & Desktop Session
+      placeholder: "e.g. Ubuntu 24.04.2 LTS, GNOME Wayland"

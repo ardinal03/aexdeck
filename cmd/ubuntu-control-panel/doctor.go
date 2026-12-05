@@ -1,0 +1,328 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ubuntu-control-panel/internal/buildinfo"
+	"ubuntu-control-panel/internal/config"
+)
+
+type checkStatus string
+
+const (
+	statusOK   checkStatus = "OK"
+	statusWarn checkStatus = "WARN"
+	statusFail checkStatus = "FAIL"
+)
+
+type doctorCheck struct {
+	Name   string
+	Status checkStatus
+	Detail string
+	Hint   string
+}
+
+type doctorDeps struct {
+	getenv   func(string) string
+	lookPath func(string) (string, error)
+	runCmd   func(ctx context.Context, name string, args ...string) (string, error)
+	readFile func(string) ([]byte, error)
+	glob     func(string) ([]string, error)
+	openRW   func(string) error
+}
+
+func defaultDoctorDeps() doctorDeps {
+	return doctorDeps{
+		getenv:   os.Getenv,
+		lookPath: exec.LookPath,
+		runCmd: func(ctx context.Context, name string, args ...string) (string, error) {
+			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+			return string(out), err
+		},
+		readFile: os.ReadFile,
+		glob:     filepath.Glob,
+		openRW: func(path string) error {
+			f, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			return f.Close()
+		},
+	}
+}
+
+func runDoctor(w io.Writer, cfg config.Config, deps doctorDeps) int {
+	udpPort := 8444
+	mode := "production"
+	if cfg.Development {
+		udpPort = 18444
+		mode = "development"
+	}
+
+	fmt.Fprintf(w, "%s\n", buildinfo.Summary())
+	fmt.Fprintf(w, "Mode: %s | TCP port: %d | UDP port: %d\n", mode, cfg.HTTPSPort, udpPort)
+	fmt.Fprintf(w, "Data dir: %s | Log: %s\n\n", cfg.DataDir, cfg.LogFile)
+
+	checks := []doctorCheck{
+		checkDesktopSession(deps),
+		checkPipeWireAudio(deps),
+		checkAvahi(deps),
+		checkDDCUtil(deps),
+		checkFanControl(deps),
+		checkBlueZBattery(deps),
+		checkFirewall(deps, cfg.HTTPSPort, udpPort),
+	}
+
+	failures := 0
+	warnings := 0
+	for _, c := range checks {
+		switch c.Status {
+		case statusFail:
+			failures++
+		case statusWarn:
+			warnings++
+		}
+		fmt.Fprintf(w, "[%-4s] %-22s %s\n", c.Status, c.Name, c.Detail)
+		if c.Hint != "" {
+			fmt.Fprintf(w, "       hint: %s\n", c.Hint)
+		}
+	}
+
+	fmt.Fprintf(w, "\nSummary: %d failed, %d warnings\n", failures, warnings)
+	if failures > 0 {
+		return 1
+	}
+	return 0
+}
+
+func checkDesktopSession(deps doctorDeps) doctorCheck {
+	dbusAddr := deps.getenv("DBUS_SESSION_BUS_ADDRESS")
+	wayland := deps.getenv("WAYLAND_DISPLAY")
+	x11 := deps.getenv("DISPLAY")
+	if dbusAddr == "" {
+		return doctorCheck{
+			Name:   "Desktop Session",
+			Status: statusFail,
+			Detail: "DBUS_SESSION_BUS_ADDRESS is not set",
+			Hint:   "Run inside your Ubuntu desktop user session (or via systemctl --user).",
+		}
+	}
+	if wayland == "" && x11 == "" {
+		return doctorCheck{
+			Name:   "Desktop Session",
+			Status: statusWarn,
+			Detail: "D-Bus present, but neither WAYLAND_DISPLAY nor DISPLAY is set",
+			Hint:   "GTK3 tray icon requires an active graphical session.",
+		}
+	}
+	display := wayland
+	if display == "" {
+		display = x11
+	}
+	return doctorCheck{
+		Name:   "Desktop Session",
+		Status: statusOK,
+		Detail: fmt.Sprintf("Session D-Bus active (display=%s)", display),
+	}
+}
+
+func checkPipeWireAudio(deps doctorDeps) doctorCheck {
+	if _, err := deps.lookPath("pactl"); err != nil {
+		return doctorCheck{
+			Name:   "Audio (PipeWire/PA)",
+			Status: statusFail,
+			Detail: "pactl not found in PATH",
+			Hint:   "Install pulseaudio-utils: sudo apt install pulseaudio-utils",
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := deps.runCmd(ctx, "pactl", "info")
+	if err != nil {
+		return doctorCheck{
+			Name:   "Audio (PipeWire/PA)",
+			Status: statusWarn,
+			Detail: "pactl present but audio server did not respond",
+			Hint:   "Ensure PipeWire/PulseAudio user service is running.",
+		}
+	}
+	server := "connected"
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Server Name:") {
+			server = strings.TrimSpace(strings.TrimPrefix(line, "Server Name:"))
+			break
+		}
+	}
+	return doctorCheck{
+		Name:   "Audio (PipeWire/PA)",
+		Status: statusOK,
+		Detail: server,
+	}
+}
+
+func checkAvahi(deps doctorDeps) doctorCheck {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := deps.lookPath("systemctl"); err == nil {
+		out, err := deps.runCmd(ctx, "systemctl", "is-active", "avahi-daemon")
+		if err == nil && strings.TrimSpace(out) == "active" {
+			return doctorCheck{
+				Name:   "mDNS (Avahi)",
+				Status: statusOK,
+				Detail: "avahi-daemon is active",
+			}
+		}
+	}
+	return doctorCheck{
+		Name:   "mDNS (Avahi)",
+		Status: statusWarn,
+		Detail: "avahi-daemon not active (UDP LAN fallback still works)",
+		Hint:   "Enable with: sudo systemctl enable --now avahi-daemon",
+	}
+}
+
+func checkDDCUtil(deps doctorDeps) doctorCheck {
+	if _, err := deps.lookPath("ddcutil"); err != nil {
+		return doctorCheck{
+			Name:   "External Display DDC",
+			Status: statusWarn,
+			Detail: "ddcutil not installed (optional; software gamma fallback available)",
+			Hint:   "Install with: sudo apt install ddcutil",
+		}
+	}
+	devs, _ := deps.glob("/dev/i2c-*")
+	if len(devs) == 0 {
+		return doctorCheck{
+			Name:   "External Display DDC",
+			Status: statusWarn,
+			Detail: "ddcutil installed, but no /dev/i2c-* devices found",
+			Hint:   "Load i2c-dev module: sudo modprobe i2c-dev",
+		}
+	}
+	writable := 0
+	for _, d := range devs {
+		if deps.openRW(d) == nil {
+			writable++
+		}
+	}
+	if writable == 0 {
+		return doctorCheck{
+			Name:   "External Display DDC",
+			Status: statusWarn,
+			Detail: fmt.Sprintf("found %d /dev/i2c-* buses, none writable by current user", len(devs)),
+			Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh",
+		}
+	}
+	return doctorCheck{
+		Name:   "External Display DDC",
+		Status: statusOK,
+		Detail: fmt.Sprintf("ddcutil ready (%d/%d i2c buses writable)", writable, len(devs)),
+	}
+}
+
+func checkFanControl(deps doctorDeps) doctorCheck {
+	matches, _ := deps.glob("/sys/class/hwmon/hwmon*/pwm1_enable")
+	if len(matches) == 0 {
+		return doctorCheck{
+			Name:   "Fan Boost (hwmon)",
+			Status: statusWarn,
+			Detail: "no hwmon pwm1_enable interface exposed by kernel (optional)",
+		}
+	}
+	for _, p := range matches {
+		if deps.openRW(p) == nil {
+			return doctorCheck{
+				Name:   "Fan Boost (hwmon)",
+				Status: statusOK,
+				Detail: fmt.Sprintf("writable (%s)", p),
+			}
+		}
+	}
+	return doctorCheck{
+		Name:   "Fan Boost (hwmon)",
+		Status: statusWarn,
+		Detail: fmt.Sprintf("detected %s but not writable by current user", matches[0]),
+		Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh",
+	}
+}
+
+func checkBlueZBattery(deps doctorDeps) doctorCheck {
+	data, err := deps.readFile("/etc/bluetooth/main.conf")
+	if err != nil {
+		return doctorCheck{
+			Name:   "Bluetooth Battery",
+			Status: statusWarn,
+			Detail: "unable to read /etc/bluetooth/main.conf (optional)",
+		}
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.ReplaceAll(trimmed, " ", "") == "Experimental=true" {
+			return doctorCheck{
+				Name:   "Bluetooth Battery",
+				Status: statusOK,
+				Detail: "BlueZ Experimental=true enabled",
+			}
+		}
+	}
+	return doctorCheck{
+		Name:   "Bluetooth Battery",
+		Status: statusWarn,
+		Detail: "BlueZ Experimental flag not enabled (optional, improves BT headset battery reporting)",
+		Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh",
+	}
+}
+
+func checkFirewall(deps doctorDeps, tcpPort, udpPort int) doctorCheck {
+	if _, err := deps.lookPath("ufw"); err != nil {
+		return doctorCheck{
+			Name:   "Firewall (UFW)",
+			Status: statusOK,
+			Detail: "ufw not installed",
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := deps.runCmd(ctx, "ufw", "status")
+	if err != nil {
+		return doctorCheck{
+			Name:   "Firewall (UFW)",
+			Status: statusWarn,
+			Detail: "ufw present (run `sudo ufw status` to verify LAN ports are allowed)",
+			Hint:   fmt.Sprintf("If UFW is active, allow TCP %d and UDP %d on your LAN.", tcpPort, udpPort),
+		}
+	}
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "status: inactive") {
+		return doctorCheck{
+			Name:   "Firewall (UFW)",
+			Status: statusOK,
+			Detail: "ufw inactive",
+		}
+	}
+	tcpOK := strings.Contains(out, fmt.Sprintf("%d/tcp", tcpPort)) || strings.Contains(out, fmt.Sprintf("%d ", tcpPort))
+	udpOK := strings.Contains(out, fmt.Sprintf("%d/udp", udpPort)) || strings.Contains(out, fmt.Sprintf("%d ", udpPort))
+	if tcpOK && udpOK {
+		return doctorCheck{
+			Name:   "Firewall (UFW)",
+			Status: statusOK,
+			Detail: fmt.Sprintf("ufw active with rules mentioning %d/tcp and %d/udp", tcpPort, udpPort),
+		}
+	}
+	return doctorCheck{
+		Name:   "Firewall (UFW)",
+		Status: statusWarn,
+		Detail: "ufw active; verify LAN rules for Ubuntu Control Panel ports",
+		Hint:   fmt.Sprintf("Allow with: sudo ufw allow %d/tcp && sudo ufw allow %d/udp", tcpPort, udpPort),
+	}
+}

@@ -3,13 +3,11 @@ package com.ucp.client.di
 import android.content.Context
 import androidx.room.Room
 import coil.ImageLoader
-import com.ucp.client.BuildConfig
 import com.ucp.client.data.local.MacroTileDao
 import com.ucp.client.data.local.SavedHostDao
 import com.ucp.client.data.local.UcpDatabase
 import com.ucp.client.data.local.WebLinkDao
 import com.ucp.client.data.protocol.UcpProtocol
-import com.ucp.client.data.remote.UcpHostApi
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -21,12 +19,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
-import timber.log.Timber
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
@@ -56,7 +49,7 @@ object StorageModule {
   fun provideUcpDatabase(@ApplicationContext context: Context): UcpDatabase =
     Room.databaseBuilder(context, UcpDatabase::class.java, UcpDatabase.DB_NAME)
       .addMigrations(UcpDatabase.MIGRATION_1_2, UcpDatabase.MIGRATION_2_3)
-      .fallbackToDestructiveMigration()
+      .fallbackToDestructiveMigrationOnDowngrade()
       .build()
 
   @Provides
@@ -78,33 +71,12 @@ object NetworkModule {
 
   @Provides
   @Singleton
-  fun provideOkHttpClient(): OkHttpClient {
-    val builder = OkHttpClient.Builder()
+  fun provideOkHttpClient(): OkHttpClient =
+    OkHttpClient.Builder()
       .connectTimeout(5, TimeUnit.SECONDS)
       .readTimeout(10, TimeUnit.SECONDS)
       .writeTimeout(10, TimeUnit.SECONDS)
-
-    if (BuildConfig.DEBUG) {
-      val logger = HttpLoggingInterceptor { message -> Timber.tag("OkHttp").d(message) }
-      logger.level = HttpLoggingInterceptor.Level.BASIC
-      builder.addInterceptor(logger)
-    }
-    return builder.build()
-  }
-
-  @Provides
-  @Singleton
-  fun provideRetrofit(okHttpClient: OkHttpClient, json: Json): Retrofit =
-    Retrofit.Builder()
-      .baseUrl("https://localhost/")
-      .client(okHttpClient)
-      .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
       .build()
-
-  @Provides
-  @Singleton
-  fun provideUcpHostApi(retrofit: Retrofit): UcpHostApi =
-    retrofit.create(UcpHostApi::class.java)
 
   @Provides
   @Singleton

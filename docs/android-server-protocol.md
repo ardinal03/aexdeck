@@ -50,7 +50,7 @@ ucp-1
 
 ### 4. `handshake_resp` (Host → Client)
 ```json
-{"protocol_version":"ucp-1","status":"pending_approval|approved|rejected|error","host_id":"<hex>","host_public_key":"<b64>","timestamp":0,"signature":"<b64>","error":"<optional>"}
+{"protocol_version":"ucp-1","status":"pending_approval|approved|rejected|error","host_id":"<hex>","host_public_key":"<b64>","host_version":"<optional>","timestamp":0,"signature":"<b64>","error":"<optional>"}
 ```
 Canonical string signed by host private key:
 ```text

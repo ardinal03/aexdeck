@@ -42,7 +42,6 @@ packaging/root/
 # ------------------------------------------
 # Go / Backend
 # ------------------------------------------
-ubuntu-control-panel
 /ubuntu-control-panel
 backend/bin/
 backend/ubuntu-control-panel

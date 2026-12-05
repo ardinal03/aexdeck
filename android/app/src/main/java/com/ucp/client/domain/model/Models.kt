@@ -20,7 +20,11 @@ sealed interface ConnectionState {
   data object Disconnected : ConnectionState
   data class Connecting(val host: DiscoveredHost) : ConnectionState
   data class PendingApproval(val host: DiscoveredHost, val hostId: String) : ConnectionState
-  data class Connected(val host: DiscoveredHost, val hostId: String) : ConnectionState
+  data class Connected(
+    val host: DiscoveredHost,
+    val hostId: String,
+    val hostVersion: String = "",
+  ) : ConnectionState
   data class Error(val message: String) : ConnectionState
 }
 

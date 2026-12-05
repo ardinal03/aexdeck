@@ -57,6 +57,8 @@ import com.ucp.client.R
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.presentation.common.AboutDiagnosticsCard
+import com.ucp.client.presentation.common.DiagnosticSnapshot
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 
@@ -475,6 +477,8 @@ fun ManualIpSheet(
 fun PairingSettingsSheet(
   devMode: Boolean,
   identity: DeviceIdentity?,
+  connectionState: ConnectionState = ConnectionState.Disconnected,
+  isLocalNetworkAvailable: Boolean = true,
   onToggleDevMode: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -590,6 +594,15 @@ fun PairingSettingsSheet(
           )
         }
       }
+
+      AboutDiagnosticsCard(
+        snapshot = DiagnosticSnapshot(
+          connectionState = connectionState,
+          isLocalNetworkAvailable = isLocalNetworkAvailable,
+          devMode = devMode,
+          identity = identity,
+        ),
+      )
     }
   }
 }
