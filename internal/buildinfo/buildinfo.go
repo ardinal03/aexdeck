@@ -4,7 +4,7 @@ import "fmt"
 
 // Version, Commit, and BuildDate are stamped at compile time via -ldflags.
 var (
-	Version   = "1.2.0-dev"
+	Version   = "1.0.0-dev"
 	Commit    = "unknown"
 	BuildDate = "unknown"
 )

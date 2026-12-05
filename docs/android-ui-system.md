@@ -1,4 +1,4 @@
-# Android Client Architecture & UI Design System (`v1.2.0`)
+# Android Client Architecture & UI Design System (`v1.0.0`)
 
 Covers the Android client foundation (Hilt DI, Room v3, native Android Keystore, Android 14/15 Foreground Service, About & Diagnostics) and the shared Jetpack Compose visual system across all 7 active screens.
 

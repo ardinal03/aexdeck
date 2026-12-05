@@ -1,4 +1,4 @@
-# System Architecture, Lifecycle & Security (`v1.2.0`)
+# System Architecture, Lifecycle & Security (`v1.0.0`)
 
 **Design Principle:** *One Device Identity, Local Network Discovery, One Connection Manager, Zero Cloud.*
 
@@ -33,7 +33,7 @@ Ubuntu Control Panel runs a single self-contained Go daemon (`ubuntu-control-pan
 
 ### Debian Packaging (`packaging/`, `scripts/package.sh`)
 - **Official target:** Ubuntu 24.04 LTS+ (`noble` & `26.04+`, `libc6 (>= 2.38)`, `libgtk-3-0t64 | libgtk-3-0`, `libayatana-appindicator3-1`, `libgdk-pixbuf-2.0-0`, `librsvg2-common`, `libglib2.0-bin`, `pulseaudio-utils`, `avahi-daemon`; `Recommends: ddcutil, bluez`).
-- **Autostart (`systemd --user`):** Installs `/usr/lib/systemd/user/ubuntu-control-panel.service` (`PartOf=graphical-session.target`, `Restart=on-failure`, `RestartSec=3`) with `graphical-session.target.wants` symlink. `postinst` removes legacy pre-1.2.0 `/etc/xdg/autostart/ubuntu-control-panel.desktop` and never spawns a GTK daemon as root. `prerm` gracefully stops running instances (`SIGTERM`).
+- **Autostart (`systemd --user`):** Installs `/usr/lib/systemd/user/ubuntu-control-panel.service` (`PartOf=graphical-session.target`, `Restart=on-failure`, `RestartSec=3`) with `graphical-session.target.wants` symlink. `postinst` removes legacy pre-1.0.0 `/etc/xdg/autostart/ubuntu-control-panel.desktop` and never spawns a GTK daemon as root. `prerm` gracefully stops running instances (`SIGTERM`).
 - **Hardware rules & optional helper scripts:** Installs udev rules (`60-ubuntu-control-panel-i2c.rules` with `uaccess`, `60-ubuntu-control-panel-fan.rules` with `ucp-fan`), `i2c-dev` module load conf, and bundles optional one-time setup scripts under `/usr/share/ubuntu-control-panel/scripts/`.
 
 ---

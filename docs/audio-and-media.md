@@ -1,4 +1,4 @@
-# Audio Studio & MPRIS Media Context (`v1.2.0`)
+# Audio Studio & MPRIS Media Context (`v1.0.0`)
 
 Covers Master Volume, Audio Studio (Output/Input switcher, Mic Mute/Gain, Per-App Mixer), and native MPRIS2 Media Player control across the Ubuntu host and Android client.
 

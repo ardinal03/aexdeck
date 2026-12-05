@@ -56,7 +56,7 @@ cat > packaging/root/DEBIAN/postinst <<'EOF'
 set -e
 case "$1" in
   configure)
-    # Clean up legacy pre-1.2.0 XDG autostart entry when upgrading to systemd --user.
+    # Clean up legacy pre-1.0.0 XDG autostart entry when upgrading to systemd --user.
     rm -f /etc/xdg/autostart/ubuntu-control-panel.desktop
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications || true

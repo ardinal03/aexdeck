@@ -64,5 +64,5 @@ ucp.signing.keyPassword=...
 ```
 Then run:
 ```bash
-cd android && ./gradlew assembleRelease -PucpVersionName=1.2.0 -PucpVersionCode=10200 --no-daemon
+cd android && ./gradlew assembleRelease -PucpVersionName=1.0.0 -PucpVersionCode=10000 --no-daemon
 ```

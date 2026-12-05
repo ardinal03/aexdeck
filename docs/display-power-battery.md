@@ -1,4 +1,4 @@
-# Display, Power, Thermal & Battery Context (`v1.2.0`)
+# Display, Power, Thermal & Battery Context (`v1.0.0`)
 
 Covers Multi-Monitor Display & GNOME Night Light, Host & Peripheral Battery (including Samsung Galaxy Buds), and Power Profiles / Fan Control / Thermal Telemetry / System Power Actions.
 

@@ -19,8 +19,8 @@ Ubuntu Control Panel is designed for **local Wi-Fi/LAN control only** with no cl
 
 | Version | Supported |
 |---|---|
-| `1.2.x` | Yes |
-| `< 1.2.0` | No — please upgrade to the latest GitHub Release |
+| `1.0.x` | Yes |
+| `< 1.0.0` | No — please upgrade to the latest GitHub Release |
 
 ## Reporting a Vulnerability
 

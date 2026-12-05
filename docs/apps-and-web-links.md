@@ -1,4 +1,4 @@
-# Apps Launcher & Web Links Context (`v1.2.0`)
+# Apps Launcher & Web Links Context (`v1.0.0`)
 
 Covers the Hybrid XDG Application Launcher, native Ubuntu PNG/SVG icon rasterization, Dashboard Pinned Apps Deck, and the Web Links & Chrome Profile Launcher.
 

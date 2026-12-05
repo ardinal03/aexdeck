@@ -12,7 +12,7 @@ description: >-
 All Android build files live under `android/` (single module `:app`):
 - `android/settings.gradle.kts` & `android/build.gradle.kts` — repositories & plugins
 - `android/gradle/libs.versions.toml` — version catalog (AGP, Kotlin 2.0.21, KSP, Hilt, Compose BOM, Room)
-- `android/app/build.gradle.kts` — `compileSdk = 35`, `minSdk = 24`, `targetSdk = 35`, Room `room.schemaLocation`, dynamic `ucpVersionName`/`ucpVersionCode`, and release `signingConfigs`
+- `android/app/build.gradle.kts` — `compileSdk = 37`, `minSdk = 24`, `targetSdk = 35`, Room `room.schemaLocation`, dynamic `ucpVersionName`/`ucpVersionCode`, and release `signingConfigs`
 - `android/gradle/wrapper/gradle-wrapper.properties` — Gradle `8.13`
 - `android/local.properties` — machine-local `sdk.dir` and optional `ucp.signing.*` (gitignored)
 
@@ -65,7 +65,7 @@ cd android && ./gradlew testDebugUnitTest --no-daemon
 cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 
 # Version-stamped release build (signed if ucp.signing.* or UCP_KEYSTORE_* are set)
-cd android && ./gradlew assembleRelease -PucpVersionName=1.2.0 -PucpVersionCode=10200 --no-daemon
+cd android && ./gradlew assembleRelease -PucpVersionName=1.0.0 -PucpVersionCode=10000 --no-daemon
 ```
 
 ## 4. Validate Outputs
