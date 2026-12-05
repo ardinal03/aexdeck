@@ -79,7 +79,7 @@ jobs:
           ./build/ubuntu-control-panel --version
           ls -lh dist/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: host-deb
           path: dist/ubuntu-control-panel_*.deb
@@ -150,7 +150,7 @@ jobs:
           fi
           ls -lh release-apk/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-apk
           path: release-apk/*.apk
