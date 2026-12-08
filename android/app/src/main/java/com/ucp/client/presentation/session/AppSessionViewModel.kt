@@ -143,7 +143,9 @@ class AppSessionViewModel @Inject constructor(
     }
 
     // Trigger lightweight smart auto-reconnect when Wi-Fi/LAN recovers after an unexpected drop.
+    // Wait for initial preferences hydration so persisted manualDisconnect is respected on cold start.
     viewModelScope.launch {
+      _isReady.first { it }
       connectionRepository.isLocalNetworkAvailable.collect { available ->
         val current = connectionState.value
         if (available && !manualDisconnectFlag &&
@@ -158,7 +160,8 @@ class AppSessionViewModel @Inject constructor(
   override fun onStart(owner: LifecycleOwner) {
     // App returned to foreground: gently reconnect if not manually disconnected and Wi-Fi is available.
     val current = connectionState.value
-    if (!manualDisconnectFlag &&
+    if (_isReady.value &&
+      !manualDisconnectFlag &&
       (current is ConnectionState.Disconnected || current is ConnectionState.Error) &&
       connectionRepository.isLocalNetworkAvailable.value
     ) {

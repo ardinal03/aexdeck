@@ -898,6 +898,15 @@ class UcpTlsClient @Inject constructor(
     pongToFail?.completeExceptionally(cause)
     macroToFail?.completeExceptionally(cause)
     runCatching { connecting?.close() }
+    val socketToNotify = active
+    if (intentional && updateStateOnClose && socketToNotify != null && !socketToNotify.isClosed) {
+      runCatching {
+        FrameCodec.writeFrame(
+          socketToNotify.outputStream,
+          UcpProtocol.encodeDisconnect(UcpProtocol.DISCONNECT_REASON_MANUAL),
+        )
+      }
+    }
     runCatching { active?.close() }
   }
 

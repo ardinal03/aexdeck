@@ -17,6 +17,7 @@ import com.ucp.client.MainActivity
 import com.ucp.client.R
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.repository.ConnectionRepository
+import com.ucp.client.domain.repository.PreferencesRepository
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ import timber.log.Timber
 class UcpConnectionService : Service() {
 
   @Inject lateinit var connectionRepository: ConnectionRepository
+  @Inject lateinit var preferencesRepository: PreferencesRepository
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var connectionObserverJob: Job? = null
@@ -77,6 +79,7 @@ class UcpConnectionService : Service() {
         Timber.d("Disconnect triggered from foreground notification")
         connectionRepository.markManualDisconnect()
         serviceScope.launch {
+          runCatching { preferencesRepository.setManualDisconnect(true) }
           connectionRepository.disconnect()
           stopSelf(startId)
         }

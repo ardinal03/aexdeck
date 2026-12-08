@@ -808,6 +808,9 @@ object UcpProtocol {
     if (resp.type != TYPE_DISCOVER_RESP) null else resp
   }.getOrNull()
 
+  fun encodeDisconnect(reason: String): ByteArray =
+    encodeEnvelope(TYPE_DISCONNECT, json.encodeToJsonElement(DisconnectPayloadDto(reason = reason)))
+
   fun parseDisconnectPayload(payload: JsonElement?): DisconnectPayloadDto? {
     if (payload == null || payload !is JsonObject) return null
     return runCatching {

@@ -200,6 +200,18 @@ func (m *Manager) sessionLoop(sess *Session) {
 		}
 
 		switch msg.Type {
+		case transport.TypeDisconnect:
+			var payload transport.DisconnectPayload
+			if len(msg.Payload) > 0 {
+				_ = json.Unmarshal(msg.Payload, &payload)
+			}
+			if payload.Reason == transport.DisconnectReasonManual || payload.Reason == transport.DisconnectReasonTrustRevoked {
+				m.mu.Lock()
+				sess.Reconnectable = false
+				m.mu.Unlock()
+			}
+			return
+
 		case transport.TypePing:
 			pongMsg, _ := json.Marshal(transport.Message{Type: transport.TypePong})
 			if err := writeMessageWithDeadline(sess.Conn, pongMsg, defaultWriteTimeout); err != nil {

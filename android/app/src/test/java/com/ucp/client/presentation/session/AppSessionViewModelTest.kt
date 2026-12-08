@@ -215,4 +215,25 @@ class AppSessionViewModelTest {
     verify(atLeast = 1) { connectionRepo.markManualDisconnect() }
     coVerify(exactly = 0) { connectionRepo.connect(any()) }
   }
+
+  @Test
+  fun coldStartRespectsPersistedManualDisconnect() = runTest(testDispatcher) {
+    val saved = SavedHost(
+      hostId = "host-1",
+      name = "Ubuntu",
+      address = "192.168.1.10",
+      tcpPort = 18443,
+      source = "udp",
+      lastConnectedAtMs = 1_000L,
+    )
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    prefsFlow.value = AppPreferences(devMode = true, manualDisconnect = true)
+    networkFlow.value = true
+
+    val vm = createViewModel()
+    vm.onStart(lifecycleOwner)
+    advanceUntilIdle()
+
+    coVerify(exactly = 0) { connectionRepo.connect(any()) }
+  }
 }
