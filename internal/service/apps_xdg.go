@@ -361,6 +361,9 @@ func (b *XDGAppsBackend) effectiveReadyPollInterval() time.Duration {
 }
 
 func (b *XDGAppsBackend) waitForAppRunning(ctx context.Context, app DiscoveredDesktopApp) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if b.isAppRunningFn == nil {
 		return true
 	}
@@ -411,6 +414,10 @@ func (b *XDGAppsBackend) LaunchDesktopApp(ctx context.Context, app DiscoveredDes
 	readyTimeout := b.effectiveReadyTimeout()
 	hasLauncher := false
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if gioPath, err := b.lookPathFn("gio"); err == nil && gioPath != "" {
 		hasLauncher = true
 		if err := b.launchCmdFn(gioPath, "launch", "--", app.DesktopFilePath); err == nil {
@@ -421,6 +428,10 @@ func (b *XDGAppsBackend) LaunchDesktopApp(ctx context.Context, app DiscoveredDes
 		} else {
 			log.Printf("Apps launcher: gio launch %s failed (%v); falling back to gtk-launch", app.DesktopID, err)
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	if gtkLaunchPath, err := b.lookPathFn("gtk-launch"); err == nil && gtkLaunchPath != "" {
@@ -512,7 +523,7 @@ func appProcessMatchTokens(app DiscoveredDesktopApp) []string {
 		}
 	}
 
-	if strings.EqualFold(base, "flatpak") {
+	if strings.EqualFold(base, "flatpak") || strings.EqualFold(base, "snap") {
 		args := splitDesktopExec(execLine)
 		foundRun := false
 		for _, arg := range args {
