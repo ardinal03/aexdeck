@@ -17,11 +17,16 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/godbus/dbus/v5"
 )
 
 const (
 	gsettingsCmdTimeout        = 2 * time.Second
 	gioLaunchWaitTimeout       = 2 * time.Second
+	dbusActivateTimeout        = 3 * time.Second
+	appLaunchReadyTimeout      = 3 * time.Second
+	appLaunchReadyPollInterval = 100 * time.Millisecond
 	selfDesktopID              = "ubuntu-control-panel.desktop"
 	desktopEntryMaxReadBytes   = 1 << 20         // 1 MiB cap for .desktop & index.theme
 	appIconMaxRasterInputBytes = 4 * 1024 * 1024 // 4 MiB cap for raster icons
@@ -47,20 +52,28 @@ type XDGAppsBackend struct {
 	lookPathFn     func(string) (string, error)
 	runCmdOutputFn func(context.Context, string, ...string) ([]byte, error)
 	rasterizeFn    func(path string, maxSize int) ([]byte, error)
-	launchCmdFn    func(binary string, args ...string) error
+	launchCmdFn       func(binary string, args ...string) error
+	dbusActivateFn    func(ctx context.Context, desktopID string) error
+	isAppRunningFn    func(app DiscoveredDesktopApp) bool
+	readyTimeout      time.Duration
+	readyPollInterval time.Duration
 }
 
 func NewXDGAppsBackend() *XDGAppsBackend {
 	home, _ := os.UserHomeDir()
 	return &XDGAppsBackend{
-		homeDir:        home,
-		xdgDataHome:    os.Getenv("XDG_DATA_HOME"),
-		xdgDataDirs:    os.Getenv("XDG_DATA_DIRS"),
-		currentDesktop: os.Getenv("XDG_CURRENT_DESKTOP"),
-		lookPathFn:     exec.LookPath,
-		runCmdOutputFn: defaultRunCmdOutput,
-		rasterizeFn:    rasterizeIconFileToPNG,
-		launchCmdFn:    startDetachedCommand,
+		homeDir:           home,
+		xdgDataHome:       os.Getenv("XDG_DATA_HOME"),
+		xdgDataDirs:       os.Getenv("XDG_DATA_DIRS"),
+		currentDesktop:    os.Getenv("XDG_CURRENT_DESKTOP"),
+		lookPathFn:        exec.LookPath,
+		runCmdOutputFn:    defaultRunCmdOutput,
+		rasterizeFn:       rasterizeIconFileToPNG,
+		launchCmdFn:       startDetachedCommand,
+		dbusActivateFn:    activateDesktopAppDBus,
+		isAppRunningFn:    isDesktopAppRunning,
+		readyTimeout:      appLaunchReadyTimeout,
+		readyPollInterval: appLaunchReadyPollInterval,
 	}
 }
 
@@ -306,6 +319,8 @@ func (b *XDGAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopA
 				IconID:          iconMeta.iconID,
 				IconPath:        iconMeta.iconPath,
 				Source:          dir.source,
+				ExecLine:        parsed.execLine,
+				DBusActivatable: parsed.dbusActivatable,
 			})
 		}
 	}
@@ -331,7 +346,50 @@ func (b *XDGAppsBackend) RasterizeIconPNG(_ context.Context, iconPath string, ma
 	return b.rasterizeFn(iconPath, maxSize)
 }
 
-func (b *XDGAppsBackend) LaunchDesktopApp(_ context.Context, app DiscoveredDesktopApp) error {
+func (b *XDGAppsBackend) effectiveReadyTimeout() time.Duration {
+	if b.readyTimeout > 0 {
+		return b.readyTimeout
+	}
+	return appLaunchReadyTimeout
+}
+
+func (b *XDGAppsBackend) effectiveReadyPollInterval() time.Duration {
+	if b.readyPollInterval > 0 {
+		return b.readyPollInterval
+	}
+	return appLaunchReadyPollInterval
+}
+
+func (b *XDGAppsBackend) waitForAppRunning(ctx context.Context, app DiscoveredDesktopApp) bool {
+	if b.isAppRunningFn == nil {
+		return true
+	}
+	if b.isAppRunningFn(app) {
+		return true
+	}
+
+	timeout := b.effectiveReadyTimeout()
+	pollInterval := b.effectiveReadyPollInterval()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return b.isAppRunningFn(app)
+		case <-ticker.C:
+			if b.isAppRunningFn(app) {
+				return true
+			}
+		}
+	}
+}
+
+func (b *XDGAppsBackend) LaunchDesktopApp(ctx context.Context, app DiscoveredDesktopApp) error {
 	if strings.TrimSpace(app.DesktopFilePath) == "" {
 		return fmt.Errorf("desktop file path is empty")
 	}
@@ -339,18 +397,254 @@ func (b *XDGAppsBackend) LaunchDesktopApp(_ context.Context, app DiscoveredDeskt
 		return fmt.Errorf("desktop file unavailable: %w", err)
 	}
 
-	if gioPath, err := b.lookPathFn("gio"); err == nil && gioPath != "" {
-		if err := b.launchCmdFn(gioPath, "launch", "--", app.DesktopFilePath); err == nil {
+	canVerify := len(appProcessMatchTokens(app)) > 0 && b.isAppRunningFn != nil
+	alreadyRunning := canVerify && b.isAppRunningFn(app)
+
+	if app.DBusActivatable && b.dbusActivateFn != nil {
+		if err := b.dbusActivateFn(ctx, app.DesktopID); err == nil {
 			return nil
+		} else {
+			log.Printf("Apps launcher: D-Bus activate %s failed (%v); falling back to gio/gtk-launch", app.DesktopID, err)
+		}
+	}
+
+	readyTimeout := b.effectiveReadyTimeout()
+	hasLauncher := false
+
+	if gioPath, err := b.lookPathFn("gio"); err == nil && gioPath != "" {
+		hasLauncher = true
+		if err := b.launchCmdFn(gioPath, "launch", "--", app.DesktopFilePath); err == nil {
+			if !canVerify || alreadyRunning || b.waitForAppRunning(ctx, app) {
+				return nil
+			}
+			log.Printf("Apps launcher: gio launch %s exited 0 but process not detected within %v; falling back to gtk-launch", app.DesktopID, readyTimeout)
+		} else {
+			log.Printf("Apps launcher: gio launch %s failed (%v); falling back to gtk-launch", app.DesktopID, err)
 		}
 	}
 
 	if gtkLaunchPath, err := b.lookPathFn("gtk-launch"); err == nil && gtkLaunchPath != "" {
 		target := strings.TrimSuffix(app.DesktopID, ".desktop")
-		return b.launchCmdFn(gtkLaunchPath, "--", target)
+		if err := b.launchCmdFn(gtkLaunchPath, "--", target); err != nil {
+			log.Printf("Apps launcher: gtk-launch %s failed: %v", app.DesktopID, err)
+			return err
+		}
+		if !canVerify || alreadyRunning || b.waitForAppRunning(ctx, app) {
+			return nil
+		}
+		return fmt.Errorf("application %s did not start within %v", app.Name, readyTimeout)
 	}
 
+	if hasLauncher {
+		return fmt.Errorf("application %s did not start within %v", app.Name, readyTimeout)
+	}
 	return fmt.Errorf("neither gio nor gtk-launch is available on host")
+}
+
+var genericAppTokenDenylist = map[string]bool{
+	"env":                  true,
+	"sh":                   true,
+	"bash":                 true,
+	"dash":                 true,
+	"zsh":                  true,
+	"flatpak":              true,
+	"snap":                 true,
+	"snapd":                true,
+	"gio":                  true,
+	"gtk-launch":           true,
+	"python":               true,
+	"python3":              true,
+	"java":                 true,
+	"node":                 true,
+	"electron":             true,
+	"xdg-open":             true,
+	"ubuntu-control-panel": true,
+}
+
+var genericParentDirDenylist = map[string]bool{
+	"usr":   true,
+	"local": true,
+	"opt":   true,
+	"snap":  true,
+	"var":   true,
+	"home":  true,
+}
+
+func appProcessMatchTokens(app DiscoveredDesktopApp) []string {
+	execLine := strings.TrimSpace(app.ExecLine)
+	if execLine == "" {
+		return nil
+	}
+	execBin := strings.TrimSpace(extractExecBinary(execLine))
+	if execBin == "" {
+		return nil
+	}
+
+	seen := make(map[string]bool)
+	var tokens []string
+	addToken := func(raw string) {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if len(tok) < 3 || genericAppTokenDenylist[tok] || seen[tok] {
+			return
+		}
+		seen[tok] = true
+		tokens = append(tokens, tok)
+	}
+
+	base := filepath.Base(execBin)
+	addToken(base)
+	for _, suffix := range []string{"-stable", "-bin"} {
+		if strings.HasSuffix(strings.ToLower(base), suffix) {
+			addToken(strings.TrimSuffix(base, suffix))
+		}
+	}
+
+	if filepath.IsAbs(execBin) {
+		if resolved, err := filepath.EvalSymlinks(execBin); err == nil {
+			addToken(filepath.Base(resolved))
+		}
+		cleanBin := filepath.ToSlash(filepath.Clean(execBin))
+		if idx := strings.LastIndex(cleanBin, "/bin/"); idx > 0 {
+			parent := filepath.Base(cleanBin[:idx])
+			if !genericParentDirDenylist[strings.ToLower(parent)] {
+				addToken(parent)
+			}
+		}
+	}
+
+	if strings.EqualFold(base, "flatpak") {
+		args := splitDesktopExec(execLine)
+		foundRun := false
+		for _, arg := range args {
+			a := strings.TrimSpace(arg)
+			if a == "" {
+				continue
+			}
+			if !foundRun {
+				if a == "run" {
+					foundRun = true
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "%") {
+				continue
+			}
+			addToken(a)
+			break
+		}
+	}
+
+	return tokens
+}
+
+func isDesktopAppRunning(app DiscoveredDesktopApp) bool {
+	tokens := appProcessMatchTokens(app)
+	if len(tokens) == 0 {
+		return false
+	}
+
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	selfPID := os.Getpid()
+	uid := os.Getuid()
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 || pid == selfPID {
+			continue
+		}
+		procDir := filepath.Join("/proc", entry.Name())
+		info, err := os.Stat(procDir)
+		if err != nil {
+			continue
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || uid < 0 || int(st.Uid) != uid {
+			continue
+		}
+		if statBytes, err := os.ReadFile(filepath.Join(procDir, "stat")); err == nil {
+			if rparen := strings.LastIndexByte(string(statBytes), ')'); rparen >= 0 && rparen+2 < len(statBytes) {
+				if statBytes[rparen+2] == 'Z' {
+					continue
+				}
+			}
+		}
+
+		commLower := ""
+		if commBytes, err := os.ReadFile(filepath.Join(procDir, "comm")); err == nil {
+			commLower = strings.ToLower(strings.TrimSpace(string(commBytes)))
+		}
+		cmdlineLower := ""
+		if cmdBytes, err := os.ReadFile(filepath.Join(procDir, "cmdline")); err == nil {
+			cmdlineLower = strings.ToLower(strings.ReplaceAll(string(cmdBytes), "\x00", " "))
+		}
+
+		for _, tok := range tokens {
+			if commLower == tok || (cmdlineLower != "" && strings.Contains(cmdlineLower, tok)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dbusDesktopTarget(desktopID string) (string, dbus.ObjectPath, bool) {
+	id := strings.TrimSpace(desktopID)
+	if !strings.HasSuffix(id, ".desktop") {
+		return "", "", false
+	}
+	busName := strings.TrimSuffix(id, ".desktop")
+	if busName == "" || strings.HasPrefix(busName, ".") || strings.HasSuffix(busName, ".") || strings.Contains(busName, "..") {
+		return "", "", false
+	}
+	elems := strings.Split(busName, ".")
+	if len(elems) < 2 {
+		return "", "", false
+	}
+	for _, elem := range elems {
+		if elem == "" {
+			return "", "", false
+		}
+		if elem[0] >= '0' && elem[0] <= '9' {
+			return "", "", false
+		}
+		for i := 0; i < len(elem); i++ {
+			ch := elem[i]
+			valid := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+			if !valid {
+				return "", "", false
+			}
+		}
+	}
+	rawPath := "/" + strings.ReplaceAll(strings.ReplaceAll(busName, ".", "/"), "-", "_")
+	objPath := dbus.ObjectPath(rawPath)
+	if !objPath.IsValid() {
+		return "", "", false
+	}
+	return busName, objPath, true
+}
+
+func activateDesktopAppDBus(ctx context.Context, desktopID string) error {
+	busName, objPath, ok := dbusDesktopTarget(desktopID)
+	if !ok {
+		return fmt.Errorf("invalid D-Bus desktop ID %q", desktopID)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, dbusActivateTimeout)
+	defer cancel()
+
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return fmt.Errorf("connect session bus: %w", err)
+	}
+	defer conn.Close()
+
+	return conn.Object(busName, objPath).
+		CallWithContext(callCtx, "org.freedesktop.Application.Activate", 0, map[string]dbus.Variant{}).Err
 }
 
 type parsedDesktopEntry struct {
