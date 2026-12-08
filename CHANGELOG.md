@@ -4,13 +4,21 @@ All notable changes to **Ubuntu Control Panel** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses **Unified Semantic Versioning** across the Ubuntu Host daemon (`.deb`) and Android Client (`.apk`).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-08
+
+### Added
+- **Coordinated Two-Way Auto-Reconnection (`ucp-1` `disconnect` notice + backoff):**
+  - Added backward-compatible bidirectional `disconnect` wire message (`manual_disconnect`, `host_shutdown`, `trust_revoked`) across Go, Android, shared golden fixtures, contract tests, and protocol documentation so explicit user disconnects from either Ubuntu or Android are respected without wake-back loops while unexpected drops and host restarts reconnect automatically.
+  - Upgraded Ubuntu Host (`internal/connmanager`) to support bounded exponential-backoff reconnection/UDP wake (`2s → 4s → 8s → 15s → 30s`) on unexpected drops of both inbound and outbound trusted sessions.
+  - Upgraded Android (`AppSessionViewModel`, `UcpTlsClient`, `AppPreferencesDataSource`, `UcpConnectionService`, `PairingScreen`) with persistent DataStore `manualDisconnect` tracking (including Foreground Service notification Disconnect and cold-start hydration gating), exponential backoff auto-reconnect across cold-start / drop / Wi-Fi recovery / foreground resume, mDNS/UDP `hostId` discovery fallback for DHCP IP changes, and an unobtrusive `Reconnecting…` banner with a `Cancel` button.
+- **One-Command Daily Maintenance Script (`scripts/daily-check.sh`):** Added `./scripts/daily-check.sh` (with `--quick` mode) covering `golangci-lint`, `go vet`, security invariants, ShellCheck/govulncheck (when installed), `go test -race -cover`, Detekt, Android unit tests / Lint / R8 `assembleRelease`, host binary rebuild, and `doctor`.
 
 ### Fixed
-- **XDG App Launcher Readiness & Activation (`internal/service/apps_xdg.go`):** Added Session D-Bus `org.freedesktop.Application.Activate` support for `DBusActivatable` entries, `/proc` launch readiness verification across native/Flatpak/`snap run` executables, and context cancellation checks before `gio launch` / `gtk-launch` fallback stages.
+- **XDG App Launcher Activation & Readiness (`internal/service/apps_xdg.go`):** Added Session D-Bus `org.freedesktop.Application.Activate` support for `DBusActivatable` entries, 3-stage launch sequence (`D-Bus` → `gio launch` → `gtk-launch`) with `/proc` process readiness verification across native, Flatpak, and `snap run` executables, and context cancellation checks before fallback stages.
+- **Atomic Per-Write Deadlines (`internal/transport/transport.go`):** Added `WriteDeadlineConn` (`(*FrameConn).WriteMessageWithDeadline`) so `SetWriteDeadline` executes atomically under `FrameConn.writeMu`, eliminating a concurrent deadline-clear race on stalled peers.
 
 ### Changed
-- **Maintenance & CI Hygiene:** Added `scripts/daily-check.sh` (with `--quick` mode) for one-command Go + Android + security verification, updated GitHub Actions (`actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`, `softprops/action-gh-release@v3`), and hardened `scripts/detekt.sh` with `0700` cache directory creation and `curl --retry 3`.
+- **CI & Tooling Hygiene:** Updated GitHub Actions (`actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`, `softprops/action-gh-release@v3`), hardened `scripts/detekt.sh` with `0700` cache directory creation and `curl --retry 3`, and updated showcase/docs metadata to `v1.1.0`.
 
 ## [1.0.1] - 2026-12-05
 
