@@ -28,9 +28,14 @@ object UcpProtocol {
   const val TYPE_BATTERY_STATE = "battery_state"
   const val TYPE_AUDIO_STATE = "audio_state"
   const val TYPE_POWER_STATE = "power_state"
+  const val TYPE_DISCONNECT = "disconnect"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
   const val TYPE_DISCOVER_RESP = "discover_resp"
+
+  const val DISCONNECT_REASON_MANUAL = "manual_disconnect"
+  const val DISCONNECT_REASON_HOST_SHUTDOWN = "host_shutdown"
+  const val DISCONNECT_REASON_TRUST_REVOKED = "trust_revoked"
 
   const val STATUS_APPROVED = "approved"
   const val STATUS_PENDING_APPROVAL = "pending_approval"
@@ -98,6 +103,11 @@ object UcpProtocol {
     val success: Boolean = false,
     val error: String = "",
     val output: String = "",
+  )
+
+  @Serializable
+  data class DisconnectPayloadDto(
+    val reason: String = "",
   )
 
   @Serializable
@@ -797,4 +807,11 @@ object UcpProtocol {
     val resp = json.decodeFromString(DiscoverResponseDto.serializer(), String(bytes, Charsets.UTF_8))
     if (resp.type != TYPE_DISCOVER_RESP) null else resp
   }.getOrNull()
+
+  fun parseDisconnectPayload(payload: JsonElement?): DisconnectPayloadDto? {
+    if (payload == null || payload !is JsonObject) return null
+    return runCatching {
+      json.decodeFromJsonElement(DisconnectPayloadDto.serializer(), payload)
+    }.getOrNull()
+  }
 }

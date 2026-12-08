@@ -139,5 +139,10 @@ class ProtocolContractTest {
     val web = UcpProtocol.parseWebProfilesJson(fixtures.getValue("web_profiles").toString())!!
     assertTrue(web.chromeAvailable)
     assertEquals("Default", web.profiles.single().profileDir)
+
+    val discEnv = UcpProtocol.decodeEnvelope(fixtures.getValue("disconnect").toString().toByteArray())!!
+    assertEquals(UcpProtocol.TYPE_DISCONNECT, discEnv.type)
+    val disc = UcpProtocol.parseDisconnectPayload(discEnv.payload)!!
+    assertEquals(UcpProtocol.DISCONNECT_REASON_MANUAL, disc.reason)
   }
 }

@@ -71,6 +71,9 @@ class UcpTlsClient @Inject constructor(
   private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
   val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
+  private val _lastDisconnectReason = MutableStateFlow<String?>(null)
+  val lastDisconnectReason: StateFlow<String?> = _lastDisconnectReason.asStateFlow()
+
   private val _volumeState = MutableStateFlow(VolumeState())
   val volumeState: StateFlow<VolumeState> = _volumeState.asStateFlow()
 
@@ -152,6 +155,7 @@ class UcpTlsClient @Inject constructor(
 
   private fun connectLocked(host: DiscoveredHost) {
     disconnectInternal(intentional = true, updateStateOnClose = false)
+    _lastDisconnectReason.value = null
     synchronized(socketStateLock) {
       intentionalDisconnect = false
       _state.value = ConnectionState.Connecting(host)
@@ -341,6 +345,12 @@ class UcpTlsClient @Inject constructor(
             }
             UcpProtocol.TYPE_POWER_STATE -> {
               UcpProtocol.parsePowerState(env.payload)?.let(::publishPowerDto)
+            }
+            UcpProtocol.TYPE_DISCONNECT -> {
+              val reason = UcpProtocol.parseDisconnectPayload(env.payload)?.reason.orEmpty()
+              _lastDisconnectReason.value = reason
+              Timber.i("Host sent disconnect notice (reason=%s)", reason)
+              break
             }
           }
         }

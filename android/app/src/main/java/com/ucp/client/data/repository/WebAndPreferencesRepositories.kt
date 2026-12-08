@@ -48,6 +48,9 @@ class PreferencesRepositoryImpl @Inject constructor(
 
   override suspend fun setWebLinksSeeded(seeded: Boolean) =
     dataSource.setWebLinksSeeded(seeded)
+
+  override suspend fun setManualDisconnect(disconnected: Boolean) =
+    dataSource.setManualDisconnect(disconnected)
 }
 
 @Singleton

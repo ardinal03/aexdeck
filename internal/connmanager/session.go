@@ -288,6 +288,9 @@ func (m *Manager) RemoveDevice(deviceID string) error {
 	}
 	if activeSess != nil {
 		if activeSess.Conn != nil {
+			_ = writeEnvelopeWithDeadline(activeSess.Conn, transport.TypeDisconnect, transport.DisconnectPayload{
+				Reason: transport.DisconnectReasonTrustRevoked,
+			}, 500*time.Millisecond)
 			_ = activeSess.Conn.Close()
 		}
 		if m.callbacks.OnSessionEnd != nil {
@@ -312,6 +315,9 @@ func (m *Manager) DisconnectSession(deviceID string) error {
 
 	if ok && sess != nil {
 		if sess.Conn != nil {
+			_ = writeEnvelopeWithDeadline(sess.Conn, transport.TypeDisconnect, transport.DisconnectPayload{
+				Reason: transport.DisconnectReasonManual,
+			}, 500*time.Millisecond)
 			_ = sess.Conn.Close()
 		}
 		_ = m.store.UpdateTransport(deviceID, "none")
@@ -397,19 +403,49 @@ func marshalEnvelope(msgType string, payload any) ([]byte, error) {
 	})
 }
 
-// Reconnect is attempted only for outbound sessions.
+var defaultReconnectBackoff = []time.Duration{
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	15 * time.Second,
+	30 * time.Second,
+}
+
+func (m *Manager) effectiveReconnectBackoff() []time.Duration {
+	m.mu.RLock()
+	custom := m.reconnectBackoff
+	m.mu.RUnlock()
+	if len(custom) > 0 {
+		return custom
+	}
+	return defaultReconnectBackoff
+}
+
+// Reconnect is attempted with bounded backoff for unexpected drops of trusted sessions.
 func (m *Manager) reconnectSession(deviceID string) {
-	for attempt := 1; attempt <= 3; attempt++ {
+	for _, delay := range m.effectiveReconnectBackoff() {
+		select {
+		case <-m.stopCh:
+			return
+		case <-time.After(delay):
+		}
+
+		m.mu.RLock()
+		closed := m.closed
+		_, alreadyActive := m.activeSessions[deviceID]
+		m.mu.RUnlock()
+		if closed || alreadyActive {
+			return
+		}
+		if dev, ok := m.store.Get(deviceID); !ok || !dev.Trusted {
+			return
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := m.ConnectDevice(ctx, deviceID, 2*time.Second)
 		cancel()
 		if err == nil {
 			return
-		}
-		select {
-		case <-m.stopCh:
-			return
-		case <-time.After(time.Duration(attempt) * time.Second):
 		}
 	}
 }

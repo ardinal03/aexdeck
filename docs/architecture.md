@@ -52,7 +52,7 @@ Ubuntu Control Panel runs a single self-contained Go daemon (`ubuntu-control-pan
 
 ### Connection Flows
 - **First pairing (no PIN/QR):** Client discovers host → sends signed `handshake_req` → host challenges key ownership (`challenge_req`/`challenge_resp`) → sends `pending_approval` → GTK3 approval dialog → user clicks Approve → host persists trusted pubkey & promotes session.
-- **Subsequent connect:** Inbound or host-initiated (`ConnectDevice` via outbound dial or signed UDP wake) → mutual Ed25519 handshake + challenge → immediate auto-approve.
+- **Subsequent connect & coordinated auto-reconnect:** Inbound or host-initiated (`ConnectDevice` via outbound dial or signed UDP wake) → mutual Ed25519 handshake + challenge → immediate auto-approve. On unexpected drops (or `host_shutdown`), trusted sessions trigger bounded exponential-backoff reconnection (`2s → 4s → 8s → 15s → 30s`) on both sides (Host via `ConnectDevice` / signed UDP wake; Android via direct-IP dial with mDNS/UDP `hostId` discovery fallback), while explicit `Disconnect` (`manual_disconnect`) or `RemoveDevice` (`trust_revoked`) sends a `disconnect` notice and suppresses auto-reconnect.
 - **Revoke (`RemoveDevice`):** Deletes trust entry, terminates active/pending connections, requires fresh pairing.
 
 ---

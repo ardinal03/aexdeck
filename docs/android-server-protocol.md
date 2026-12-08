@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `disconnect`.
 
 **Cross-Stack Contract Verification:** All wire envelope and payload schemas below are locked by shared golden fixtures in `testdata/protocol_golden/fixtures.json`, verified in CI by both Go (`internal/transport/contract_test.go`) and Android (`ProtocolContractTest.kt`).
 
@@ -71,6 +71,7 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
 ## Session Messages (Authenticated Only)
 
 - **Heartbeat:** `ping` ↔ `pong` (client omits `payload`; host responds `{"type":"pong","payload":null}`).
+- **Graceful Disconnect Notice (`disconnect`, Host → Client):** `{"reason":"manual_disconnect|host_shutdown|trust_revoked"}` sent best-effort before closing an active session. Android suppresses automatic reconnection for `manual_disconnect` and `trust_revoked`, while continuing bounded auto-reconnect for `host_shutdown` or unexpected socket drops.
 - **`macro_cmd` (Client → Host):**
   `{"macro_id":"<non-blank-id>","action":"<allowlisted_action>","params":{...}}` (`params` optional; host enforces a `15s` execution timeout).
   - System actions: `lock_screen`.

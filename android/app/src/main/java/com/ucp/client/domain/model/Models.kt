@@ -413,10 +413,18 @@ data class AppPreferences(
   val selectedChromeProfile: String = "",
   val lastWebOpenMode: String = "new_tab",
   val webLinksSeeded: Boolean = false,
+  val manualDisconnect: Boolean = false,
 ) {
   val udpDiscoveryPort: Int get() = if (devMode) 18444 else 8444
   val defaultTcpPort: Int get() = if (devMode) 18443 else 8443
 }
+
+data class ReconnectingState(
+  val active: Boolean = false,
+  val hostName: String = "",
+  val attempt: Int = 0,
+  val maxAttempts: Int = 0,
+)
 
 data class SavedHost(
   val hostId: String,

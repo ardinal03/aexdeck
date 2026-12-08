@@ -44,6 +44,7 @@ class AppPreferencesDataSource @Inject constructor(
         selectedChromeProfile = prefs[KEY_SELECTED_CHROME_PROFILE] ?: "",
         lastWebOpenMode = prefs[KEY_LAST_WEB_OPEN_MODE] ?: "new_tab",
         webLinksSeeded = prefs[KEY_WEB_LINKS_SEEDED] ?: false,
+        manualDisconnect = prefs[KEY_MANUAL_DISCONNECT] ?: false,
       )
     }
 
@@ -71,6 +72,10 @@ class AppPreferencesDataSource @Inject constructor(
     context.ucpDataStore.edit { it[KEY_WEB_LINKS_SEEDED] = seeded }
   }
 
+  suspend fun setManualDisconnect(disconnected: Boolean) {
+    context.ucpDataStore.edit { it[KEY_MANUAL_DISCONNECT] = disconnected }
+  }
+
   private companion object {
     val KEY_DEV_MODE = booleanPreferencesKey("dev_mode")
     val KEY_MANUAL_ADDRESS = stringPreferencesKey("manual_address")
@@ -78,5 +83,6 @@ class AppPreferencesDataSource @Inject constructor(
     val KEY_SELECTED_CHROME_PROFILE = stringPreferencesKey("selected_chrome_profile")
     val KEY_LAST_WEB_OPEN_MODE = stringPreferencesKey("last_web_open_mode")
     val KEY_WEB_LINKS_SEEDED = booleanPreferencesKey("web_links_seeded")
+    val KEY_MANUAL_DISCONNECT = booleanPreferencesKey("manual_disconnect")
   }
 }

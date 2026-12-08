@@ -156,6 +156,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			RemoteAddr:      conn.RemoteAddr(),
 			Conn:            conn,
 			ConnectedAt:     time.Now(),
+			Reconnectable:   true,
 		}
 
 		if err := m.sendHandshakeResponse(conn, transport.StatusApproved, ""); err != nil {
@@ -209,6 +210,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 			RemoteAddr:      conn.RemoteAddr(),
 			Conn:            conn,
 			ConnectedAt:     time.Now(),
+			Reconnectable:   true,
 		}
 		if err := m.sendHandshakeResponse(conn, transport.StatusApproved, ""); err != nil {
 			_ = conn.Close()
