@@ -4,6 +4,14 @@ All notable changes to **Ubuntu Control Panel** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses **Unified Semantic Versioning** across the Ubuntu Host daemon (`.deb`) and Android Client (`.apk`).
 
+## [Unreleased]
+
+### Fixed
+- **XDG App Launcher Readiness & Activation (`internal/service/apps_xdg.go`):** Added Session D-Bus `org.freedesktop.Application.Activate` support for `DBusActivatable` entries, `/proc` launch readiness verification across native/Flatpak/`snap run` executables, and context cancellation checks before `gio launch` / `gtk-launch` fallback stages.
+
+### Changed
+- **Maintenance & CI Hygiene:** Added `scripts/daily-check.sh` (with `--quick` mode) for one-command Go + Android + security verification, updated GitHub Actions (`actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`, `softprops/action-gh-release@v3`), and hardened `scripts/detekt.sh` with `0700` cache directory creation and `curl --retry 3`.
+
 ## [1.0.1] - 2026-12-05
 
 ### Added

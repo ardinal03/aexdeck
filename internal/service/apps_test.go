@@ -834,6 +834,16 @@ func TestAppProcessMatchTokens(t *testing.T) {
 	if len(wrapper) != 0 {
 		t.Fatalf("expected empty tokens for generic sh wrapper, got %v", wrapper)
 	}
+
+	snapRun := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: "snap run firefox %u"})
+	if !hasToken(snapRun, "firefox") || hasToken(snapRun, "snap") {
+		t.Fatalf("expected firefox without snap, got %v", snapRun)
+	}
+
+	snapRunFlag := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: "snap run --shell foo"})
+	if !hasToken(snapRunFlag, "foo") || hasToken(snapRunFlag, "snap") || hasToken(snapRunFlag, "--shell") {
+		t.Fatalf("expected foo without snap or --shell, got %v", snapRunFlag)
+	}
 }
 
 func TestLaunchDesktopAppUnifiedReadinessAndFallback(t *testing.T) {
@@ -927,5 +937,16 @@ func TestLaunchDesktopAppUnifiedReadinessAndFallback(t *testing.T) {
 	}
 	if polls != 1 {
 		t.Fatalf("expected only 1 pre-flight check when already running, got %d polls", polls)
+	}
+
+	// 5. Canceled context aborts cleanly before gio/gtk-launch fallback stages.
+	cmdCalls = nil
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := backend.LaunchDesktopApp(canceledCtx, app); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+	if len(cmdCalls) != 0 {
+		t.Fatalf("expected no launcher commands invoked on canceled context, got: %v", cmdCalls)
 	}
 }
