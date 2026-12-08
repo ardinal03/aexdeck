@@ -60,6 +60,7 @@ class ConnectionRepositoryImpl @Inject constructor(
 ) : ConnectionRepository {
   override val connectionState: StateFlow<ConnectionState> = tlsClient.state
   override val isLocalNetworkAvailable: StateFlow<Boolean> = networkMonitor.isLocalNetworkAvailable
+  override val lastDisconnectReason: StateFlow<String?> = tlsClient.lastDisconnectReason
 
   @Volatile
   private var autoReconnectAllowed: Boolean = false

@@ -17,6 +17,13 @@ const (
 	TypeBatteryState  = "battery_state"
 	TypeAudioState    = "audio_state"
 	TypePowerState    = "power_state"
+	TypeDisconnect    = "disconnect"
+)
+
+const (
+	DisconnectReasonManual       = "manual_disconnect"
+	DisconnectReasonHostShutdown = "host_shutdown"
+	DisconnectReasonTrustRevoked = "trust_revoked"
 )
 
 const (
@@ -75,6 +82,10 @@ type MacroCommandResponse struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
 	Output  string `json:"output,omitempty"`
+}
+
+type DisconnectPayload struct {
+	Reason string `json:"reason,omitempty"`
 }
 
 type VolumeStatePayload struct {

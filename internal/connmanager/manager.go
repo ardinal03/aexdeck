@@ -73,6 +73,7 @@ type Manager struct {
 	challengeTTL      time.Duration
 	pendingPairingTTL time.Duration
 	handshakeTimeout  time.Duration
+	reconnectBackoff  []time.Duration
 	handshakeSlots    chan struct{}
 	callbacks         Callbacks
 	stopCh            chan struct{}
@@ -167,6 +168,9 @@ func setConnMaxMessageSize(conn transport.Conn, limit uint32) {
 func writeMessageWithDeadline(conn transport.Conn, data []byte, timeout time.Duration) error {
 	if conn == nil {
 		return errors.New("connection is nil")
+	}
+	if wd, ok := conn.(transport.WriteDeadlineConn); ok && timeout > 0 {
+		return wd.WriteMessageWithDeadline(data, timeout)
 	}
 	if rw, ok := conn.(transport.ReadWriteDeadlineConn); ok && timeout > 0 {
 		_ = rw.SetWriteDeadline(time.Now().Add(timeout))
@@ -335,9 +339,12 @@ func (m *Manager) Close() {
 	for _, l := range m.listeners {
 		_ = l.Close()
 	}
+	activeConns := make([]transport.Conn, 0, len(m.activeSessions))
 	for _, s := range m.activeSessions {
 		s.Reconnectable = false
-		_ = s.Conn.Close()
+		if s.Conn != nil {
+			activeConns = append(activeConns, s.Conn)
+		}
 	}
 	for id, p := range m.pendingPairings {
 		if p.timer != nil {
@@ -347,5 +354,11 @@ func (m *Manager) Close() {
 		delete(m.pendingPairings, id)
 	}
 	m.mu.Unlock()
+	for _, conn := range activeConns {
+		_ = writeEnvelopeWithDeadline(conn, transport.TypeDisconnect, transport.DisconnectPayload{
+			Reason: transport.DisconnectReasonHostShutdown,
+		}, 300*time.Millisecond)
+		_ = conn.Close()
+	}
 	m.wg.Wait()
 }

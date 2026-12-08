@@ -48,6 +48,12 @@ type ReadWriteDeadlineConn interface {
 	SetWriteDeadline(t time.Time) error
 }
 
+// WriteDeadlineConn is optionally implemented by Conn implementations that
+// enforce per-write deadlines atomically under their write mutex.
+type WriteDeadlineConn interface {
+	WriteMessageWithDeadline(data []byte, timeout time.Duration) error
+}
+
 // MessageSizeLimiter is optionally implemented by Conn implementations to
 // tighten or raise the maximum accepted inbound frame size (e.g. pre-auth vs post-auth).
 type MessageSizeLimiter interface {
@@ -158,16 +164,31 @@ func (f *FrameConn) ReadMessage() ([]byte, error) {
 }
 
 func (f *FrameConn) WriteMessage(data []byte) error {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	return f.writeMessageLocked(data)
+}
+
+func (f *FrameConn) WriteMessageWithDeadline(data []byte, timeout time.Duration) error {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+
+	if f.netConn != nil && timeout > 0 {
+		_ = f.netConn.SetWriteDeadline(time.Now().Add(timeout))
+		defer func() {
+			_ = f.netConn.SetWriteDeadline(time.Time{})
+		}()
+	}
+	return f.writeMessageLocked(data)
+}
+
+func (f *FrameConn) writeMessageLocked(data []byte) error {
 	if len(data) == 0 {
 		return errors.New("message length must be greater than zero")
 	}
 	if len(data) > int(MaxMessageSize) {
 		return fmt.Errorf("message length %d exceeds maximum limit", len(data))
 	}
-
-	f.writeMu.Lock()
-	defer f.writeMu.Unlock()
-
 	if f.netConn == nil {
 		return errors.New("connection is nil")
 	}

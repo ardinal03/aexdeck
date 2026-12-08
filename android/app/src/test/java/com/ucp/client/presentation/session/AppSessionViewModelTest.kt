@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
@@ -17,6 +18,7 @@ import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import com.ucp.client.domain.repository.WebLinksRepository
 import com.ucp.client.domain.usecase.ConnectHostUseCase
+import com.ucp.client.domain.usecase.DiscoverHostsUseCase
 import com.ucp.client.domain.usecase.HandleHostWakeUseCase
 import com.ucp.client.domain.usecase.ObserveHostWakeRequestsUseCase
 import com.ucp.client.service.UcpConnectionService
@@ -92,6 +94,7 @@ class AppSessionViewModelTest {
 
     every { connectionRepo.connectionState } returns connectionFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
+    every { connectionRepo.lastDisconnectReason } returns MutableStateFlow<String?>(null)
     every { connectionRepo.isAutoReconnectAllowed() } returns false
     every { prefsRepo.preferences } returns prefsFlow
     every { discoveryRepo.observeHostWakeRequests(any()) } returns emptyFlow()
@@ -116,6 +119,7 @@ class AppSessionViewModelTest {
     observeHostWakeRequestsUseCase = ObserveHostWakeRequestsUseCase(discoveryRepo),
     handleHostWakeUseCase = HandleHostWakeUseCase(connectionRepo),
     connectHostUseCase = ConnectHostUseCase(connectionRepo),
+    discoverHostsUseCase = DiscoverHostsUseCase(discoveryRepo),
   )
 
   @Test
@@ -132,6 +136,9 @@ class AppSessionViewModelTest {
     coEvery { savedHostRepo.getMostRecentHost() } coAnswers {
       delay(100)
       saved
+    }
+    coEvery { connectionRepo.connect(any()) } coAnswers {
+      connectionFlow.value = ConnectionState.Connected(saved.toDiscoveredHost(), saved.hostId)
     }
 
     val vm = createViewModel()
@@ -188,5 +195,24 @@ class AppSessionViewModelTest {
     createViewModel()
     advanceUntilIdle()
     // Should complete cleanly without propagating uncaught exception.
+  }
+
+  @Test
+  fun manualDisconnectReasonSuppressesAutoReconnect() = runTest(testDispatcher) {
+    val host = DiscoveredHost("host-1", "192.168.1.10", 18443, "udp", "Ubuntu")
+    val reasonFlow = MutableStateFlow<String?>(null)
+    every { connectionRepo.lastDisconnectReason } returns reasonFlow
+    networkFlow.value = true
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+
+    createViewModel()
+    advanceUntilIdle()
+
+    reasonFlow.value = UcpProtocol.DISCONNECT_REASON_MANUAL
+    connectionFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    verify(atLeast = 1) { connectionRepo.markManualDisconnect() }
+    coVerify(exactly = 0) { connectionRepo.connect(any()) }
   }
 }

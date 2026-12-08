@@ -272,5 +272,11 @@
         "is_last_used": true
       }
     ]
+  },
+  "disconnect": {
+    "type": "disconnect",
+    "payload": {
+      "reason": "manual_disconnect"
+    }
   }
 }

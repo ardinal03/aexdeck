@@ -34,6 +34,7 @@ interface DiscoveryRepository {
 interface ConnectionRepository {
   val connectionState: StateFlow<ConnectionState>
   val isLocalNetworkAvailable: StateFlow<Boolean>
+  val lastDisconnectReason: StateFlow<String?>
   fun getDeviceIdentity(): DeviceIdentity
   fun markManualDisconnect()
   fun isAutoReconnectAllowed(): Boolean
@@ -123,6 +124,7 @@ interface PreferencesRepository {
   suspend fun setSelectedChromeProfile(profileDir: String)
   suspend fun setLastWebOpenMode(openMode: String)
   suspend fun setWebLinksSeeded(seeded: Boolean)
+  suspend fun setManualDisconnect(disconnected: Boolean)
 }
 
 interface WebLinksRepository {

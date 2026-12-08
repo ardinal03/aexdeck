@@ -53,6 +53,7 @@ fun UcpNavHost(
 ) {
   val navController = rememberNavController()
   val connectionState by sessionViewModel.connectionState.collectAsStateWithLifecycle()
+  val reconnectingState by sessionViewModel.reconnectingState.collectAsStateWithLifecycle()
   val backStackEntry by navController.currentBackStackEntryAsState()
 
   // Auto-return to PairingScreen whenever an active session disconnects or errors.
@@ -116,6 +117,8 @@ fun UcpNavHost(
           }
         },
         onManualDisconnect = sessionViewModel::markManualDisconnect,
+        reconnectingState = reconnectingState,
+        onCancelReconnect = sessionViewModel::cancelReconnect,
       )
     }
 

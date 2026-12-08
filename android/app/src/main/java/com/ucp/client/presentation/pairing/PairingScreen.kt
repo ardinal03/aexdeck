@@ -96,6 +96,7 @@ import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.ReconnectingState
 import com.ucp.client.domain.model.SavedHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
@@ -110,6 +111,8 @@ fun PairingScreen(
   onNavigateToDashboard: () -> Unit,
   onNavigateBack: () -> Unit,
   onManualDisconnect: () -> Unit,
+  reconnectingState: ReconnectingState = ReconnectingState(),
+  onCancelReconnect: () -> Unit = {},
   viewModel: PairingViewModel = hiltViewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -242,6 +245,16 @@ fun PairingScreen(
             onNavigateBack = onNavigateBack,
             onOpenSettings = { showSettingsSheet = true },
           )
+
+          if (reconnectingState.active) {
+            ReconnectingBanner(
+              state = reconnectingState,
+              onCancel = onCancelReconnect,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+          }
 
           if (isSideBySideLayout) {
             Row(
@@ -414,6 +427,53 @@ fun PairingScreen(
       onToggleDevMode = viewModel::toggleDevMode,
       onDismiss = { showSettingsSheet = false },
     )
+  }
+}
+
+@Composable
+private fun ReconnectingBanner(
+  state: ReconnectingState,
+  onCancel: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val label = state.hostName.ifBlank { "saved PC" }
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(16.dp),
+        strokeWidth = 2.dp,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      Text(
+        text = "Reconnecting to $label… (${state.attempt}/${state.maxAttempts})",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      TextButton(
+        onClick = onCancel,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+      ) {
+        Text(
+          text = "Cancel",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+    }
   }
 }
 

@@ -119,4 +119,9 @@ func TestProtocolGoldenContract(t *testing.T) {
 	if !web.ChromeAvailable || len(web.Profiles) != 1 || web.Profiles[0].ProfileDir != "Default" {
 		t.Fatalf("unexpected web_profiles: %+v", web)
 	}
+
+	disc := decodeEnvelope[DisconnectPayload](t, fixtures, "disconnect", TypeDisconnect)
+	if disc.Reason != DisconnectReasonManual {
+		t.Fatalf("unexpected disconnect: %+v", disc)
+	}
 }

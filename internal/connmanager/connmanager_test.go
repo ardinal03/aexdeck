@@ -1364,3 +1364,196 @@ func TestMalformedMacroCommandReturnsErrorResponse(t *testing.T) {
 		t.Fatalf("unexpected macro_resp: %+v", macroResp)
 	}
 }
+
+type testDialerFunc func(ctx context.Context, addr string) (transport.Conn, error)
+
+func (f testDialerFunc) Dial(addr string, timeout time.Duration) (transport.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return f(ctx, addr)
+}
+
+func (f testDialerFunc) DialContext(ctx context.Context, addr string) (transport.Conn, error) {
+	return f(ctx, addr)
+}
+
+func (f testDialerFunc) TransportType() transport.TransportType {
+	return transport.TransportWiFi
+}
+
+func TestDisconnectSessionSendsManualReasonAndSuppressesReconnect(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	_ = store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Client",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		EndpointAddress: "127.0.0.1",
+		EndpointPort:    19999,
+	})
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	mgr.reconnectBackoff = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	defer mgr.Close()
+
+	var dialCalls int
+	var mu sync.Mutex
+	mgr.AddDialer(testDialerFunc(func(context.Context, string) (transport.Conn, error) {
+		mu.Lock()
+		dialCalls++
+		mu.Unlock()
+		return nil, errors.New("should not reconnect")
+	}))
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
+	defer conn.Close()
+
+	if err := mgr.DisconnectSession(clientID); err != nil {
+		t.Fatalf("DisconnectSession failed: %v", err)
+	}
+
+	raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected disconnect frame before close, got err: %v", err)
+	}
+	var msg transport.Message
+	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type != transport.TypeDisconnect {
+		t.Fatalf("expected type=%q, got %s", transport.TypeDisconnect, string(raw))
+	}
+	var payload transport.DisconnectPayload
+	_ = json.Unmarshal(msg.Payload, &payload)
+	if payload.Reason != transport.DisconnectReasonManual {
+		t.Fatalf("expected reason=%q, got %q", transport.DisconnectReasonManual, payload.Reason)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	gotDials := dialCalls
+	mu.Unlock()
+	if gotDials != 0 {
+		t.Fatalf("expected 0 reconnect dials after manual DisconnectSession, got %d", gotDials)
+	}
+}
+
+func TestManagerCloseSendsHostShutdownDisconnect(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	_ = store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Client",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+	})
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
+	defer conn.Close()
+
+	mgr.Close()
+
+	raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected host_shutdown disconnect frame, got err: %v", err)
+	}
+	var msg transport.Message
+	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type != transport.TypeDisconnect {
+		t.Fatalf("expected type=%q, got %s", transport.TypeDisconnect, string(raw))
+	}
+	var payload transport.DisconnectPayload
+	_ = json.Unmarshal(msg.Payload, &payload)
+	if payload.Reason != transport.DisconnectReasonHostShutdown {
+		t.Fatalf("expected reason=%q, got %q", transport.DisconnectReasonHostShutdown, payload.Reason)
+	}
+}
+
+func TestUnexpectedInboundDropTriggersBoundedReconnect(t *testing.T) {
+	hostDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(hostDir)
+	hostStore, _ := identity.NewStore(hostDir)
+
+	remoteDir := t.TempDir()
+	remoteIdent, _ := identity.EnsureHostIdentity(remoteDir)
+	remoteStore, _ := identity.NewStore(remoteDir)
+
+	_ = remoteStore.AddOrUpdate(identity.Device{
+		ID:              hostIdent.ID,
+		Name:            "Ubuntu Control Panel",
+		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
+		Trusted:         true,
+	})
+
+	remoteMgr := NewManager(remoteIdent, remoteStore, Callbacks{})
+	defer remoteMgr.Close()
+	remoteListener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("remote listen failed: %v", err)
+	}
+	remoteMgr.AddListener(remoteListener)
+
+	remoteHost, portStr, _ := net.SplitHostPort(remoteListener.Addr())
+	remotePort, _ := strconv.Atoi(portStr)
+	_ = hostStore.AddOrUpdate(identity.Device{
+		ID:              remoteIdent.ID,
+		Name:            "Client",
+		PublicKeyBase64: identity.EncodePublicKey(remoteIdent.PublicKey),
+		Trusted:         true,
+		EndpointAddress: remoteHost,
+		EndpointPort:    remotePort,
+	})
+
+	reconnectedCh := make(chan struct{}, 2)
+	mgr := NewManager(hostIdent, hostStore, Callbacks{
+		OnSessionStart: func(s *Session) {
+			select {
+			case reconnectedCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	mgr.reconnectBackoff = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
+	defer mgr.Close()
+	mgr.AddDialer(ip.NewDialer(nil, transport.TransportWiFi))
+
+	hostListener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("host listen failed: %v", err)
+	}
+	mgr.AddListener(hostListener)
+
+	conn, _ := dialAndCompleteTrustedHandshake(t, hostListener.Addr(), remoteIdent.PublicKey, remoteIdent.PrivateKey, "Client")
+	select {
+	case <-reconnectedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for initial OnSessionStart")
+	}
+
+	// Simulate unexpected network drop by closing client socket directly.
+	_ = conn.Close()
+
+	select {
+	case <-reconnectedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for automatic reconnect after unexpected inbound drop")
+	}
+}
