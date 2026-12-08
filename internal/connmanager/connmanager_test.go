@@ -1198,6 +1198,10 @@ func TestPendingPairingCapAndCleanupDoNotPolluteStore(t *testing.T) {
 		pendingIDs = append(pendingIDs, identity.DeviceID(pub))
 	}
 
+	deadline := time.Now().Add(1 * time.Second)
+	for len(store.List()) < maxPendingPairings && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := len(store.List()); got != maxPendingPairings {
 		t.Fatalf("expected %d devices in store, got %d", maxPendingPairings, got)
 	}
@@ -1555,5 +1559,73 @@ func TestUnexpectedInboundDropTriggersBoundedReconnect(t *testing.T) {
 	case <-reconnectedCh:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for automatic reconnect after unexpected inbound drop")
+	}
+}
+
+func TestClientManualDisconnectSuppressesHostReconnect(t *testing.T) {
+	tmpDir := t.TempDir()
+	hostIdent, _ := identity.EnsureHostIdentity(tmpDir)
+	store, _ := identity.NewStore(tmpDir)
+
+	clientPub, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	clientID := identity.DeviceID(clientPub)
+	_ = store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Client",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		EndpointAddress: "127.0.0.1",
+		EndpointPort:    19999,
+	})
+
+	sessionEnded := make(chan struct{}, 1)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnSessionEnd: func(string) {
+			select {
+			case sessionEnded <- struct{}{}:
+			default:
+			}
+		},
+	})
+	mgr.reconnectBackoff = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	defer mgr.Close()
+
+	var dialCalls int
+	var mu sync.Mutex
+	mgr.AddDialer(testDialerFunc(func(context.Context, string) (transport.Conn, error) {
+		mu.Lock()
+		dialCalls++
+		mu.Unlock()
+		return nil, errors.New("should not reconnect after client manual disconnect")
+	}))
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mgr.AddListener(listener)
+
+	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
+	defer conn.Close()
+
+	payload, _ := json.Marshal(transport.DisconnectPayload{Reason: transport.DisconnectReasonManual})
+	msg, _ := json.Marshal(transport.Message{Type: transport.TypeDisconnect, Payload: payload})
+	if err := conn.WriteMessage(msg); err != nil {
+		t.Fatalf("write client disconnect failed: %v", err)
+	}
+	_ = conn.Close()
+
+	select {
+	case <-sessionEnded:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for OnSessionEnd after client disconnect")
+	}
+
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	gotDials := dialCalls
+	mu.Unlock()
+	if gotDials != 0 {
+		t.Fatalf("expected 0 reconnect dials after client manual_disconnect, got %d", gotDials)
 	}
 }
