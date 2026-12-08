@@ -33,6 +33,8 @@ type DiscoveredDesktopApp struct {
 	IconID          string
 	IconPath        string
 	Source          string
+	ExecLine        string
+	DBusActivatable bool
 }
 
 // AppsBackend abstracts OS discovery, GNOME favorites, icon rasterization, and launching.

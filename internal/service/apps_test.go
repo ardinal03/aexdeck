@@ -631,3 +631,301 @@ func TestIconTraversalDesktopIDAndInputValidation(t *testing.T) {
 		t.Fatalf("expected oversized SVG file rejected")
 	}
 }
+
+func TestDBusDesktopTarget(t *testing.T) {
+	tests := []struct {
+		id       string
+		wantBus  string
+		wantPath string
+		wantOK   bool
+	}{
+		{
+			id:       "org.gnome.Nautilus.desktop",
+			wantBus:  "org.gnome.Nautilus",
+			wantPath: "/org/gnome/Nautilus",
+			wantOK:   true,
+		},
+		{
+			id:       "org.gnome.font-viewer.desktop",
+			wantBus:  "org.gnome.font-viewer",
+			wantPath: "/org/gnome/font_viewer",
+			wantOK:   true,
+		},
+		{id: "demo.desktop", wantOK: false},
+		{id: "123.app.desktop", wantOK: false},
+		{id: "org..bad.desktop", wantOK: false},
+		{id: "org.gnome.Nautilus", wantOK: false},
+	}
+
+	for _, tc := range tests {
+		gotBus, gotPath, gotOK := dbusDesktopTarget(tc.id)
+		if gotOK != tc.wantOK {
+			t.Fatalf("dbusDesktopTarget(%q) ok=%v, want %v", tc.id, gotOK, tc.wantOK)
+		}
+		if !tc.wantOK {
+			continue
+		}
+		if gotBus != tc.wantBus || string(gotPath) != tc.wantPath {
+			t.Fatalf("dbusDesktopTarget(%q) = (%q, %q), want (%q, %q)", tc.id, gotBus, gotPath, tc.wantBus, tc.wantPath)
+		}
+	}
+}
+
+func TestDiscoverAppsPreservesDBusActivatable(t *testing.T) {
+	tmp := t.TempDir()
+	appsDir := filepath.Join(tmp, "applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, filepath.Join(appsDir, "org.gnome.Files.desktop"),
+		"[Desktop Entry]\nType=Application\nName=Files\nDBusActivatable=true\n")
+	writeTestFile(t, filepath.Join(appsDir, "plain-app.desktop"),
+		"[Desktop Entry]\nType=Application\nName=Plain App\nExec=/bin/true\n")
+
+	backend := &XDGAppsBackend{
+		currentDesktop: "GNOME",
+		appDirs:        []xdgAppDir{{path: appsDir, source: "system"}},
+		iconBaseDirs:   []string{filepath.Join(tmp, "icons")},
+		lookPathFn: func(name string) (string, error) {
+			return "", errors.New("not found")
+		},
+		runCmdOutputFn: func(context.Context, string, ...string) ([]byte, error) {
+			return nil, errors.New("unavailable")
+		},
+	}
+
+	discovered, err := backend.DiscoverApps(context.Background())
+	if err != nil {
+		t.Fatalf("DiscoverApps failed: %v", err)
+	}
+	byID := make(map[string]DiscoveredDesktopApp, len(discovered))
+	for _, app := range discovered {
+		byID[app.DesktopID] = app
+	}
+	if !byID["org.gnome.Files.desktop"].DBusActivatable {
+		t.Fatalf("expected org.gnome.Files.desktop DBusActivatable=true")
+	}
+	if byID["plain-app.desktop"].DBusActivatable {
+		t.Fatalf("expected plain-app.desktop DBusActivatable=false")
+	}
+}
+
+func TestLaunchDesktopAppDBusActivatableFirstAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	desktopFile := filepath.Join(tmp, "org.gnome.Nautilus.desktop")
+	writeTestFile(t, desktopFile, "[Desktop Entry]\nType=Application\nName=Files\nExec=/bin/true\nDBusActivatable=true\n")
+
+	// 1. DBusActivatable=true + succeeding dbusActivateFn skips gio/gtk-launch.
+	var dbusCalls []string
+	var cmdCalls []string
+	backend := &XDGAppsBackend{
+		lookPathFn: func(name string) (string, error) {
+			return "/usr/bin/" + name, nil
+		},
+		launchCmdFn: func(bin string, args ...string) error {
+			cmdCalls = append(cmdCalls, bin)
+			return nil
+		},
+		dbusActivateFn: func(_ context.Context, desktopID string) error {
+			dbusCalls = append(dbusCalls, desktopID)
+			return nil
+		},
+	}
+
+	app := DiscoveredDesktopApp{
+		DesktopID:       "org.gnome.Nautilus.desktop",
+		DesktopFilePath: desktopFile,
+		Name:            "Files",
+		DBusActivatable: true,
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected D-Bus launch to succeed, got: %v", err)
+	}
+	if len(dbusCalls) != 1 || dbusCalls[0] != "org.gnome.Nautilus.desktop" {
+		t.Fatalf("unexpected dbusCalls: %v", dbusCalls)
+	}
+	if len(cmdCalls) != 0 {
+		t.Fatalf("expected gio/gtk-launch skipped when D-Bus succeeded, got: %v", cmdCalls)
+	}
+
+	// 2. DBusActivatable=true + failing dbusActivateFn falls back to gio -> gtk-launch.
+	cmdCalls = nil
+	backend.dbusActivateFn = func(context.Context, string) error {
+		return errors.New("dbus unavailable")
+	}
+	backend.launchCmdFn = func(bin string, args ...string) error {
+		cmdCalls = append(cmdCalls, bin)
+		if strings.HasSuffix(bin, "gio") {
+			return errors.New("gio failed")
+		}
+		return nil
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected fallback to gtk-launch to succeed, got: %v", err)
+	}
+	if len(cmdCalls) != 2 || cmdCalls[0] != "/usr/bin/gio" || cmdCalls[1] != "/usr/bin/gtk-launch" {
+		t.Fatalf("expected gio then gtk-launch fallback, got: %v", cmdCalls)
+	}
+
+	// 3. DBusActivatable=false skips dbusActivateFn and invokes gio directly.
+	dbusCalls = nil
+	cmdCalls = nil
+	backend.dbusActivateFn = func(_ context.Context, desktopID string) error {
+		dbusCalls = append(dbusCalls, desktopID)
+		return nil
+	}
+	backend.launchCmdFn = func(bin string, args ...string) error {
+		cmdCalls = append(cmdCalls, bin)
+		return nil
+	}
+	app.DBusActivatable = false
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected gio launch to succeed, got: %v", err)
+	}
+	if len(dbusCalls) != 0 {
+		t.Fatalf("expected dbusActivateFn skipped when DBusActivatable=false, got: %v", dbusCalls)
+	}
+	if len(cmdCalls) != 1 || cmdCalls[0] != "/usr/bin/gio" {
+		t.Fatalf("expected gio launch, got: %v", cmdCalls)
+	}
+}
+
+func TestAppProcessMatchTokens(t *testing.T) {
+	hasToken := func(tokens []string, want string) bool {
+		for _, tok := range tokens {
+			if tok == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	chrome := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: "/usr/bin/google-chrome-stable %U"})
+	if !hasToken(chrome, "google-chrome-stable") || !hasToken(chrome, "google-chrome") {
+		t.Fatalf("expected chrome tokens, got %v", chrome)
+	}
+
+	tmp := t.TempDir()
+	fakeSnapd := filepath.Join(tmp, "snapd")
+	writeTestFile(t, fakeSnapd, "#!/bin/sh\n")
+	snapLink := filepath.Join(tmp, "telegram-desktop")
+	if err := os.Symlink(fakeSnapd, snapLink); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+	snap := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: snapLink + " -- %U"})
+	if !hasToken(snap, "telegram-desktop") || hasToken(snap, "snapd") {
+		t.Fatalf("expected telegram-desktop without snapd, got %v", snap)
+	}
+
+	flatpak := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: "flatpak run --branch=stable com.spotify.Client %U"})
+	if !hasToken(flatpak, "com.spotify.client") || hasToken(flatpak, "flatpak") {
+		t.Fatalf("expected com.spotify.client without flatpak, got %v", flatpak)
+	}
+
+	jetbrains := appProcessMatchTokens(DiscoveredDesktopApp{
+		ExecLine: `"/home/u/.local/share/JetBrains/Toolbox/apps/android-studio/bin/studio" %u`,
+	})
+	if !hasToken(jetbrains, "studio") || !hasToken(jetbrains, "android-studio") {
+		t.Fatalf("expected studio and android-studio tokens, got %v", jetbrains)
+	}
+
+	wrapper := appProcessMatchTokens(DiscoveredDesktopApp{ExecLine: "sh -c 'echo hi'"})
+	if len(wrapper) != 0 {
+		t.Fatalf("expected empty tokens for generic sh wrapper, got %v", wrapper)
+	}
+}
+
+func TestLaunchDesktopAppUnifiedReadinessAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	desktopFile := filepath.Join(tmp, "google-chrome.desktop")
+	writeTestFile(t, desktopFile, "[Desktop Entry]\nType=Application\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\n")
+
+	app := DiscoveredDesktopApp{
+		DesktopID:       "google-chrome.desktop",
+		DesktopFilePath: desktopFile,
+		Name:            "Google Chrome",
+		ExecLine:        "/usr/bin/google-chrome-stable %U",
+	}
+
+	// 1. Cold start: gio exits 0, process appears on 2nd poll -> succeeds without gtk-launch.
+	var cmdCalls []string
+	var polls int
+	backend := &XDGAppsBackend{
+		readyTimeout:      120 * time.Millisecond,
+		readyPollInterval: 10 * time.Millisecond,
+		lookPathFn: func(name string) (string, error) {
+			return "/usr/bin/" + name, nil
+		},
+		launchCmdFn: func(bin string, args ...string) error {
+			cmdCalls = append(cmdCalls, bin)
+			return nil
+		},
+		isAppRunningFn: func(DiscoveredDesktopApp) bool {
+			polls++
+			// Poll 1: pre-flight (false), Poll 2: immediate check (false), Poll 3: 1st tick (true)
+			return polls >= 3
+		},
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected cold start to succeed once process appeared, got: %v", err)
+	}
+	if len(cmdCalls) != 1 || cmdCalls[0] != "/usr/bin/gio" {
+		t.Fatalf("expected only gio called, got: %v", cmdCalls)
+	}
+
+	// 2. Cold start: gio exits 0 but process never appears -> falls back to gtk-launch and succeeds when process appears.
+	cmdCalls = nil
+	polls = 0
+	gtkLaunched := false
+	backend.launchCmdFn = func(bin string, args ...string) error {
+		cmdCalls = append(cmdCalls, bin)
+		if bin == "/usr/bin/gtk-launch" {
+			gtkLaunched = true
+		}
+		return nil
+	}
+	backend.isAppRunningFn = func(DiscoveredDesktopApp) bool {
+		polls++
+		return gtkLaunched
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected fallback to gtk-launch to succeed, got: %v", err)
+	}
+	if len(cmdCalls) != 2 || cmdCalls[0] != "/usr/bin/gio" || cmdCalls[1] != "/usr/bin/gtk-launch" {
+		t.Fatalf("expected gio then gtk-launch, got: %v", cmdCalls)
+	}
+
+	// 3. Cold start: both gio and gtk-launch exit 0, process never appears -> returns error.
+	cmdCalls = nil
+	backend.launchCmdFn = func(bin string, args ...string) error {
+		cmdCalls = append(cmdCalls, bin)
+		return nil
+	}
+	backend.isAppRunningFn = func(DiscoveredDesktopApp) bool {
+		return false
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err == nil {
+		t.Fatalf("expected error when process never appeared")
+	}
+	if len(cmdCalls) != 2 {
+		t.Fatalf("expected both gio and gtk-launch tried, got: %v", cmdCalls)
+	}
+
+	// 4. Already running before launch + gio exits 0 -> returns nil immediately without polling or gtk-launch.
+	cmdCalls = nil
+	polls = 0
+	backend.isAppRunningFn = func(DiscoveredDesktopApp) bool {
+		polls++
+		return true
+	}
+	if err := backend.LaunchDesktopApp(context.Background(), app); err != nil {
+		t.Fatalf("expected already-running app to succeed, got: %v", err)
+	}
+	if len(cmdCalls) != 1 || cmdCalls[0] != "/usr/bin/gio" {
+		t.Fatalf("expected only gio called for already-running app, got: %v", cmdCalls)
+	}
+	if polls != 1 {
+		t.Fatalf("expected only 1 pre-flight check when already running, got %d polls", polls)
+	}
+}
