@@ -23,9 +23,18 @@ type Config struct {
 }
 
 type Manager struct {
-	mdns     *MDNSAnnouncer
-	fallback *UDPResponder
-	stopOnce sync.Once
+	cfg             Config
+	mu              sync.Mutex
+	mdns            *MDNSAnnouncer
+	fallback        *UDPResponder
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	wg              sync.WaitGroup
+	onNetworkChange func()
+	lastFingerprint string
+	mdnsNeedsRetry  bool
+	watchInterval   time.Duration
+	startMDNSFn     func(instanceName, hostID string, port int) (*MDNSAnnouncer, error)
 }
 
 type Endpoint struct {
@@ -36,11 +45,18 @@ type Endpoint struct {
 }
 
 func Start(cfg Config) (*Manager, error) {
-	mgr := &Manager{}
+	mgr := &Manager{
+		cfg:             cfg,
+		stopCh:          make(chan struct{}),
+		lastFingerprint: localIPv4Fingerprint(),
+		watchInterval:   defaultNetWatchInterval,
+		startMDNSFn:     StartMDNS,
+	}
 
-	mdns, err := StartMDNS(cfg.InstanceName, cfg.HostID, cfg.TCPPort)
+	mdns, err := mgr.startMDNSFn(cfg.InstanceName, cfg.HostID, cfg.TCPPort)
 	if err != nil {
-		log.Printf("Warning: mDNS registration failed: %v", err)
+		log.Printf("Warning: mDNS registration failed (will retry on network watch): %v", err)
+		mgr.mdnsNeedsRetry = true
 	} else {
 		mgr.mdns = mdns
 	}
@@ -54,7 +70,21 @@ func Start(cfg Config) (*Manager, error) {
 		}
 	}
 
+	mgr.wg.Add(1)
+	go mgr.watchNetworkChanges()
+
 	return mgr, nil
+}
+
+// SetOnNetworkChange registers a callback invoked asynchronously when the host's
+// active non-loopback IPv4 interface set changes (e.g., DHCP completion or Wi-Fi switch).
+func (m *Manager) SetOnNetworkChange(fn func()) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onNetworkChange = fn
+	m.mu.Unlock()
 }
 
 func (m *Manager) Stop() {
@@ -62,13 +92,25 @@ func (m *Manager) Stop() {
 		return
 	}
 	m.stopOnce.Do(func() {
-		if m.mdns != nil {
-			m.mdns.Stop()
-		}
-		if m.fallback != nil {
-			m.fallback.Stop()
+		if m.stopCh != nil {
+			close(m.stopCh)
 		}
 	})
+	m.wg.Wait()
+
+	m.mu.Lock()
+	mdns := m.mdns
+	m.mdns = nil
+	fallback := m.fallback
+	m.fallback = nil
+	m.mu.Unlock()
+
+	if mdns != nil {
+		mdns.Stop()
+	}
+	if fallback != nil {
+		fallback.Stop()
+	}
 }
 
 const (

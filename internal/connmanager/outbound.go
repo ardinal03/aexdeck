@@ -73,6 +73,151 @@ func (m *Manager) orderedDialTransports() []transport.TransportType {
 	return ordered
 }
 
+func (m *Manager) effectiveNetWakeCooldown() time.Duration {
+	if m.netWakeCooldown > 0 {
+		return m.netWakeCooldown
+	}
+	return defaultNetWakeCooldown
+}
+
+func (m *Manager) currentLocalIPv4Set() map[string]bool {
+	m.mu.RLock()
+	fn := m.localIPsFn
+	m.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	set := make(map[string]bool)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return set
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil {
+				set[ip4.String()] = true
+			}
+		}
+	}
+	return set
+}
+
+// OnNetworkChanged closes active sessions bound to disappeared local IPv4 addresses
+// and triggers a rate-limited, bounded wake batch for disconnected trusted devices.
+func (m *Manager) OnNetworkChanged() {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return
+	}
+	active := make(map[string]*Session, len(m.activeSessions))
+	for id, sess := range m.activeSessions {
+		active[id] = sess
+	}
+	m.mu.RUnlock()
+
+	localIPs := m.currentLocalIPv4Set()
+	staleClosed := make(map[string]bool)
+	if len(localIPs) > 0 {
+		for id, sess := range active {
+			if sess == nil || sess.Conn == nil {
+				continue
+			}
+			localConn, ok := sess.Conn.(transport.LocalAddrConn)
+			if !ok {
+				continue
+			}
+			localIPStr := extractRemoteIP(localConn.LocalAddr())
+			ip := net.ParseIP(localIPStr)
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+				continue
+			}
+			if ip4 := ip.To4(); ip4 != nil && !localIPs[ip4.String()] {
+				_ = sess.Conn.Close()
+				staleClosed[id] = true
+			}
+		}
+	}
+
+	if m.store == nil {
+		return
+	}
+	candidates := make([]string, 0)
+	for _, dev := range m.store.List() {
+		if !dev.Trusted {
+			continue
+		}
+		if _, isActive := active[dev.ID]; isActive && !staleClosed[dev.ID] {
+			continue
+		}
+		candidates = append(candidates, dev.ID)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	if !m.lastNetWakeAt.IsZero() && now.Sub(m.lastNetWakeAt) < m.effectiveNetWakeCooldown() {
+		m.mu.Unlock()
+		return
+	}
+	m.lastNetWakeAt = now
+	if m.netChangeCancel != nil {
+		m.netChangeCancel()
+	}
+	batchCtx, batchCancel := context.WithCancel(context.Background())
+	m.netChangeCancel = batchCancel
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	go func(deviceIDs []string) {
+		defer m.wg.Done()
+		defer batchCancel()
+
+		var batchWg sync.WaitGroup
+		sem := make(chan struct{}, maxConcurrentNetworkWakes)
+		for _, devID := range deviceIDs {
+			select {
+			case <-batchCtx.Done():
+				batchWg.Wait()
+				return
+			case <-m.stopCh:
+				batchWg.Wait()
+				return
+			case sem <- struct{}{}:
+			}
+
+			batchWg.Add(1)
+			go func(id string) {
+				defer func() {
+					<-sem
+					batchWg.Done()
+				}()
+				ctx, cancel := context.WithTimeout(batchCtx, 8*time.Second)
+				defer cancel()
+				_, _ = m.ConnectDevice(ctx, id, 3*time.Second)
+			}(devID)
+		}
+		batchWg.Wait()
+	}(candidates)
+}
+
 // ConnectDevice discovers, dials, or wakes a trusted device (via signed UDP connect_req)
 // and returns the active authenticated session.
 func (m *Manager) ConnectDevice(ctx context.Context, deviceID string, timeout time.Duration) (*Session, error) {

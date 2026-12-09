@@ -60,6 +60,12 @@ type MessageSizeLimiter interface {
 	SetMaxMessageSize(limit uint32)
 }
 
+// LocalAddrConn is optionally implemented by network-backed Conn implementations
+// to expose the local endpoint address (e.g. for stale interface detection on network switch).
+type LocalAddrConn interface {
+	LocalAddr() string
+}
+
 // Listener represents an abstract network listener for incoming client connections.
 type Listener interface {
 	Accept() (Conn, error)
@@ -227,6 +233,13 @@ func (f *FrameConn) RemoteAddr() string {
 		return ""
 	}
 	return f.netConn.RemoteAddr().String()
+}
+
+func (f *FrameConn) LocalAddr() string {
+	if f.netConn == nil || f.netConn.LocalAddr() == nil {
+		return ""
+	}
+	return f.netConn.LocalAddr().String()
 }
 
 func (f *FrameConn) TransportType() TransportType {

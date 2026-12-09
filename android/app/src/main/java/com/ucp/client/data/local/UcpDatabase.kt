@@ -68,6 +68,18 @@ interface SavedHostDao {
 
   @Query("DELETE FROM saved_hosts WHERE hostKey = :hostKey")
   suspend fun deleteByKey(hostKey: String)
+
+  @Query("DELETE FROM saved_hosts WHERE hostId = :hostId AND hostKey != :keepKey")
+  suspend fun deleteOtherEndpointsForHostId(hostId: String, keepKey: String)
+
+  @Transaction
+  suspend fun upsertAndDeduplicate(host: SavedHostEntity) {
+    upsert(host)
+    val id = host.hostId.trim()
+    if (id.isNotEmpty()) {
+      deleteOtherEndpointsForHostId(id, host.hostKey)
+    }
+  }
 }
 
 @Dao

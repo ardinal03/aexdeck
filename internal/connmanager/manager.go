@@ -1,6 +1,7 @@
 package connmanager
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net"
@@ -23,6 +24,8 @@ const (
 	maxConcurrentHandshakes    = 16
 	maxPendingPairings         = 16
 	maxConcurrentSessionMacros = 4
+	maxConcurrentNetworkWakes  = 4
+	defaultNetWakeCooldown     = 5 * time.Second
 	maxDeviceNameLen           = 128
 	maxRemoteErrorLen          = 256
 )
@@ -74,6 +77,10 @@ type Manager struct {
 	pendingPairingTTL time.Duration
 	handshakeTimeout  time.Duration
 	reconnectBackoff  []time.Duration
+	netWakeCooldown   time.Duration
+	lastNetWakeAt     time.Time
+	netChangeCancel   context.CancelFunc
+	localIPsFn        func() map[string]bool
 	handshakeSlots    chan struct{}
 	callbacks         Callbacks
 	stopCh            chan struct{}
@@ -335,6 +342,10 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	if m.netChangeCancel != nil {
+		m.netChangeCancel()
+		m.netChangeCancel = nil
+	}
 	close(m.stopCh)
 	for _, l := range m.listeners {
 		_ = l.Close()

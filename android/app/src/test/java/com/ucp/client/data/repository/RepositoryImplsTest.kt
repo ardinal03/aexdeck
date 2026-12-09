@@ -248,4 +248,24 @@ class RepositoryImplsTest {
     assertNotNull(repo.getArtwork("art-0"))
     coVerify(exactly = 11) { tlsClient.sendMacro("media-get-artwork", "media_get_artwork", any()) }
   }
+
+  @Test
+  fun savedHostRepositoryDeduplicatesEndpointsByHostId() = runTest {
+    val dao = mockk<SavedHostDao>(relaxed = true)
+    val identityManager = mockk<Ed25519IdentityManager>(relaxed = true)
+    val repo = SavedHostRepositoryImpl(dao, identityManager, StandardTestDispatcher(testScheduler))
+
+    val host = DiscoveredHost(
+      hostId = "host-123",
+      address = "10.0.0.55",
+      tcpPort = 8443,
+      source = "mdns",
+      name = "Ubuntu",
+    )
+    repo.saveConnectedHost(host, "host-123")
+
+    coVerify(exactly = 1) {
+      dao.upsertAndDeduplicate(match { it.hostKey == "10.0.0.55:8443" && it.hostId == "host-123" })
+    }
+  }
 }

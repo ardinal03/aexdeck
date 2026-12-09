@@ -19,9 +19,12 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -64,7 +67,10 @@ class PairingViewModel @Inject constructor(
   val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
 
   private var discoveryJob: Job? = null
+  private var connectJob: Job? = null
   private var hasLoadedPreferences: Boolean = false
+  @Volatile private var userInitiatedConnect: Boolean = false
+  @Volatile private var fallbackInProgress: Boolean = false
 
   init {
     viewModelScope.launch {
@@ -106,30 +112,52 @@ class PairingViewModel @Inject constructor(
     }
 
     viewModelScope.launch {
+      connectionRepository.localNetworkChanges
+        .drop(1)
+        .collectLatest {
+          delay(NETWORK_SWITCH_RESCAN_DEBOUNCE_MS)
+          if (_uiState.value.isLocalNetworkAvailable) {
+            discoverHosts(forceRestart = true)
+          }
+        }
+    }
+
+    viewModelScope.launch {
       connectionRepository.connectionState.collect { state ->
         _uiState.update { current ->
-          val nextSelected = when (state) {
-            is ConnectionState.Connecting -> state.host
-            is ConnectionState.PendingApproval -> state.host
-            is ConnectionState.Connected -> state.host
+          val selectedForFallback = current.selectedHost
+          val effectiveState = if (
+            fallbackInProgress && state is ConnectionState.Disconnected && selectedForFallback != null
+          ) {
+            ConnectionState.Connecting(selectedForFallback)
+          } else {
+            state
+          }
+          if (state is ConnectionState.Connected || (state is ConnectionState.Disconnected && !fallbackInProgress)) {
+            userInitiatedConnect = false
+          }
+          val nextSelected = when (effectiveState) {
+            is ConnectionState.Connecting -> effectiveState.host
+            is ConnectionState.PendingApproval -> effectiveState.host
+            is ConnectionState.Connected -> effectiveState.host
             else -> current.selectedHost
           }
-          val nextShowSheet = when (state) {
+          val nextShowSheet = when (effectiveState) {
+            is ConnectionState.PendingApproval -> true
             is ConnectionState.Connecting,
-            is ConnectionState.PendingApproval,
             is ConnectionState.Error,
-            -> true
+            -> userInitiatedConnect || current.showPairingSheet
             ConnectionState.Disconnected -> false
             is ConnectionState.Connected -> current.showPairingSheet
           }
-          val nextMsg = when (state) {
-            is ConnectionState.Connected -> "Connected to ${state.host.name}"
+          val nextMsg = when (effectiveState) {
+            is ConnectionState.Connected -> "Connected to ${effectiveState.host.name}"
             is ConnectionState.PendingApproval -> "Waiting for approval on Ubuntu"
-            is ConnectionState.Error -> state.message
+            is ConnectionState.Error -> effectiveState.message
             else -> current.lastMessage
           }
           current.copy(
-            connectionState = state,
+            connectionState = effectiveState,
             selectedHost = nextSelected,
             showPairingSheet = nextShowSheet,
             lastMessage = nextMsg,
@@ -228,15 +256,58 @@ class PairingViewModel @Inject constructor(
       val savedId = findSavedHostId(host.address, host.tcpPort, _uiState.value.savedHosts)
       if (savedId.isNotEmpty()) host.copy(hostId = savedId) else host
     }
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          selectedHost = resolvedHost,
-          showPairingSheet = true,
-          lastMessage = "Connecting to ${resolvedHost.name}...",
-        )
+    connectJob?.cancel()
+    userInitiatedConnect = true
+    fallbackInProgress = resolvedHost.hostId.isNotBlank()
+    connectJob = viewModelScope.launch {
+      try {
+        _uiState.update {
+          it.copy(
+            selectedHost = resolvedHost,
+            connectionState = ConnectionState.Connecting(resolvedHost),
+            showPairingSheet = true,
+            lastMessage = "Connecting to ${resolvedHost.name}...",
+          )
+        }
+        if (resolvedHost.hostId.isNotBlank()) {
+          connectHostUseCase(resolvedHost, suppressUnreachableError = true)
+          if (connectionRepository.connectionState.value is ConnectionState.Disconnected) {
+            _uiState.update {
+              it.copy(lastMessage = "Looking up ${resolvedHost.name} on current Wi-Fi...")
+            }
+            val udpPort = _uiState.value.udpDiscoveryPort
+            val discovered = runCatching { discoverHostsUseCase(udpPort) }
+              .onFailure { err -> if (err is CancellationException) throw err }
+              .getOrDefault(emptyList())
+              .firstOrNull { it.hostId == resolvedHost.hostId }
+            fallbackInProgress = false
+            if (discovered != null) {
+              _uiState.update { it.copy(selectedHost = discovered) }
+              connectHostUseCase(discovered, suppressUnreachableError = false)
+            } else {
+              connectionRepository.promoteSuppressedError()
+              if (connectionRepository.connectionState.value is ConnectionState.Disconnected) {
+                userInitiatedConnect = false
+                _uiState.update {
+                  it.copy(
+                    connectionState = ConnectionState.Disconnected,
+                    showPairingSheet = false,
+                  )
+                }
+              }
+            }
+          } else {
+            fallbackInProgress = false
+          }
+        } else {
+          connectHostUseCase(resolvedHost, suppressUnreachableError = false)
+        }
+      } finally {
+        fallbackInProgress = false
+        if (connectJob === coroutineContext[Job]) {
+          connectJob = null
+        }
       }
-      connectHostUseCase(resolvedHost)
     }
   }
 
@@ -304,9 +375,13 @@ class PairingViewModel @Inject constructor(
 
   fun dismissPairingSheet() {
     val current = _uiState.value.connectionState
-    if (current is ConnectionState.Connecting || current is ConnectionState.PendingApproval) {
+    if (current is ConnectionState.Connecting || current is ConnectionState.PendingApproval || fallbackInProgress) {
       disconnect()
     } else {
+      connectJob?.cancel()
+      connectJob = null
+      userInitiatedConnect = false
+      fallbackInProgress = false
       _uiState.update { it.copy(showPairingSheet = false) }
     }
   }
@@ -318,15 +393,24 @@ class PairingViewModel @Inject constructor(
   }
 
   fun disconnect() {
+    connectJob?.cancel()
+    connectJob = null
+    userInitiatedConnect = false
+    fallbackInProgress = false
     viewModelScope.launch {
       disconnectHostUseCase()
       _uiState.update {
         it.copy(
+          connectionState = ConnectionState.Disconnected,
           showPairingSheet = false,
           lastMessage = "Disconnected",
         )
       }
     }
+  }
+
+  private companion object {
+    const val NETWORK_SWITCH_RESCAN_DEBOUNCE_MS = 400L
   }
 }
 

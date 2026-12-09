@@ -446,8 +446,15 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		log.Printf("Warning: discovery manager startup issue: %v", err)
 	}
 	b.discovery = discMgr
+	if discMgr != nil {
+		discMgr.SetOnNetworkChange(b.connManager.OnNetworkChanged)
+	}
 	b.connManager.AddDiscovery(discMgr, udpPort)
 	b.connManager.SetTCPPort(httpsPort)
+
+	// Proactively wake trusted devices once listeners and discovery are ready (handles
+	// both OS boot startup and reopening the daemon after a manual Quit).
+	b.connManager.OnNetworkChanged()
 
 	return b, nil
 }

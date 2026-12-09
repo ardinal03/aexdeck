@@ -49,4 +49,48 @@ class NetworkMonitorTest {
     monitor.onLocalNetworkCapabilitiesChanged(wifiNetwork, wifiCaps)
     assertTrue(monitor.isLocalNetworkAvailable.value)
   }
+
+  @Test
+  fun networkEpochIncrementsOnNetworkHandoffAndActiveLocalNetworkPrefersWifi() {
+    val context = mockk<Context>(relaxed = true)
+    val connectivityManager = mockk<ConnectivityManager>(relaxed = true)
+    every { context.getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
+    every { connectivityManager.activeNetwork } returns null
+
+    val monitor = NetworkMonitor(context)
+    val initialEpoch = monitor.networkEpoch.value
+
+    val wifiA = mockk<Network>()
+    val wifiB = mockk<Network>()
+    val eth = mockk<Network>()
+
+    val wifiCaps = mockk<NetworkCapabilities>()
+    every { wifiCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) } returns true
+    every { wifiCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } returns false
+
+    val ethCaps = mockk<NetworkCapabilities>()
+    every { ethCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) } returns false
+    every { ethCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } returns true
+
+    monitor.onLocalNetworkCapabilitiesChanged(eth, ethCaps)
+    assertTrue(monitor.networkEpoch.value > initialEpoch)
+    val afterEthEpoch = monitor.networkEpoch.value
+
+    monitor.onLocalNetworkCapabilitiesChanged(wifiA, wifiCaps)
+    assertTrue(monitor.networkEpoch.value > afterEthEpoch)
+    assertTrue(monitor.getActiveLocalNetwork() === wifiA)
+
+    // Direct Wi-Fi A -> Wi-Fi B handoff bumps epoch even though availability stays true.
+    val beforeHandoffEpoch = monitor.networkEpoch.value
+    monitor.onLocalNetworkCapabilitiesChanged(wifiB, wifiCaps)
+    assertTrue(monitor.networkEpoch.value > beforeHandoffEpoch)
+    assertTrue(monitor.getActiveLocalNetwork() === wifiB)
+    assertTrue(monitor.isLocalNetworkAvailable.value)
+
+    // Subsequent onLost(wifiA) after wifiB is already active must NOT bump epoch again.
+    val epochAfterWifiB = monitor.networkEpoch.value
+    monitor.onLocalNetworkLost(wifiA)
+    assertTrue(monitor.networkEpoch.value == epochAfterWifiB)
+    assertTrue(monitor.getActiveLocalNetwork() === wifiB)
+  }
 }
