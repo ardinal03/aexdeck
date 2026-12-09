@@ -9,7 +9,7 @@
       routeBadge: 'DashboardRoute · 2-Pane Deck',
       title: 'Bento Control Surface & Pinned Macro Deck',
       src: 'assets/screenshots/01-dashboard.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 2-pane landscape Dashboard showing master volume, power telemetry, display brightness, quick actions, MPRIS media playback, and pinned Ubuntu apps.',
+      alt: 'Ubuntu Control Panel v1.2.0 2-pane landscape Dashboard showing master volume, symmetrical power and multi-monitor display cards, MPRIS media playback, pinned 4-slot quick actions (Lock, Mic, Fan, Night), notification bell, and pinned Ubuntu apps.',
       desc: 'Widescreen 2-pane Stream Deck layout pairing real-time Bento system controls on the left with a drag-reorderable Ubuntu app macro deck on the right.',
       highlights: [
         'Unified top bar with live host identity (192.168.1.10 · MDNS), instant RTT ping pill, diagnostics sheet, and 1-tap disconnect.',
@@ -25,7 +25,7 @@
       routeBadge: 'AudioRoute · PipeWire Mixer',
       title: 'Audio Studio, Mic Gain & Per-App Routing',
       src: 'assets/screenshots/02-audio-studio.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Audio Studio showing 3 output sinks, microphone gain slider, and per-application volume and output sink mixer.',
+      alt: 'Ubuntu Control Panel v1.2.0 Audio Studio showing 3 output sinks, microphone gain slider, and per-application volume and output sink mixer.',
       desc: 'Switch output sinks while seamlessly migrating active playback streams, tune microphone input gain, and mix individual desktop apps in real time.',
       highlights: [
         'Instant sink switching across USB DACs, laptop speakers, Bluetooth headsets, and HDMI/DisplayPort outputs (unplugged ports auto-filtered).',
@@ -41,7 +41,7 @@
       routeBadge: 'DisplayRoute · Multi-Monitor',
       title: 'Multi-Monitor Brightness & GNOME Night Light',
       src: 'assets/screenshots/03-display-nightlight.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Display screen controlling built-in eDP-1 hardware backlight, external MSI DP-1 monitor brightness, quick presets, and GNOME Night Light.',
+      alt: 'Ubuntu Control Panel v1.2.0 Display screen controlling built-in eDP-1 hardware backlight, external MSI DP-1 monitor brightness, quick presets, and GNOME Night Light.',
       desc: 'Unified brightness control across laptop panels and external desktop monitors—even when external monitors lack hardware DDC/CI support.',
       highlights: [
         'Controls built-in eDP-1 hardware backlight via Mutter D-Bus and external monitors via DDC/CI (ddcutil) with automatic Mutter CRTC gamma fallback.',
@@ -57,7 +57,7 @@
       routeBadge: 'PowerRoute · Fan & Sensors',
       title: 'Power Profiles, Fan Boost & Thermal Telemetry',
       src: 'assets/screenshots/04-power-thermal.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Power and Thermal screen displaying Saver/Balanced/Performance profiles, Fan 1 and Fan 2 RPM, CPU 78C and GPU 51C temperatures, system power actions, and battery health.',
+      alt: 'Ubuntu Control Panel v1.2.0 Power and Thermal screen displaying Saver/Balanced/Performance profiles, Fan 1 and Fan 2 RPM, CPU and GPU temperatures, System Resources telemetry (CPU, RAM GiB, multi-disk / and /data, live network speed, uptime), system power actions, and battery health.',
       desc: 'Full thermal and power command center for Ubuntu laptops and workstations with scoped hwmon fan boost and peripheral battery tracking.',
       highlights: [
         'Switch Ubuntu Power Profiles (Saver, Balanced, Performance) bidirectionally with GNOME power-profiles-daemon.',
@@ -73,7 +73,7 @@
       routeBadge: 'AppsRoute · Hybrid XDG Catalog',
       title: 'Hybrid XDG Application Launcher',
       src: 'assets/screenshots/05-apps-launcher.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Apps screen listing GNOME Favorites and installed desktop apps with native Ubuntu icons, search bar, category chips, and pin buttons.',
+      alt: 'Ubuntu Control Panel v1.2.0 Apps screen listing GNOME Favorites and installed desktop apps with native Ubuntu icons, search bar, category chips, and pin buttons.',
       desc: 'Dynamically discovers launchable GUI desktop entries across APT, ~/.local, JetBrains Toolbox, Snap, and Flatpak—with crisp native icon rendering.',
       highlights: [
         'Prioritizes GNOME Dock Favorites at the top with instant search and category filtering (All, Favorites, Dev, Internet, System, Utilities).',
@@ -89,7 +89,7 @@
       routeBadge: 'WebLinksRoute · Chrome Profiles',
       title: 'Web Links & Multi-Profile Chrome Launcher',
       src: 'assets/screenshots/06-web-links.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Web Links screen showing 5 detected Google Chrome profiles, category filters, and brand-tinted web shortcut cards.',
+      alt: 'Ubuntu Control Panel v1.2.0 Web Links screen showing 5 detected Google Chrome profiles, category filters, and brand-tinted web shortcut cards.',
       desc: 'Open curated workspaces and favorite web apps directly inside the exact Google Chrome profile and window mode you need on your Ubuntu desktop.',
       highlights: [
         'Auto-discovers Google Chrome profiles from ~/.config/google-chrome/Local State so work, personal, and dev sessions stay cleanly separated.',
@@ -105,7 +105,7 @@
       routeBadge: 'PairingRoute · Mutual Ed25519',
       title: 'Zero-Config LAN Discovery & Trusted Host Bridge',
       src: 'assets/screenshots/07-connected-bridge.webp',
-      alt: 'Ubuntu Control Panel v1.1.0 Manage Connection screen showing mDNS/UDP radar stage, active saved Ubuntu host on port 8443, dev host isolation on port 18443, and manual IP option.',
+      alt: 'Ubuntu Control Panel v1.2.0 Manage Connection screen showing mDNS/UDP radar stage, active saved Ubuntu host on port 8443, dev host isolation on port 18443, and manual IP option.',
       desc: 'Seamless mDNS and UDP discovery paired with mutual Ed25519 TLS key-pinning, multi-PC switching, and strict Dev/Prod port isolation.',
       highlights: [
         'Automatic LAN discovery over _ubuntu-control._tcp mDNS + UDP broadcast fallback plus signed host-initiated wake packets.',
@@ -118,7 +118,7 @@
 
   const SNIPPETS = {
     deb: {
-      raw: `sudo apt install ./ubuntu-control-panel_1.1.0_amd64.deb
+      raw: `sudo apt install ./ubuntu-control-panel_1.2.0_amd64.deb
 
 # Enable & start user session daemon (Ubuntu 24.04+ GNOME)
 systemctl --user daemon-reload
@@ -126,7 +126,7 @@ systemctl --user enable --now ubuntu-control-panel.service
 
 # Verify D-Bus, PipeWire, Avahi, DDC/CI, hwmon, BlueZ & ports
 ubuntu-control-panel doctor`,
-      html: `<span class="cmd">sudo apt install</span> ./ubuntu-control-panel_1.1.0_amd64.deb
+      html: `<span class="cmd">sudo apt install</span> ./ubuntu-control-panel_1.2.0_amd64.deb
 
 <span class="comment"># Enable &amp; start user session daemon (Ubuntu 24.04+ GNOME)</span>
 <span class="cmd">systemctl --user</span> daemon-reload

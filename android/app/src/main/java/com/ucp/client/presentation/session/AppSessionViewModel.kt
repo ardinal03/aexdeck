@@ -7,11 +7,13 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.data.protocol.UcpProtocol
+import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.ReconnectingState
 import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import com.ucp.client.domain.repository.WebLinksRepository
@@ -26,6 +28,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -45,6 +49,7 @@ class AppSessionViewModel @Inject constructor(
   private val macroRepository: MacroRepository,
   private val appsRepository: AppsRepository,
   private val webLinksRepository: WebLinksRepository,
+  private val notificationMirrorRepository: NotificationMirrorRepository,
   private val preferencesRepository: PreferencesRepository,
   private val savedHostRepository: SavedHostRepository,
   private val observeHostWakeRequestsUseCase: ObserveHostWakeRequestsUseCase,
@@ -54,6 +59,14 @@ class AppSessionViewModel @Inject constructor(
 ) : ViewModel(), DefaultLifecycleObserver {
 
   val connectionState: StateFlow<ConnectionState> = connectionRepository.connectionState
+
+  val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
+    .catch { emit(AppPreferences()) }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = AppPreferences(),
+    )
 
   private val _isReady = MutableStateFlow(false)
   val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -109,6 +122,7 @@ class AppSessionViewModel @Inject constructor(
             if (lastConnectedHostId != null && lastConnectedHostId != state.hostId) {
               appsRepository.clearSessionCache()
               webLinksRepository.clearSessionCache()
+              notificationMirrorRepository.clearForHostChange()
             }
             lastConnectedHostId = state.hostId
             UcpConnectionService.start(appContext, state.host.name)
@@ -221,7 +235,16 @@ class AppSessionViewModel @Inject constructor(
     }
     smartReconnectJob = viewModelScope.launch {
       try {
-        val recent = savedHostRepository.getMostRecentHost() ?: return@launch
+        val expectedTcpPort = runCatching {
+          preferencesRepository.preferences.first().defaultTcpPort
+        }.getOrNull()
+        val recent = runCatching {
+          if (expectedTcpPort != null) {
+            savedHostRepository.observeSavedHosts().first().firstOrNull { it.tcpPort == expectedTcpPort }
+          } else {
+            null
+          }
+        }.getOrNull() ?: savedHostRepository.getMostRecentHost() ?: return@launch
         if (recent.hostId.isBlank()) {
           Timber.w("Skipping smart auto-reconnect (%s): saved host %s:%d has blank hostId", reason, recent.address, recent.tcpPort)
           return@launch

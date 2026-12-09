@@ -4,7 +4,9 @@ import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DesktopNotification
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.KeepScreenAwakePolicy
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
 import com.ucp.client.domain.model.PowerState
@@ -23,6 +25,14 @@ data class DashboardUiState(
   val batteryState: BatteryState = BatteryState(),
   val powerState: PowerState = PowerState(),
   val isTogglingFan: Boolean = false,
+  val isCyclingPowerProfile: Boolean = false,
+  val isTogglingNightLight: Boolean = false,
+  val keepScreenAwake: Boolean = KeepScreenAwakePolicy.DEFAULT_ENABLED,
+  val keepScreenAwakeMinBatteryPercent: Int = KeepScreenAwakePolicy.DEFAULT_MIN_BATTERY_PERCENT,
+  val notificationsEnabled: Boolean = true,
+  val mutedNotificationApps: Set<String> = emptySet(),
+  val notificationHistory: List<DesktopNotification> = emptyList(),
+  val hasUnreadNotifications: Boolean = false,
   val audioState: AudioState = AudioState(),
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val selectedBatteryDeviceId: String? = null,
@@ -60,6 +70,14 @@ data class DashboardUiState(
       batteryState == other.batteryState &&
       powerState == other.powerState &&
       isTogglingFan == other.isTogglingFan &&
+      isCyclingPowerProfile == other.isCyclingPowerProfile &&
+      isTogglingNightLight == other.isTogglingNightLight &&
+      keepScreenAwake == other.keepScreenAwake &&
+      keepScreenAwakeMinBatteryPercent == other.keepScreenAwakeMinBatteryPercent &&
+      notificationsEnabled == other.notificationsEnabled &&
+      mutedNotificationApps == other.mutedNotificationApps &&
+      notificationHistory == other.notificationHistory &&
+      hasUnreadNotifications == other.hasUnreadNotifications &&
       audioState == other.audioState &&
       appsCatalog == other.appsCatalog &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
@@ -87,6 +105,14 @@ data class DashboardUiState(
     result = 31 * result + batteryState.hashCode()
     result = 31 * result + powerState.hashCode()
     result = 31 * result + isTogglingFan.hashCode()
+    result = 31 * result + isCyclingPowerProfile.hashCode()
+    result = 31 * result + isTogglingNightLight.hashCode()
+    result = 31 * result + keepScreenAwake.hashCode()
+    result = 31 * result + keepScreenAwakeMinBatteryPercent
+    result = 31 * result + notificationsEnabled.hashCode()
+    result = 31 * result + mutedNotificationApps.hashCode()
+    result = 31 * result + notificationHistory.hashCode()
+    result = 31 * result + hasUnreadNotifications.hashCode()
     result = 31 * result + audioState.hashCode()
     result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)

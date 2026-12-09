@@ -34,21 +34,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DisplaySettings
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -57,6 +63,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,12 +85,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.MacroTile
+import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
 import com.ucp.client.presentation.apps.NativeAppIconBox
-import com.ucp.client.presentation.common.AboutDiagnosticsSheet
 import com.ucp.client.presentation.common.DiagnosticSnapshot
+import com.ucp.client.presentation.common.SettingsDiagnosticsSheet
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
 import com.ucp.client.presentation.common.UcpScrollbarOverlay
 import com.ucp.client.presentation.common.ucpAmbientBackdrop
@@ -106,8 +115,18 @@ fun DashboardScreen(
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val pendingOpenNotifications by viewModel.pendingOpenNotificationHistory.collectAsStateWithLifecycle()
   val connected = state.connectionState as? ConnectionState.Connected
   var showDiagnosticsSheet by remember { mutableStateOf(false) }
+  var showNotificationsSheet by remember { mutableStateOf(false) }
+
+  LaunchedEffect(pendingOpenNotifications) {
+    if (pendingOpenNotifications) {
+      viewModel.consumeOpenNotificationHistoryRequest()
+      showNotificationsSheet = true
+      viewModel.markNotificationsRead()
+    }
+  }
 
   val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
 
@@ -157,6 +176,14 @@ fun DashboardScreen(
     }
   }
 
+  val handlePowerProfileQuickClick: () -> Unit = {
+    if (DashboardViewModel.nextPowerProfile(state.powerState) != null) {
+      viewModel.cyclePowerProfile()
+    } else {
+      navigateToPower(null)
+    }
+  }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -167,11 +194,24 @@ fun DashboardScreen(
       topBar = {
       DashboardUnifiedTopBar(
         hostName = connected?.host?.name ?: "Ubuntu",
-        hostSubtitle = connected?.let { "${it.host.address} · ${it.host.source.uppercase()}" } ?: "Local session",
+        hostSubtitle = connected?.let {
+          val endpoint = if (it.host.tcpPort != 8443) {
+            "DEV · ${it.host.address}:${it.host.tcpPort}"
+          } else {
+            it.host.address
+          }
+          "$endpoint · ${it.host.source.uppercase()}"
+        } ?: "Local session",
         lastPingMs = state.lastPingMs,
+        notificationsEnabled = state.notificationsEnabled,
+        hasUnreadNotifications = state.hasUnreadNotifications,
         onOpenPairingManage = {
           viewModel.exitEditDeckMode()
           onOpenPairingManage()
+        },
+        onOpenNotifications = {
+          showNotificationsSheet = true
+          viewModel.markNotificationsRead()
         },
         onOpenDiagnostics = { showDiagnosticsSheet = true },
         onPing = viewModel::ping,
@@ -198,6 +238,8 @@ fun DashboardScreen(
           onLockScreen = viewModel::lockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
           onToggleFanMode = handleFanQuickClick,
+          onCyclePowerProfile = handlePowerProfileQuickClick,
+          onToggleNightLight = viewModel::toggleNightLight,
           onOpenAudioStudio = navigateToAudio,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
@@ -228,6 +270,8 @@ fun DashboardScreen(
           onLockScreen = viewModel::lockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
           onToggleFanMode = handleFanQuickClick,
+          onCyclePowerProfile = handlePowerProfileQuickClick,
+          onToggleNightLight = viewModel::toggleNightLight,
           onOpenAudioStudio = navigateToAudio,
           onVolumeSliderChange = viewModel::onVolumeSliderChange,
           onVolumeSliderChangeFinished = viewModel::onVolumeSliderChangeFinished,
@@ -260,13 +304,33 @@ fun DashboardScreen(
   }
 
     if (showDiagnosticsSheet) {
-      AboutDiagnosticsSheet(
+      SettingsDiagnosticsSheet(
         snapshot = DiagnosticSnapshot(
           connectionState = state.connectionState,
           isLocalNetworkAvailable = state.isLocalNetworkAvailable,
           lastPingMs = state.lastPingMs,
         ),
+        keepScreenAwake = state.keepScreenAwake,
+        keepScreenAwakeMinBatteryPercent = state.keepScreenAwakeMinBatteryPercent,
+        notificationsEnabled = state.notificationsEnabled,
+        mutedNotificationAppsCount = state.mutedNotificationApps.size,
+        onToggleKeepScreenAwake = viewModel::setKeepScreenAwake,
+        onSelectKeepScreenAwakeMinBattery = viewModel::setKeepScreenAwakeMinBatteryPercent,
+        onToggleNotificationsEnabled = viewModel::setNotificationsEnabled,
         onDismiss = { showDiagnosticsSheet = false },
+      )
+    }
+
+    if (showNotificationsSheet) {
+      NotificationHistorySheet(
+        notifications = state.notificationHistory,
+        notificationsEnabled = state.notificationsEnabled,
+        mutedApps = state.mutedNotificationApps,
+        onToggleEnabled = viewModel::setNotificationsEnabled,
+        onMuteApp = viewModel::muteNotificationApp,
+        onUnmuteApp = viewModel::unmuteNotificationApp,
+        onClearAll = viewModel::clearNotificationHistory,
+        onDismiss = { showNotificationsSheet = false },
       )
     }
   }
@@ -277,7 +341,10 @@ private fun DashboardUnifiedTopBar(
   hostName: String,
   hostSubtitle: String,
   lastPingMs: Long?,
+  notificationsEnabled: Boolean,
+  hasUnreadNotifications: Boolean,
   onOpenPairingManage: () -> Unit,
+  onOpenNotifications: () -> Unit,
   onOpenDiagnostics: () -> Unit,
   onPing: () -> Unit,
   onDisconnect: () -> Unit,
@@ -335,9 +402,10 @@ private fun DashboardUnifiedTopBar(
       )
     }
 
-    // Compact Ping Pill
-    Row(
+    // Compact Ping Squircle (latency ms is shown in host subtitle)
+    Box(
       modifier = Modifier
+        .size(36.dp)
         .clip(RoundedCornerShape(12.dp))
         .background(UcpColors.SlateSurface)
         .border(
@@ -349,26 +417,62 @@ private fun DashboardUnifiedTopBar(
           },
           shape = RoundedCornerShape(12.dp),
         )
-        .clickable(onClick = onPing)
-        .padding(horizontal = 10.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
+        .clickable(onClick = onPing),
+      contentAlignment = Alignment.Center,
     ) {
       Icon(
         imageVector = Icons.Rounded.NetworkPing,
         contentDescription = "Ping host",
         tint = if (lastPingMs != null) UcpColors.EmeraldConnected else UcpColors.TextSecondary,
-        modifier = Modifier.size(15.dp),
-      )
-      Text(
-        text = lastPingMs?.let { "${it}ms" } ?: "Ping",
-        style = MaterialTheme.typography.labelMedium,
-        fontFamily = if (lastPingMs != null) UbuntuMonoFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
-        color = if (lastPingMs != null) UcpColors.EmeraldConnected else UcpColors.TextPrimary,
+        modifier = Modifier.size(17.dp),
       )
     }
 
-    // Compact Diagnostics Info Squircle
+    // Compact Notifications Bell Squircle (with unread dot badge)
+    Box(
+      modifier = Modifier
+        .size(36.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateSurface)
+        .border(
+          width = 1.dp,
+          color = when {
+            !notificationsEnabled -> UcpColors.AmberPending.copy(alpha = 0.35f)
+            hasUnreadNotifications -> UcpColors.UbuntuCoral.copy(alpha = 0.5f)
+            else -> Color.White.copy(alpha = 0.07f)
+          },
+          shape = RoundedCornerShape(12.dp),
+        )
+        .clickable(onClick = onOpenNotifications),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = if (notificationsEnabled) {
+          Icons.Rounded.Notifications
+        } else {
+          Icons.Rounded.NotificationsOff
+        },
+        contentDescription = "Ubuntu notifications",
+        tint = when {
+          !notificationsEnabled -> UcpColors.AmberPending
+          hasUnreadNotifications -> UcpColors.UbuntuCoral
+          else -> UcpColors.TextSecondary
+        },
+        modifier = Modifier.size(17.dp),
+      )
+      if (hasUnreadNotifications && notificationsEnabled) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(top = 6.dp, end = 6.dp)
+            .size(7.dp)
+            .clip(CircleShape)
+            .background(UcpColors.UbuntuCoral),
+        )
+      }
+    }
+
+    // Compact Settings & Diagnostics Squircle
     Box(
       modifier = Modifier
         .size(36.dp)
@@ -379,8 +483,8 @@ private fun DashboardUnifiedTopBar(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        imageVector = Icons.Rounded.Info,
-        contentDescription = "About and diagnostics",
+        imageVector = Icons.Rounded.Settings,
+        contentDescription = "Settings and diagnostics",
         tint = UcpColors.TextSecondary,
         modifier = Modifier.size(17.dp),
       )
@@ -406,6 +510,29 @@ private fun DashboardUnifiedTopBar(
   }
 }
 
+internal enum class PortraitDashboardHeaderSlot(val key: String) {
+  VOLUME("dashboard-volume"),
+  BENTO("dashboard-bento"),
+  MEDIA("dashboard-media"),
+  QUICK_ACTIONS("dashboard-quick-actions"),
+  PINNED_HEADER("dashboard-pinned-header"),
+}
+
+internal fun resolvePortraitPinnedReorderIndices(
+  fromGridIndex: Int,
+  toGridIndex: Int,
+  headerItemCount: Int,
+  pinnedCount: Int,
+): Pair<Int, Int>? {
+  val fromPinnedIdx = fromGridIndex - headerItemCount
+  val toPinnedIdx = toGridIndex - headerItemCount
+  return if (fromPinnedIdx in 0 until pinnedCount && toPinnedIdx in 0 until pinnedCount) {
+    fromPinnedIdx to toPinnedIdx
+  } else {
+    null
+  }
+}
+
 @Composable
 private fun PortraitDashboardContent(
   state: DashboardUiState,
@@ -417,6 +544,8 @@ private fun PortraitDashboardContent(
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
   onToggleFanMode: () -> Unit,
+  onCyclePowerProfile: () -> Unit,
+  onToggleNightLight: () -> Unit,
   onOpenAudioStudio: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
@@ -436,14 +565,19 @@ private fun PortraitDashboardContent(
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
 ) {
-  val headerItemCount = 4
+  val headerSlots = remember { PortraitDashboardHeaderSlot.entries }
+  val headerItemCount = headerSlots.size
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
-    val fromPinnedIdx = from.index - headerItemCount
-    val toPinnedIdx = to.index - headerItemCount
-    if (fromPinnedIdx in pinnedApps.indices && toPinnedIdx in pinnedApps.indices) {
-      onReorderPinnedApps(fromPinnedIdx, toPinnedIdx)
+    val resolved = resolvePortraitPinnedReorderIndices(
+      fromGridIndex = from.index,
+      toGridIndex = to.index,
+      headerItemCount = headerItemCount,
+      pinnedCount = pinnedApps.size,
+    )
+    if (resolved != null) {
+      onReorderPinnedApps(resolved.first, resolved.second)
       haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
   }
@@ -457,66 +591,67 @@ private fun PortraitDashboardContent(
       horizontalArrangement = Arrangement.spacedBy(10.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      // 1. Volume & Audio Card (always pinned at #1 for muscle memory)
-      item(key = "dashboard-volume", span = { GridItemSpan(maxLineSpan) }) {
-        VolumeControlCard(
-          volumeState = state.volumeState,
-          audioState = state.audioState,
-          isDraggingVolume = state.isDraggingVolume,
-          onSliderChange = onVolumeSliderChange,
-          onSliderChangeFinished = onVolumeSliderChangeFinished,
-          onToggleMute = onToggleVolumeMute,
-          onOpenAudioStudio = onOpenAudioStudio,
-          onRetryUnavailable = onRetryVolumeUnavailable,
-        )
+      headerSlots.forEach { slot ->
+        item(key = slot.key, span = { GridItemSpan(maxLineSpan) }) {
+          when (slot) {
+            PortraitDashboardHeaderSlot.VOLUME -> VolumeControlCard(
+              volumeState = state.volumeState,
+              audioState = state.audioState,
+              isDraggingVolume = state.isDraggingVolume,
+              onSliderChange = onVolumeSliderChange,
+              onSliderChangeFinished = onVolumeSliderChangeFinished,
+              onToggleMute = onToggleVolumeMute,
+              onOpenAudioStudio = onOpenAudioStudio,
+              onRetryUnavailable = onRetryVolumeUnavailable,
+            )
+
+            PortraitDashboardHeaderSlot.BENTO -> SystemBentoBlock(
+              state = state,
+              onOpenPower = onOpenPower,
+              onRefreshBattery = onRefreshBattery,
+              onOpenDisplay = onOpenDisplay,
+            )
+
+            PortraitDashboardHeaderSlot.QUICK_ACTIONS -> QuickActionsStrip(
+              state = state,
+              onLockScreen = onLockScreen,
+              onToggleMicMute = onToggleMicMute,
+              onOpenAudioStudio = onOpenAudioStudio,
+              onToggleFanMode = onToggleFanMode,
+              onCyclePowerProfile = onCyclePowerProfile,
+              onToggleNightLight = onToggleNightLight,
+              onOpenDisplay = onOpenDisplay,
+            )
+
+            PortraitDashboardHeaderSlot.MEDIA -> MediaControlCard(
+              mediaState = state.mediaState,
+              artworkBytes = state.mediaArtworkBytes,
+              artworkBytesId = state.mediaArtworkBytesId,
+              pendingSeekSeconds = state.pendingMediaSeekSeconds,
+              seekPulseKey = state.mediaSeekPulseKey,
+              onTogglePlayPause = onToggleMediaPlayPause,
+              onPrevious = onMediaPrevious,
+              onNext = onMediaNext,
+              onRewind10s = onMediaRewind10s,
+              onForward10s = onMediaForward10s,
+              onSelectPlayer = onSelectMediaPlayer,
+              onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
+              onRetryUnavailable = onRetryMediaUnavailable,
+            )
+
+            PortraitDashboardHeaderSlot.PINNED_HEADER -> PinnedAppsHeader(
+              pinnedCount = pinnedApps.size,
+              isEditMode = state.isEditDeckMode,
+              onToggleEditMode = onToggleEditDeckMode,
+              onOpenWebLinks = onOpenWebLinks,
+              onOpenAllApps = onOpenApps,
+              modifier = Modifier.padding(top = 4.dp),
+            )
+          }
+        }
       }
 
-      // 2. 2-Column Staggered Bento (Power left | Display + Lock/Mic/Fan right)
-      item(key = "dashboard-bento", span = { GridItemSpan(maxLineSpan) }) {
-        SystemBentoBlock(
-          state = state,
-          onOpenPower = onOpenPower,
-          onRefreshBattery = onRefreshBattery,
-          onOpenDisplay = onOpenDisplay,
-          onLockScreen = onLockScreen,
-          onToggleMicMute = onToggleMicMute,
-          onToggleFanMode = onToggleFanMode,
-          onOpenAudioStudio = onOpenAudioStudio,
-        )
-      }
-
-      // 3. Adaptive Media Card (ambient card when playing, slim 1-line bar when idle)
-      item(key = "dashboard-media", span = { GridItemSpan(maxLineSpan) }) {
-        MediaControlCard(
-          mediaState = state.mediaState,
-          artworkBytes = state.mediaArtworkBytes,
-          artworkBytesId = state.mediaArtworkBytesId,
-          pendingSeekSeconds = state.pendingMediaSeekSeconds,
-          seekPulseKey = state.mediaSeekPulseKey,
-          onTogglePlayPause = onToggleMediaPlayPause,
-          onPrevious = onMediaPrevious,
-          onNext = onMediaNext,
-          onRewind10s = onMediaRewind10s,
-          onForward10s = onMediaForward10s,
-          onSelectPlayer = onSelectMediaPlayer,
-          onArtworkUrlLoadFailed = onMediaArtworkUrlLoadFailed,
-          onRetryUnavailable = onRetryMediaUnavailable,
-        )
-      }
-
-      // 4. Pinned Apps Header
-      item(key = "dashboard-pinned-header", span = { GridItemSpan(maxLineSpan) }) {
-        PinnedAppsHeader(
-          pinnedCount = pinnedApps.size,
-          isEditMode = state.isEditDeckMode,
-          onToggleEditMode = onToggleEditDeckMode,
-          onOpenWebLinks = onOpenWebLinks,
-          onOpenAllApps = onOpenApps,
-          modifier = Modifier.padding(top = 4.dp),
-        )
-      }
-
-      // 5. Pinned Apps 3-Column Grid (or sleek empty prompt)
+      // Pinned Apps Grid (or sleek empty prompt)
       if (pinnedApps.isEmpty()) {
         item(key = "dashboard-pinned-empty", span = { GridItemSpan(maxLineSpan) }) {
           PinnedAppsEmptyCard(onOpenAllApps = onOpenApps)
@@ -563,6 +698,8 @@ private fun LandscapeDashboardContent(
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
   onToggleFanMode: () -> Unit,
+  onCyclePowerProfile: () -> Unit,
+  onToggleNightLight: () -> Unit,
   onOpenAudioStudio: () -> Unit,
   onVolumeSliderChange: (Int) -> Unit,
   onVolumeSliderChangeFinished: () -> Unit,
@@ -626,10 +763,6 @@ private fun LandscapeDashboardContent(
           onOpenPower = onOpenPower,
           onRefreshBattery = onRefreshBattery,
           onOpenDisplay = onOpenDisplay,
-          onLockScreen = onLockScreen,
-          onToggleMicMute = onToggleMicMute,
-          onToggleFanMode = onToggleFanMode,
-          onOpenAudioStudio = onOpenAudioStudio,
         )
         MediaControlCard(
           mediaState = state.mediaState,
@@ -654,20 +787,32 @@ private fun LandscapeDashboardContent(
       )
     }
 
-    // Right Pane: 4-Column Pinned Apps Deck
+    // Right Pane: Pinned Quick Actions Strip + 4-Column Pinned Apps Deck
     Column(
       modifier = Modifier
         .weight(1.25f)
         .fillMaxHeight(),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      QuickActionsStrip(
+        state = state,
+        onLockScreen = onLockScreen,
+        onToggleMicMute = onToggleMicMute,
+        onOpenAudioStudio = onOpenAudioStudio,
+        onToggleFanMode = onToggleFanMode,
+        onCyclePowerProfile = onCyclePowerProfile,
+        onToggleNightLight = onToggleNightLight,
+        onOpenDisplay = onOpenDisplay,
+        modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
+      )
+
       PinnedAppsHeader(
         pinnedCount = pinnedApps.size,
         isEditMode = state.isEditDeckMode,
         onToggleEditMode = onToggleEditDeckMode,
         onOpenWebLinks = onOpenWebLinks,
         onOpenAllApps = onOpenApps,
-        modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
+        modifier = Modifier.padding(start = 6.dp, end = 18.dp),
       )
 
       Box(
@@ -731,10 +876,6 @@ private fun SystemBentoBlock(
   onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
   onOpenDisplay: () -> Unit,
-  onLockScreen: () -> Unit,
-  onToggleMicMute: () -> Unit,
-  onToggleFanMode: () -> Unit,
-  onOpenAudioStudio: () -> Unit,
 ) {
   Row(
     modifier = Modifier
@@ -742,7 +883,7 @@ private fun SystemBentoBlock(
       .height(IntrinsicSize.Min),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Left Lane: Tall Compact Power & Peripherals Card (opens PowerScreen)
+    // Left Column: Power & Peripherals Card
     PeripheralBatteryCard(
       batteryState = state.batteryState,
       isRefreshing = state.isRefreshingBattery,
@@ -754,33 +895,24 @@ private fun SystemBentoBlock(
         .fillMaxHeight(),
     )
 
-    // Right Lane: Display Card stacked over Quick Actions Row (Lock + Mic/Audio + optional Fan)
-    Column(
-      modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      DisplayBentoCard(
-        displayState = state.displayState,
-        onClick = onOpenDisplay,
-      )
-      QuickActionsBentoRow(
-        audioState = state.audioState,
-        powerState = state.powerState,
-        isLockExecuting = state.isLockScreenExecuting,
-        isTogglingFan = state.isTogglingFan,
-        onLockScreen = onLockScreen,
-        onToggleMicMute = onToggleMicMute,
-        onToggleFanMode = onToggleFanMode,
-        onOpenAudioStudio = onOpenAudioStudio,
-      )
-    }
+    // Right Column: Symmetrical Enriched Display Card
+    DisplayBentoCard(
+      displayState = state.displayState,
+      onClick = onOpenDisplay,
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxHeight(),
+    )
   }
 }
+
+private const val MAX_INLINE_DISPLAY_ROWS = 3
 
 @Composable
 private fun DisplayBentoCard(
   displayState: DisplayState,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
@@ -790,36 +922,14 @@ private fun DisplayBentoCard(
     label = "displayBentoScale",
   )
 
-  val controllable = displayState.controllableDisplays
-  val hasBrightness = displayState.synced && controllable.isNotEmpty()
-  val brightnessLevel = if (hasBrightness) {
-    if (controllable.size == 1) controllable.first().brightness.coerceIn(0, 100) else displayState.masterBrightness
-  } else {
-    0
-  }
   val isNightLightOn = displayState.nightLight.enabled || displayState.nightLight.active
   val accentColor = if (isNightLightOn) UcpColors.AmberPending else UcpColors.UbuntuCoral
   val shape = RoundedCornerShape(22.dp)
-  val borderColor = if (isNightLightOn) {
-    UcpColors.AmberPending.copy(alpha = 0.34f)
-  } else {
-    Color.White.copy(alpha = 0.07f)
-  }
-
-  val subtitle = when {
-    !displayState.synced -> "Brightness & Night"
-    !displayState.available && displayState.displays.isEmpty() -> "Unavailable"
-    displayState.displays.size >= 2 -> "${displayState.displays.size} displays"
-    displayState.displays.size == 1 -> {
-      val single = displayState.displays.first()
-      if (single.isBuiltin) "Laptop display" else single.name.ifBlank { "External" }
-    }
-    displayState.nightLight.supported -> "Night Light"
-    else -> "Unavailable"
-  }
+  val visibleDisplays = displayState.displays.take(MAX_INLINE_DISPLAY_ROWS)
+  val remainingCount = (displayState.displays.size - visibleDisplays.size).coerceAtLeast(0)
 
   Column(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .scale(scale)
       .ucpGlassSurface(
@@ -833,9 +943,10 @@ private fun DisplayBentoCard(
         indication = null,
         onClick = onClick,
       )
-      .padding(horizontal = 14.dp, vertical = 13.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+      .padding(horizontal = 14.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
+    // Header symmetrical with PeripheralBatteryCard
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -867,35 +978,12 @@ private fun DisplayBentoCard(
         )
       }
 
-      Icon(
-        imageVector = Icons.Rounded.ChevronRight,
-        contentDescription = "Open Display Controls",
-        tint = UcpColors.TextMuted,
-        modifier = Modifier.size(15.dp),
-      )
-    }
-
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Text(
-        text = if (hasBrightness) "$brightnessLevel%" else "--",
-        style = MaterialTheme.typography.titleLarge.copy(
-          fontFamily = UbuntuMonoFontFamily,
-          fontWeight = FontWeight.Bold,
-        ),
-        color = if (hasBrightness) UcpColors.TextPrimary else UcpColors.TextMuted,
-        maxLines = 1,
-      )
-
       if (isNightLightOn) {
         Row(
           modifier = Modifier
             .clip(CircleShape)
             .background(UcpColors.AmberPending.copy(alpha = 0.16f))
-            .padding(horizontal = 7.dp, vertical = 3.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -903,7 +991,7 @@ private fun DisplayBentoCard(
             imageVector = Icons.Rounded.NightsStay,
             contentDescription = "Night Light active",
             tint = UcpColors.AmberPending,
-            modifier = Modifier.size(11.dp),
+            modifier = Modifier.size(10.dp),
           )
           Text(
             text = "Night",
@@ -914,6 +1002,151 @@ private fun DisplayBentoCard(
       }
     }
 
+    // Body symmetrical with PeripheralBatteryCard
+    Column(
+      modifier = Modifier.weight(1f, fill = true),
+      verticalArrangement = if (visibleDisplays.size >= 2) {
+        Arrangement.spacedBy(9.dp)
+      } else {
+        Arrangement.Center
+      },
+    ) {
+      when {
+        !displayState.synced && displayState.displays.isEmpty() -> {
+          Text(
+            text = "Syncing displays...",
+            style = MaterialTheme.typography.bodySmall,
+            color = UcpColors.TextMuted,
+          )
+        }
+
+        visibleDisplays.size >= 2 -> {
+          visibleDisplays.forEach { display ->
+            CompactDisplayRow(
+              display = display,
+              accentColor = accentColor,
+            )
+          }
+        }
+
+        visibleDisplays.size == 1 -> {
+          SingleDisplaySummaryBody(
+            display = visibleDisplays.first(),
+            displayState = displayState,
+            accentColor = accentColor,
+            isNightLightOn = isNightLightOn,
+          )
+        }
+
+        displayState.nightLight.supported -> {
+          Text(
+            text = if (isNightLightOn) "${displayState.nightLight.temperature}K" else "Off",
+            style = MaterialTheme.typography.titleLarge.copy(
+              fontFamily = UbuntuMonoFontFamily,
+              fontWeight = FontWeight.Bold,
+            ),
+            color = if (isNightLightOn) UcpColors.AmberPending else UcpColors.TextPrimary,
+          )
+          Text(
+            text = "Night Light",
+            style = MaterialTheme.typography.labelSmall,
+            color = UcpColors.TextSecondary,
+          )
+        }
+
+        else -> {
+          Text(
+            text = "Unavailable",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = UcpColors.TextSecondary,
+          )
+          Text(
+            text = "Tap for display settings",
+            style = MaterialTheme.typography.labelSmall,
+            color = UcpColors.TextMuted,
+          )
+        }
+      }
+    }
+
+    // Footer symmetrical with PeripheralBatteryCard
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      val footerText = when {
+        remainingCount > 0 -> "+$remainingCount more"
+        isNightLightOn && displayState.nightLight.temperature > 0 -> "Night · ${displayState.nightLight.temperature}K"
+        visibleDisplays.size >= 2 && displayState.controllableDisplays.isNotEmpty() ->
+          "Avg ${displayState.masterBrightness}% · Controls"
+        else -> "Controls"
+      }
+      Text(
+        text = footerText,
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Icon(
+        imageVector = Icons.Rounded.ChevronRight,
+        contentDescription = "Open Display Controls",
+        tint = UcpColors.TextMuted,
+        modifier = Modifier.size(14.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun CompactDisplayRow(
+  display: DisplayInfo,
+  accentColor: Color,
+) {
+  val label = if (display.isBuiltin) {
+    "Laptop"
+  } else {
+    display.name.ifBlank { display.connector.ifBlank { "External" } }
+  }
+  val brightness = display.brightness.coerceIn(0, 100)
+  val rowAccent = if (display.available) accentColor else UcpColors.TextMuted
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 2.dp),
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(
+        imageVector = if (display.isBuiltin) Icons.Rounded.Laptop else Icons.Rounded.Monitor,
+        contentDescription = null,
+        tint = rowAccent,
+        modifier = Modifier.size(15.dp),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = UcpColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Text(
+        text = if (display.available) "$brightness%" else "--",
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+        fontFamily = UbuntuMonoFontFamily,
+        color = if (display.available) UcpColors.TextPrimary else UcpColors.TextMuted,
+        maxLines = 1,
+      )
+    }
+
     Box(
       modifier = Modifier
         .fillMaxWidth()
@@ -921,10 +1154,63 @@ private fun DisplayBentoCard(
         .clip(CircleShape)
         .background(UcpColors.SlateBg.copy(alpha = 0.85f)),
     ) {
-      if (hasBrightness) {
+      if (display.available) {
         Box(
           modifier = Modifier
-            .fillMaxWidth(fraction = (brightnessLevel / 100f).coerceAtLeast(0.04f))
+            .fillMaxWidth(fraction = (brightness / 100f).coerceAtLeast(0.04f))
+            .fillMaxHeight()
+            .clip(CircleShape)
+            .background(accentColor),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun SingleDisplaySummaryBody(
+  display: DisplayInfo,
+  displayState: DisplayState,
+  accentColor: Color,
+  isNightLightOn: Boolean,
+) {
+  val brightness = display.brightness.coerceIn(0, 100)
+  val name = if (display.isBuiltin) "Laptop display" else display.name.ifBlank { "External display" }
+
+  Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.Bottom,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = if (display.available) "$brightness%" else "--",
+        style = MaterialTheme.typography.headlineSmall.copy(
+          fontFamily = UbuntuMonoFontFamily,
+          fontWeight = FontWeight.Bold,
+        ),
+        color = if (display.available) UcpColors.TextPrimary else UcpColors.TextMuted,
+        maxLines = 1,
+      )
+      Icon(
+        imageVector = if (display.isBuiltin) Icons.Rounded.Laptop else Icons.Rounded.Monitor,
+        contentDescription = null,
+        tint = accentColor.copy(alpha = 0.85f),
+        modifier = Modifier.size(16.dp),
+      )
+    }
+
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(4.dp)
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.85f)),
+    ) {
+      if (display.available) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(fraction = (brightness / 100f).coerceAtLeast(0.04f))
             .fillMaxHeight()
             .clip(CircleShape)
             .background(accentColor),
@@ -933,45 +1219,59 @@ private fun DisplayBentoCard(
     }
 
     Text(
-      text = subtitle,
-      style = MaterialTheme.typography.labelSmall,
+      text = name,
+      style = MaterialTheme.typography.labelMedium,
       color = UcpColors.TextSecondary,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
+
+    if (displayState.nightLight.supported) {
+      Text(
+        text = if (isNightLightOn) {
+          "Night Light · ${displayState.nightLight.temperature}K"
+        } else {
+          "Night Light off"
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = if (isNightLightOn) UcpColors.AmberPending else UcpColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
   }
 }
 
 @Composable
-private fun QuickActionsBentoRow(
-  audioState: AudioState,
-  powerState: PowerState,
-  isLockExecuting: Boolean,
-  isTogglingFan: Boolean,
+private fun QuickActionsStrip(
+  state: DashboardUiState,
   onLockScreen: () -> Unit,
   onToggleMicMute: () -> Unit,
-  onToggleFanMode: () -> Unit,
   onOpenAudioStudio: () -> Unit,
+  onToggleFanMode: () -> Unit,
+  onCyclePowerProfile: () -> Unit,
+  onToggleNightLight: () -> Unit,
+  onOpenDisplay: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val haptics = LocalHapticFeedback.current
-  val hasMic = audioState.synced && audioState.micAvailable
-  val micMuted = audioState.micMuted || audioState.micVolume == 0
-  val hasFan = powerState.fan.supported
-  val isCompact = hasFan
+  val audioState = state.audioState
+  val powerState = state.powerState
+  val displayState = state.displayState
 
   Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 7.dp else 10.dp),
+    modifier = modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    BentoQuickActionTile(
+    // Slot 1: Lock Screen (instant 1x tap)
+    QuickActionStripTile(
       icon = Icons.Rounded.Lock,
       label = "Lock",
+      status = if (state.isLockScreenExecuting) "Locking" else "Screen",
       iconTint = UcpColors.UbuntuCoral,
       iconBgColor = UcpColors.UbuntuOrange.copy(alpha = 0.16f),
-      surfaceTint = UcpColors.SlateSurface,
-      borderColor = Color.White.copy(alpha = 0.07f),
-      isLoading = isLockExecuting,
-      compact = isCompact,
+      statusColor = UcpColors.TextSecondary,
+      isLoading = state.isLockScreenExecuting,
       onClick = {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         onLockScreen()
@@ -979,7 +1279,10 @@ private fun QuickActionsBentoRow(
       modifier = Modifier.weight(1f),
     )
 
+    // Slot 2: Mic (fallback -> Audio Studio)
+    val hasMic = audioState.synced && audioState.micAvailable
     if (hasMic) {
+      val micMuted = audioState.micMuted || audioState.micVolume == 0
       val micAccent = when {
         micMuted -> UcpColors.RoseError
         audioState.micInUse -> UcpColors.EmeraldConnected
@@ -990,24 +1293,33 @@ private fun QuickActionsBentoRow(
         audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.16f)
         else -> UcpColors.SlateBg.copy(alpha = 0.72f)
       }
-      val micBorder = when {
-        micMuted -> UcpColors.RoseError.copy(alpha = 0.42f)
-        audioState.micInUse -> UcpColors.EmeraldConnected.copy(alpha = 0.45f)
-        else -> Color.White.copy(alpha = 0.07f)
+      val micStatus = when {
+        micMuted -> "Muted"
+        audioState.micInUse -> "Live"
+        else -> "Ready"
       }
-      BentoQuickActionTile(
+      QuickActionStripTile(
         icon = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-        label = if (micMuted) "Muted" else "Mic",
+        label = "Mic",
+        status = micStatus,
         iconTint = micAccent,
         iconBgColor = micBg,
-        surfaceTint = UcpColors.SlateSurface,
-        borderColor = micBorder,
+        statusColor = if (micMuted || audioState.micInUse) micAccent else UcpColors.TextSecondary,
+        accentTint = when {
+          micMuted -> UcpColors.RoseError
+          audioState.micInUse -> UcpColors.EmeraldConnected
+          else -> null
+        },
+        borderColor = when {
+          micMuted -> UcpColors.RoseError
+          audioState.micInUse -> UcpColors.EmeraldConnected
+          else -> null
+        },
         badgeDotColor = if (audioState.micInUse) {
           if (micMuted) UcpColors.AmberPending else UcpColors.EmeraldConnected
         } else {
           null
         },
-        compact = isCompact,
         onClick = {
           haptics.performHapticFeedback(HapticFeedbackType.LongPress)
           onToggleMicMute()
@@ -1015,20 +1327,20 @@ private fun QuickActionsBentoRow(
         modifier = Modifier.weight(1f),
       )
     } else {
-      BentoQuickActionTile(
+      QuickActionStripTile(
         icon = Icons.Rounded.Tune,
         label = "Audio",
+        status = "Studio",
         iconTint = UcpColors.TextPrimary,
         iconBgColor = UcpColors.SlateBg.copy(alpha = 0.72f),
-        surfaceTint = UcpColors.SlateSurface,
-        borderColor = Color.White.copy(alpha = 0.07f),
-        compact = isCompact,
+        statusColor = UcpColors.TextSecondary,
         onClick = onOpenAudioStudio,
         modifier = Modifier.weight(1f),
       )
     }
 
-    if (hasFan) {
+    // Slot 3: Fan (fallback -> Power Profile direct cycle)
+    if (powerState.fan.supported) {
       val fan = powerState.fan
       val isMax = fan.isMaxBoost
       val fanAccent = when {
@@ -1036,28 +1348,93 @@ private fun QuickActionsBentoRow(
         fan.setupRequired -> UcpColors.TextSecondary
         else -> UcpColors.AccentSky
       }
-      val fanBg = when {
-        isMax -> UcpColors.AmberPending.copy(alpha = 0.18f)
-        else -> UcpColors.SlateBg.copy(alpha = 0.72f)
+      val fanStatus = when {
+        fan.setupRequired -> "Setup"
+        isMax -> "Max"
+        else -> "Auto"
       }
-      val fanBorder = when {
-        isMax -> UcpColors.AmberPending.copy(alpha = 0.48f)
-        else -> Color.White.copy(alpha = 0.07f)
-      }
-      BentoQuickActionTile(
+      QuickActionStripTile(
         icon = Icons.Rounded.Air,
-        label = if (isMax) "Max" else "Auto",
+        label = "Fan",
+        status = fanStatus,
         iconTint = fanAccent,
-        iconBgColor = fanBg,
-        surfaceTint = UcpColors.SlateSurface,
-        borderColor = fanBorder,
-        isLoading = isTogglingFan,
+        iconBgColor = if (isMax) UcpColors.AmberPending.copy(alpha = 0.18f) else UcpColors.SlateBg.copy(alpha = 0.72f),
+        statusColor = if (isMax || !fan.setupRequired) fanAccent else UcpColors.AmberPending,
+        accentTint = if (isMax) UcpColors.AmberPending else null,
+        borderColor = if (isMax) UcpColors.AmberPending else null,
         badgeDotColor = if (fan.setupRequired) UcpColors.AmberPending else null,
-        compact = true,
+        isLoading = state.isTogglingFan,
         onClick = {
           haptics.performHapticFeedback(HapticFeedbackType.LongPress)
           onToggleFanMode()
         },
+        modifier = Modifier.weight(1f),
+      )
+    } else {
+      val profile = powerState.activeProfile
+      val profileIcon = when (profile) {
+        PowerProfile.POWER_SAVER -> Icons.Rounded.EnergySavingsLeaf
+        PowerProfile.PERFORMANCE -> Icons.Rounded.Speed
+        PowerProfile.BALANCED, null -> Icons.Rounded.Bolt
+      }
+      val profileAccent = when (profile) {
+        PowerProfile.POWER_SAVER -> UcpColors.EmeraldConnected
+        PowerProfile.PERFORMANCE -> UcpColors.UbuntuCoral
+        PowerProfile.BALANCED -> UcpColors.AccentSky
+        null -> UcpColors.TextPrimary
+      }
+      QuickActionStripTile(
+        icon = profileIcon,
+        label = "Power",
+        status = profile?.shortLabel ?: "Profile",
+        iconTint = profileAccent,
+        iconBgColor = profileAccent.copy(alpha = 0.16f),
+        statusColor = if (profile != null) profileAccent else UcpColors.TextSecondary,
+        accentTint = if (profile == PowerProfile.PERFORMANCE) UcpColors.UbuntuCoral else null,
+        borderColor = if (profile == PowerProfile.PERFORMANCE) UcpColors.UbuntuCoral else null,
+        isLoading = state.isCyclingPowerProfile,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          onCyclePowerProfile()
+        },
+        modifier = Modifier.weight(1f),
+      )
+    }
+
+    // Slot 4: Night Light (fallback -> Display screen)
+    if (displayState.nightLight.supported) {
+      val isNightOn = displayState.nightLight.enabled || displayState.nightLight.active
+      val nightAccent = if (isNightOn) UcpColors.AmberPending else UcpColors.TextPrimary
+      QuickActionStripTile(
+        icon = Icons.Rounded.NightsStay,
+        label = "Night",
+        status = if (isNightOn) "On" else "Off",
+        iconTint = nightAccent,
+        iconBgColor = if (isNightOn) UcpColors.AmberPending.copy(alpha = 0.18f) else UcpColors.SlateBg.copy(alpha = 0.72f),
+        statusColor = if (isNightOn) UcpColors.AmberPending else UcpColors.TextMuted,
+        accentTint = if (isNightOn) UcpColors.AmberPending else null,
+        borderColor = if (isNightOn) UcpColors.AmberPending else null,
+        isLoading = state.isTogglingNightLight,
+        onClick = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          onToggleNightLight()
+        },
+        modifier = Modifier.weight(1f),
+      )
+    } else {
+      val brightnessText = if (displayState.controllableDisplays.isNotEmpty()) {
+        "${displayState.masterBrightness}%"
+      } else {
+        "Open"
+      }
+      QuickActionStripTile(
+        icon = Icons.Rounded.Brightness6,
+        label = "Display",
+        status = brightnessText,
+        iconTint = UcpColors.UbuntuCoral,
+        iconBgColor = UcpColors.UbuntuOrange.copy(alpha = 0.16f),
+        statusColor = UcpColors.TextSecondary,
+        onClick = onOpenDisplay,
         modifier = Modifier.weight(1f),
       )
     }
@@ -1065,41 +1442,45 @@ private fun QuickActionsBentoRow(
 }
 
 @Composable
-private fun BentoQuickActionTile(
+private fun QuickActionStripTile(
   icon: ImageVector,
   label: String,
+  status: String,
   iconTint: Color,
   iconBgColor: Color,
-  surfaceTint: Color,
-  borderColor: Color,
+  statusColor: Color,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  accentTint: Color? = null,
+  borderColor: Color? = null,
   isLoading: Boolean = false,
   badgeDotColor: Color? = null,
-  compact: Boolean = false,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val scale by animateFloatAsState(
     targetValue = if (isPressed) 0.94f else 1f,
     animationSpec = spring(),
-    label = "quickActionScale",
+    label = "quickActionStripScale",
   )
   val shape = RoundedCornerShape(18.dp)
 
   Box(
     modifier = modifier
-      .height(78.dp)
+      .height(92.dp)
       .scale(scale)
-      .clip(shape)
-      .background(surfaceTint)
-      .border(1.dp, borderColor, shape)
+      .ucpGlassSurface(
+        shape = shape,
+        accentTint = accentTint,
+        borderColor = borderColor,
+        surfaceAlpha = 0.68f,
+      )
       .clickable(
         interactionSource = interactionSource,
         indication = null,
         onClick = onClick,
       )
-      .padding(horizontal = if (compact) 5.dp else 10.dp, vertical = 10.dp),
+      .padding(horizontal = 6.dp, vertical = 10.dp),
   ) {
     if (badgeDotColor != null) {
       Box(
@@ -1118,14 +1499,14 @@ private fun BentoQuickActionTile(
     ) {
       Box(
         modifier = Modifier
-          .size(34.dp)
-          .clip(RoundedCornerShape(11.dp))
+          .size(32.dp)
+          .clip(RoundedCornerShape(10.dp))
           .background(iconBgColor),
         contentAlignment = Alignment.Center,
       ) {
         if (isLoading) {
           CircularProgressIndicator(
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
             color = UcpColors.UbuntuCoral,
             strokeWidth = 2.dp,
           )
@@ -1134,18 +1515,30 @@ private fun BentoQuickActionTile(
             imageVector = icon,
             contentDescription = label,
             tint = iconTint,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
           )
         }
       }
 
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-        color = UcpColors.TextPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+      ) {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = status,
+          style = MaterialTheme.typography.labelSmall,
+          color = statusColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
     }
   }
 }

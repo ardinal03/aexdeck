@@ -1,0 +1,297 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"ubuntu-control-panel/internal/transport"
+)
+
+type fakeDNDChecker struct {
+	dnd bool
+}
+
+func (f *fakeDNDChecker) IsDoNotDisturb(context.Context) bool {
+	return f.dnd
+}
+
+func TestNotificationControllerFiltersAndSanitizes(t *testing.T) {
+	var emitted []transport.NotificationEventPayload
+	dnd := &fakeDNDChecker{dnd: false}
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	ctrl := NewNotificationController(nil, dnd, func(ev transport.NotificationEventPayload) {
+		emitted = append(emitted, ev)
+	})
+	ctrl.nowFn = func() time.Time { return now }
+
+	// 1. Markup stripping, entity unescaping, and replaces_id pass-through.
+	ev, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName:    "Slack",
+		ReplacesID: 42,
+		Summary:    "<b>New message</b> from &quot;Alice&quot;",
+		Body:       "Hello <a href=\"https://example.com\">world</a><br/>Line &amp; 2",
+		Urgency:    "critical",
+	})
+	if !ok {
+		t.Fatalf("expected normal notification to be emitted")
+	}
+	if ev.AppName != "Slack" || ev.ReplacesID != 42 || ev.Urgency != "critical" {
+		t.Fatalf("unexpected notification metadata: %+v", ev)
+	}
+	if ev.Summary != `New message from "Alice"` {
+		t.Fatalf("unexpected sanitized summary: %q", ev.Summary)
+	}
+	if ev.Body != "Hello world Line & 2" {
+		t.Fatalf("unexpected sanitized body: %q", ev.Body)
+	}
+
+	// 2. Self-loop filter.
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName: "Ubuntu Control Panel",
+		Summary: "Connected",
+	}); ok {
+		t.Fatalf("expected self-loop notification to be filtered")
+	}
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName:      "Daemon",
+		DesktopEntry: "ubuntu-control-panel",
+		Summary:      "Connected",
+	}); ok {
+		t.Fatalf("expected self-loop desktop-entry notification to be filtered")
+	}
+
+	// 3. GNOME noise ("is ready" / "ready to launch") & OSD filter.
+	noiseCases := []RawDesktopNotification{
+		{AppName: "GNOME Shell", Summary: `"Visual Studio Code" is ready`},
+		{AppName: "Firefox", Summary: "Firefox is ready"},
+		{AppName: "System", Summary: "App", Body: "Application is ready to launch"},
+		{AppName: "Volume", Summary: "Volume 80%", IsSyncOSD: true},
+		{AppName: "Empty", Summary: "   ", Body: "<b></b>"},
+	}
+	for _, tc := range noiseCases {
+		if _, ok := ctrl.HandleRaw(context.Background(), tc); ok {
+			t.Fatalf("expected noise notification %+v to be dropped", tc)
+		}
+	}
+
+	// 4. GNOME Do Not Disturb filter.
+	dnd.dnd = true
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName: "Discord",
+		Summary: "Ping",
+	}); ok {
+		t.Fatalf("expected notification to be dropped while DND is active")
+	}
+	dnd.dnd = false
+
+	// 5. Length caps.
+	longSummary := strings.Repeat("a", 300)
+	longBody := strings.Repeat("b", 600)
+	evLong, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName: strings.Repeat("x", 100),
+		Summary: longSummary,
+		Body:    longBody,
+	})
+	if !ok {
+		t.Fatalf("expected long notification to be truncated and emitted")
+	}
+	if len([]rune(evLong.AppName)) != notifMaxAppNameRunes {
+		t.Fatalf("expected app_name truncated to %d runes, got %d", notifMaxAppNameRunes, len([]rune(evLong.AppName)))
+	}
+	if len([]rune(evLong.Summary)) != notifMaxSummaryRunes {
+		t.Fatalf("expected summary truncated to %d runes, got %d", notifMaxSummaryRunes, len([]rune(evLong.Summary)))
+	}
+	if len([]rune(evLong.Body)) != notifMaxBodyRunes {
+		t.Fatalf("expected body truncated to %d runes, got %d", notifMaxBodyRunes, len([]rune(evLong.Body)))
+	}
+
+	if len(emitted) != 2 {
+		t.Fatalf("expected 2 total emitted notifications, got %d", len(emitted))
+	}
+}
+
+func TestNotificationControllerRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	ctrl := NewNotificationController(nil, nil, nil)
+	ctrl.nowFn = func() time.Time { return now }
+
+	// Per-app burst cap: 4 distinct messages within 2s allowed, 5th dropped.
+	for i := 0; i < notifPerAppMaxBurst; i++ {
+		if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+			AppName: "Discord",
+			Summary: fmt.Sprintf("Msg %d", i),
+		}); !ok {
+			t.Fatalf("expected message %d to pass per-app rate limit", i)
+		}
+	}
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName: "Discord",
+		Summary: "Spam",
+	}); ok {
+		t.Fatalf("expected 5th message within 2s from same app to be rate-limited")
+	}
+
+	// Replacement update (replaces_id > 0) still allowed under global cap.
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName:    "Discord",
+		ReplacesID: 7,
+		Summary:    "Updated progress",
+	}); !ok {
+		t.Fatalf("expected replaces_id update to bypass per-app burst cap")
+	}
+
+	// After advancing past window, messages pass again.
+	now = now.Add(6 * time.Second)
+	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
+		AppName: "Discord",
+		Summary: "After cooldown",
+	}); !ok {
+		t.Fatalf("expected message after rate-limit window to pass")
+	}
+}
+
+func TestParseNotifyDBusMessage(t *testing.T) {
+	msg := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldInterface: dbus.MakeVariant(fdoNotificationsIface),
+			dbus.FieldMember:    dbus.MakeVariant("Notify"),
+		},
+		Body: []interface{}{
+			"Telegram",
+			uint32(19),
+			"telegram",
+			"New DM",
+			"Hey there",
+			[]string{},
+			map[string]dbus.Variant{
+				"desktop-entry": dbus.MakeVariant("org.telegram.desktop"),
+				"urgency":       dbus.MakeVariant(byte(2)),
+			},
+			int32(5000),
+		},
+	}
+
+	raw, ok := parseNotifyDBusMessage(msg)
+	if !ok {
+		t.Fatalf("expected Notify message to parse")
+	}
+	if raw.AppName != "Telegram" || raw.ReplacesID != 19 || raw.Summary != "New DM" || raw.Body != "Hey there" {
+		t.Fatalf("unexpected parsed fields: %+v", raw)
+	}
+	if raw.DesktopEntry != "org.telegram.desktop" || raw.Urgency != "critical" || raw.IsSyncOSD {
+		t.Fatalf("unexpected parsed hints: %+v", raw)
+	}
+}
+
+func TestNotificationControllerDeduplicatesGnomeDoubleForward(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	ctrl := NewNotificationController(nil, nil, nil)
+	ctrl.nowFn = func() time.Time { return now }
+
+	raw := RawDesktopNotification{
+		AppName: "TestApp",
+		Summary: "Hello",
+		Body:    "Same payload forwarded 2ms later by GNOME gjs->gnome-shell",
+	}
+	if _, ok := ctrl.HandleRaw(context.Background(), raw); !ok {
+		t.Fatalf("expected first notification to emit")
+	}
+	now = now.Add(2 * time.Millisecond)
+	if _, ok := ctrl.HandleRaw(context.Background(), raw); ok {
+		t.Fatalf("expected duplicate within 1.5s to be suppressed")
+	}
+	now = now.Add(2 * time.Second)
+	if _, ok := ctrl.HandleRaw(context.Background(), raw); !ok {
+		t.Fatalf("expected identical notification after dedupe window to emit")
+	}
+}
+
+func TestParseGtkAddNotificationMessage(t *testing.T) {
+	msg := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldInterface: dbus.MakeVariant(gtkNotificationsIface),
+			dbus.FieldMember:    dbus.MakeVariant("AddNotification"),
+		},
+		Body: []interface{}{
+			"org.gnome.Nautilus",
+			"copy-job-1",
+			map[string]dbus.Variant{
+				"title":    dbus.MakeVariant("Copy complete"),
+				"body":     dbus.MakeVariant("12 files copied"),
+				"priority": dbus.MakeVariant("urgent"),
+			},
+		},
+	}
+
+	raw, ok := parseNotifyDBusMessage(msg)
+	if !ok {
+		t.Fatalf("expected GTK AddNotification message to parse")
+	}
+	if raw.AppName != "Nautilus" || raw.Summary != "Copy complete" || raw.Body != "12 files copied" {
+		t.Fatalf("unexpected GTK notification fields: %+v", raw)
+	}
+	if raw.Urgency != "critical" || raw.ReplacesID == 0 || raw.DesktopEntry != "org.gnome.Nautilus" {
+		t.Fatalf("unexpected GTK notification metadata: %+v", raw)
+	}
+}
+
+func TestLiveHostResourcesAndNotificationMonitor(t *testing.T) {
+	if os.Getenv("UCP_LIVE_TEST") != "1" {
+		t.Skip("set UCP_LIVE_TEST=1 to run live host probe")
+	}
+
+	// 1. Live System Resources probe (2 reads spaced 1.1s apart)
+	resBackend := NewProcSystemResourcesBackend()
+	r1 := resBackend.ReadResources()
+	time.Sleep(1100 * time.Millisecond)
+	r2 := resBackend.ReadResources()
+	t.Logf("Live Resources #1: avail=%v cpu=%v mem=%.1f%% disk=%.1f%% uptime=%ds",
+		r1.Available, r1.CPUPercent, r1.MemoryPercent, r1.DiskPercent, r1.UptimeSec)
+	t.Logf("Live Resources #2: avail=%v cpu=%v mem=%.1f%% swap=%d/%d disk=%.1f%% rx=%v tx=%v uptime=%ds",
+		r2.Available, r2.CPUPercent, r2.MemoryPercent, r2.SwapUsedBytes, r2.SwapTotalBytes, r2.DiskPercent,
+		r2.NetRxBytesPerSec, r2.NetTxBytesPerSec, r2.UptimeSec)
+	if !r2.Available || r2.CPUPercent == nil || r2.MemoryTotalBytes == 0 || r2.DiskTotalBytes == 0 || r2.UptimeSec == 0 {
+		t.Fatalf("live resources missing expected fields: %+v", r2)
+	}
+
+	// 2. Live Notification Monitor probe (BecomeMonitor + notify-send + dedupe)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	gotCh := make(chan transport.NotificationEventPayload, 8)
+	ctrl := NewNotificationController(NewDBusNotificationMonitor(), NewGSettingsDNDChecker(), func(ev transport.NotificationEventPayload) {
+		gotCh <- ev
+	})
+	ctrl.StartWatcher(ctx)
+	time.Sleep(400 * time.Millisecond)
+
+	if err := exec.CommandContext(ctx, "notify-send", "-a", "LiveProbeApp", "LiveProbeTitle", "Live <b>Body</b>").Run(); err != nil {
+		t.Fatalf("notify-send failed: %v", err)
+	}
+
+	select {
+	case ev := <-gotCh:
+		t.Logf("Captured live notification: %+v", ev)
+		if ev.AppName != "LiveProbeApp" || ev.Summary != "LiveProbeTitle" || ev.Body != "Live Body" {
+			t.Fatalf("unexpected live notification: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for live BecomeMonitor notification capture")
+	}
+
+	// Confirm GNOME's 2ms duplicate forward was suppressed.
+	select {
+	case dup := <-gotCh:
+		t.Fatalf("unexpected duplicate notification leaked through: %+v", dup)
+	case <-time.After(300 * time.Millisecond):
+	}
+}

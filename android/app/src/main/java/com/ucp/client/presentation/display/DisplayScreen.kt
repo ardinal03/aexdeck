@@ -153,6 +153,7 @@ fun DisplayScreen(
               BrightnessControlsSection(
                 displayState = state.displayState,
                 linkDisplays = state.linkDisplays,
+                isRefreshing = state.isRefreshing,
                 onToggleLink = viewModel::toggleLinkDisplays,
                 onMasterChange = viewModel::onMasterBrightnessChange,
                 onMasterFinished = viewModel::onMasterBrightnessFinished,
@@ -209,6 +210,7 @@ fun DisplayScreen(
             BrightnessControlsSection(
               displayState = state.displayState,
               linkDisplays = state.linkDisplays,
+              isRefreshing = state.isRefreshing,
               onToggleLink = viewModel::toggleLinkDisplays,
               onMasterChange = viewModel::onMasterBrightnessChange,
               onMasterFinished = viewModel::onMasterBrightnessFinished,
@@ -398,6 +400,7 @@ private fun QuickPresetsSection(
 private fun BrightnessControlsSection(
   displayState: DisplayState,
   linkDisplays: Boolean,
+  isRefreshing: Boolean,
   onToggleLink: (Boolean) -> Unit,
   onMasterChange: (Int) -> Unit,
   onMasterFinished: () -> Unit,
@@ -471,12 +474,14 @@ private fun BrightnessControlsSection(
           onSliderChangeFinished = onMasterFinished,
         )
 
-        unavailable.forEach { disp ->
-          key(disp.id) {
-            UnavailableNoticeStrip(
-              display = disp,
-              onRefresh = onRefresh,
-            )
+        if (!isRefreshing) {
+          unavailable.forEach { disp ->
+            key(disp.id) {
+              UnavailableNoticeStrip(
+                display = disp,
+                onRefresh = onRefresh,
+              )
+            }
           }
         }
       }
@@ -486,6 +491,7 @@ private fun BrightnessControlsSection(
           key(disp.id) {
             SingleDisplayBrightnessCard(
               display = disp,
+              isRefreshing = isRefreshing,
               onSliderChange = { level -> onDisplayChange(disp.id, disp.isBuiltin, level) },
               onSliderChangeFinished = { onDisplayFinished(disp.id, disp.isBuiltin) },
               onRefresh = onRefresh,
@@ -523,11 +529,14 @@ private fun MasterBrightnessCard(
 @Composable
 private fun SingleDisplayBrightnessCard(
   display: DisplayInfo,
+  isRefreshing: Boolean,
   onSliderChange: (Int) -> Unit,
   onSliderChangeFinished: () -> Unit,
   onRefresh: () -> Unit,
 ) {
+  val detecting = !display.available && isRefreshing
   val subtitle = when {
+    detecting -> "Detecting display…"
     !display.available -> unavailableHintFor(display.unavailableReason)
     display.connector.isNotBlank() -> "${display.connector} · ${backendLabelFor(display.backend)}"
     else -> if (display.isBuiltin) "Laptop panel" else backendLabelFor(display.backend)
@@ -540,10 +549,11 @@ private fun SingleDisplayBrightnessCard(
     typeIcon = if (display.isBuiltin) Icons.Rounded.Computer else Icons.Rounded.DesktopWindows,
     brightness = display.brightness,
     available = display.available,
-    unavailableHint = unavailableHintFor(display.unavailableReason),
+    isDetecting = detecting,
+    unavailableHint = if (detecting) "Detecting display…" else unavailableHintFor(display.unavailableReason),
     onSliderChange = onSliderChange,
     onSliderChangeFinished = onSliderChangeFinished,
-    onRetry = if (!display.available) onRefresh else null,
+    onRetry = if (!display.available && !detecting) onRefresh else null,
   )
 }
 
@@ -559,6 +569,7 @@ private fun BrightnessSliderCard(
   onSliderChange: (Int) -> Unit,
   onSliderChangeFinished: () -> Unit,
   onRetry: (() -> Unit)?,
+  isDetecting: Boolean = false,
 ) {
   val sliderState = rememberUcpSteppedSliderState(
     remoteValue = brightness,
@@ -575,7 +586,7 @@ private fun BrightnessSliderCard(
       .fillMaxWidth()
       .ucpGlassSurface(
         shape = RoundedCornerShape(22.dp),
-        borderColor = if (available) null else UcpColors.AmberPending,
+        borderColor = if (available || isDetecting) null else UcpColors.AmberPending,
         surfaceAlpha = 0.72f,
       )
       .padding(horizontal = 18.dp, vertical = 16.dp),
@@ -626,7 +637,11 @@ private fun BrightnessSliderCard(
         Text(
           text = if (available) subtitle else unavailableHint,
           style = MaterialTheme.typography.bodySmall,
-          color = if (available) UcpColors.TextSecondary else UcpColors.AmberPending,
+          color = when {
+            available -> UcpColors.TextSecondary
+            isDetecting -> UcpColors.TextMuted
+            else -> UcpColors.AmberPending
+          },
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )

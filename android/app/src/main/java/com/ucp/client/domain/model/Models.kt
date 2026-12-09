@@ -394,6 +394,37 @@ data class ThermalState(
   val sensors: List<ThermalSensor> = emptyList(),
 )
 
+data class DiskMountUsage(
+  val mount: String,
+  val usedBytes: Long = 0L,
+  val totalBytes: Long = 0L,
+  val percent: Double = 0.0,
+)
+
+data class SystemResourcesState(
+  val available: Boolean = false,
+  val cpuPercent: Double? = null,
+  val memoryUsedBytes: Long = 0L,
+  val memoryTotalBytes: Long = 0L,
+  val memoryPercent: Double = 0.0,
+  val swapUsedBytes: Long = 0L,
+  val swapTotalBytes: Long = 0L,
+  val diskUsedBytes: Long = 0L,
+  val diskTotalBytes: Long = 0L,
+  val diskPercent: Double = 0.0,
+  val disks: List<DiskMountUsage> = emptyList(),
+  val netRxBytesPerSec: Long? = null,
+  val netTxBytesPerSec: Long? = null,
+  val uptimeSec: Long = 0L,
+) {
+  val swapPercent: Double
+    get() = if (swapTotalBytes > 0L) {
+      ((swapUsedBytes.toDouble() / swapTotalBytes.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+    } else {
+      0.0
+    }
+}
+
 data class PowerState(
   val available: Boolean = false,
   val profileAvailable: Boolean = false,
@@ -403,7 +434,18 @@ data class PowerState(
   val actions: PowerActionsCapabilities = PowerActionsCapabilities(),
   val fan: FanState = FanState(),
   val thermal: ThermalState = ThermalState(),
+  val resources: SystemResourcesState? = null,
   val synced: Boolean = false,
+)
+
+data class DesktopNotification(
+  val id: String,
+  val appName: String,
+  val summary: String,
+  val body: String = "",
+  val replacesId: Long = 0L,
+  val urgency: String = "normal",
+  val timestampSec: Long = 0L,
 )
 
 data class AppPreferences(
@@ -414,6 +456,10 @@ data class AppPreferences(
   val lastWebOpenMode: String = "new_tab",
   val webLinksSeeded: Boolean = false,
   val manualDisconnect: Boolean = false,
+  val keepScreenAwake: Boolean = KeepScreenAwakePolicy.DEFAULT_ENABLED,
+  val keepScreenAwakeMinBatteryPercent: Int = KeepScreenAwakePolicy.DEFAULT_MIN_BATTERY_PERCENT,
+  val notificationsEnabled: Boolean = true,
+  val mutedNotificationApps: Set<String> = emptySet(),
 ) {
   val udpDiscoveryPort: Int get() = if (devMode) 18444 else 8444
   val defaultTcpPort: Int get() = if (devMode) 18443 else 8443

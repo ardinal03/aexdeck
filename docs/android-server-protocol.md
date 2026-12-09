@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `disconnect`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `notification_event`, `disconnect`.
 
 **Cross-Stack Contract Verification:** All wire envelope and payload schemas below are locked by shared golden fixtures in `testdata/protocol_golden/fixtures.json`, verified in CI by both Go (`internal/transport/contract_test.go`) and Android (`ProtocolContractTest.kt`).
 
@@ -268,6 +268,40 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
         {"id": "cpu", "label": "CPU", "temp_c": 45.6, "source": "k10temp"},
         {"id": "gpu", "label": "GPU", "temp_c": 45.0, "source": "amdgpu"}
       ]
+    },
+    "resources": {
+      "available": true,
+      "cpu_percent": 24.5,
+      "memory_used_bytes": 8589934592,
+      "memory_total_bytes": 17179869184,
+      "memory_percent": 50.0,
+      "swap_used_bytes": 1073741824,
+      "swap_total_bytes": 4294967296,
+      "disk_used_bytes": 128849018880,
+      "disk_total_bytes": 536870912000,
+      "disk_percent": 24.0,
+      "disks": [
+        {"mount": "/", "used_bytes": 96636764160, "total_bytes": 491773755392, "percent": 19.6},
+        {"mount": "/data", "used_bytes": 7838315315, "total_bytes": 503584915456, "percent": 1.6}
+      ],
+      "net_rx_bytes_per_sec": 1250000,
+      "net_tx_bytes_per_sec": 320000,
+      "uptime_sec": 14400
     }
   }
   ```
+  `resources` is optional (`omitempty`) for backward compatibility. `cpu_percent`, `net_rx_bytes_per_sec`, and `net_tx_bytes_per_sec` are omitted (`null`) when no fresh delta baseline exists (cold start or last sample > 10s ago; strict zero-sleep).
+- **`notification_event` (Host → Client push):**
+  Unidirectional push emitted by the Ubuntu host's dedicated private Session D-Bus monitor (`dbus.SessionBusPrivate()` + `BecomeMonitor` on `org.freedesktop.Notifications.Notify`) after self-loop, GNOME Do Not Disturb (`show-banners`), OSD/noise filtering, HTML/Pango sanitization, length capping, and rate-limiting:
+  ```json
+  {
+    "id": "notif-1765000030000-1",
+    "app_name": "Slack",
+    "summary": "New message from Alice",
+    "body": "Build v1.2.0 is ready to test",
+    "replaces_id": 42,
+    "urgency": "normal",
+    "timestamp": 1765000030
+  }
+  ```
+  `replaces_id` (`omitempty`) allows Android to update/deduplicate existing mirrored notifications in-place. Per-app mute and Pause/Mute preferences are enforced client-side on Android.

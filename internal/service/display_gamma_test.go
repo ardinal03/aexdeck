@@ -193,3 +193,47 @@ func TestHybridExternalDisplayPreservesReasonWhenSoftwareUnavailable(t *testing.
 		t.Fatalf("expected preserved ddc_unsupported reason, got %+v", res)
 	}
 }
+
+func TestHybridExternalDisplayCachesNoDDCAndSurvivesExpiredContext(t *testing.T) {
+	ddcCalls := 0
+	ddc := NewDDCUtilBackend()
+	ddc.lookPath = func(string) (string, error) { return "/usr/bin/ddcutil", nil }
+	ddc.checkI2CAccess = func() (bool, bool) { return true, true }
+	ddc.runCmd = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		ddcCalls++
+		return []byte("Invalid display\n   I2C bus: /dev/i2c-6\n   DRM_connector: card1-DP-1\n   This monitor does not support DDC/CI.\n"), nil
+	}
+
+	sw := &fakeSoftwareBrightnessBackend{supported: map[string]int{"DP-1": 85}}
+	hybrid := NewHybridExternalDisplayBackend(ddc, sw)
+	monitors := []MonitorDescriptor{
+		{Connector: "DP-1", Vendor: "MSI", Product: "MSI MD241P", Serial: "PA5H011600346", Active: true},
+	}
+
+	// 1. First probe runs ddcutil once and falls back to mutter_gamma.
+	r1, err := hybrid.DetectExternal(context.Background(), monitors)
+	if err != nil || len(r1) != 1 || !r1[0].Available || r1[0].Backend != DisplayBackendMutterGamma {
+		t.Fatalf("expected initial mutter_gamma fallback, got %+v err=%v", r1, err)
+	}
+	if ddcCalls != 1 {
+		t.Fatalf("expected 1 ddcutil call on initial detect, got %d", ddcCalls)
+	}
+
+	// 2. Second probe for the exact same monitor skips slow ddcutil detect completely.
+	r2, err := hybrid.DetectExternal(context.Background(), monitors)
+	if err != nil || len(r2) != 1 || !r2[0].Available || r2[0].Backend != DisplayBackendMutterGamma {
+		t.Fatalf("expected cached mutter_gamma fast-path, got %+v err=%v", r2, err)
+	}
+	if ddcCalls != 1 {
+		t.Fatalf("expected ddcutil to be skipped for known no-DDC monitor, got %d calls", ddcCalls)
+	}
+
+	// 3. Even if caller context is already expired, software fallback still gets a bounded fresh context.
+	expiredCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hybridFresh := NewHybridExternalDisplayBackend(ddc, sw)
+	r3, err := hybridFresh.DetectExternal(expiredCtx, monitors)
+	if err != nil || len(r3) != 1 || !r3[0].Available || r3[0].Backend != DisplayBackendMutterGamma {
+		t.Fatalf("expected mutter_gamma fallback despite expired caller ctx, got %+v err=%v", r3, err)
+	}
+}

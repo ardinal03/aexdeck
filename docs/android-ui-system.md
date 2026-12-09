@@ -61,3 +61,7 @@ Covers the Android client foundation (Hilt DI, Room v3, native Android Keystore,
   - **Split Horizon Stage + Adaptive Raised Device Panel:** Upper `HorizonSignalStage` draws 3 concentric arcs + `2,400 ms` staggered pulse rings **only** while `isDiscovering == true` (0% idle draw cost), switching to `ConnectedBridgeVisual` (`Phone ↔ Lock ↔ PC`) when connected.
   - Lower `RaisedDevicePanel` shrink-wraps content in portrait (`max 60%` height, `640.dp` max width on tablets), surfaces nearby discovered hosts + deduplicated `Saved Hosts` (with `Forget` confirmation dialog), and docks `Connect via IP Address` (or `Disconnect` + `Manual IP` in `manageMode`).
   - Modals: `PairingProgressSheet` (Lottie success + 2-step TLS/Approval indicator), `ManualIpSheet`, and `PairingSettingsSheet` (Dev/Prod ports toggle, Android Keystore device identity, and embedded `AboutDiagnosticsCard`).
+- **Dashboard TopBar & Client Preferences (`v1.2.0`):**
+  - Compact 36dp squircle actions (`Ping`, `Notifications Bell` with unread badge, `Settings` gear, `Disconnect`) plus `DEV · <ip>:<port>` indicator when connected to a non-production port.
+  - `SettingsDiagnosticsSheet` consolidates Client Preferences (**Battery-Aware Keep Screen Awake** with `15% · 20% · 30% · 50% · Always` chips & live status pill, plus **Mirror Desktop Notifications** toggle) above `AboutDiagnosticsCard`.
+  - `NotificationHistorySheet` lists the latest 20 in-memory Ubuntu desktop notifications (`replaces_id` deduped), Pause/Resume, Clear, per-app Mute, and 1-tap `Muted Apps (N)` unmute chips.

@@ -1,5 +1,8 @@
 package com.ucp.client.di
 
+import com.ucp.client.data.notifications.AndroidDesktopNotificationPoster
+import com.ucp.client.data.notifications.DesktopNotificationPoster
+import com.ucp.client.data.notifications.NotificationMirrorRepositoryImpl
 import com.ucp.client.data.repository.AppsRepositoryImpl
 import com.ucp.client.data.repository.AudioRepositoryImpl
 import com.ucp.client.data.repository.BatteryRepositoryImpl
@@ -20,6 +23,7 @@ import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PowerRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
@@ -80,4 +84,12 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindWebLinksRepository(impl: WebLinksRepositoryImpl): WebLinksRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindDesktopNotificationPoster(impl: AndroidDesktopNotificationPoster): DesktopNotificationPoster
+
+  @Binds
+  @Singleton
+  abstract fun bindNotificationMirrorRepository(impl: NotificationMirrorRepositoryImpl): NotificationMirrorRepository
 }

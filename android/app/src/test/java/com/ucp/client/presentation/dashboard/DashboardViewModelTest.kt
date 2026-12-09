@@ -1,6 +1,7 @@
 package com.ucp.client.presentation.dashboard
 
 import com.ucp.client.domain.model.AppCategory
+import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryDevice
@@ -10,6 +11,7 @@ import com.ucp.client.domain.model.BatteryWarningLevel
 import com.ucp.client.domain.model.BlueZBatteryHint
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DesktopApp
+import com.ucp.client.domain.model.DesktopNotification
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.FanMode
@@ -20,6 +22,8 @@ import com.ucp.client.domain.model.MediaArtwork
 import com.ucp.client.domain.model.MediaPlaybackStatus
 import com.ucp.client.domain.model.MediaPlayerSummary
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.NightLightState
+import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
@@ -29,7 +33,9 @@ import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PowerRepository
+import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
@@ -49,6 +55,8 @@ import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetFanModeUseCase
+import com.ucp.client.domain.usecase.SetNightLightUseCase
+import com.ucp.client.domain.usecase.SetPowerProfileUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
@@ -94,6 +102,9 @@ class DashboardViewModelTest {
   private lateinit var powerFlow: MutableStateFlow<PowerState>
   private lateinit var audioFlow: MutableStateFlow<AudioState>
   private lateinit var appsFlow: MutableStateFlow<AppsCatalogState>
+  private lateinit var preferencesFlow: MutableStateFlow<AppPreferences>
+  private lateinit var notificationHistoryFlow: MutableStateFlow<List<DesktopNotification>>
+  private lateinit var notificationUnreadFlow: MutableStateFlow<Boolean>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
@@ -104,6 +115,8 @@ class DashboardViewModelTest {
   private lateinit var powerRepo: PowerRepository
   private lateinit var audioRepo: AudioRepository
   private lateinit var appsRepo: AppsRepository
+  private lateinit var notificationMirrorRepo: NotificationMirrorRepository
+  private lateinit var preferencesRepo: PreferencesRepository
 
   @Before
   fun setUp() {
@@ -118,6 +131,9 @@ class DashboardViewModelTest {
     powerFlow = MutableStateFlow(PowerState(available = true, synced = true))
     audioFlow = MutableStateFlow(AudioState(available = true, micAvailable = true, micVolume = 80, micMuted = false, synced = true))
     appsFlow = MutableStateFlow(AppsCatalogState(available = true, synced = true))
+    preferencesFlow = MutableStateFlow(AppPreferences())
+    notificationHistoryFlow = MutableStateFlow(emptyList())
+    notificationUnreadFlow = MutableStateFlow(false)
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
@@ -133,6 +149,8 @@ class DashboardViewModelTest {
     powerRepo = mockk(relaxed = true)
     audioRepo = mockk(relaxed = true)
     appsRepo = mockk(relaxed = true)
+    notificationMirrorRepo = mockk(relaxed = true)
+    preferencesRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
@@ -144,6 +162,10 @@ class DashboardViewModelTest {
     every { powerRepo.powerState } returns powerFlow
     every { audioRepo.audioState } returns audioFlow
     every { appsRepo.appsCatalog } returns appsFlow
+    every { notificationMirrorRepo.history } returns notificationHistoryFlow
+    every { notificationMirrorRepo.hasUnread } returns notificationUnreadFlow
+    every { notificationMirrorRepo.pendingOpenHistorySheet } returns MutableStateFlow(false)
+    every { preferencesRepo.preferences } returns preferencesFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
     coEvery { audioRepo.getAudio() } returns MacroResult(success = true)
     coEvery { audioRepo.toggleMicMute() } returns MacroResult(success = true)
@@ -151,9 +173,11 @@ class DashboardViewModelTest {
     coEvery { appsRepo.launchApp(any()) } returns MacroResult(success = true)
     coEvery { appsRepo.getAppIcon(any()) } returns null
     coEvery { displayRepo.getDisplay() } returns MacroResult(success = true)
+    coEvery { displayRepo.setNightLight(any(), any()) } returns MacroResult(success = true)
     coEvery { batteryRepo.getBattery() } returns MacroResult(success = true)
     coEvery { batteryRepo.refreshBattery() } returns MacroResult(success = true)
     coEvery { powerRepo.getPower() } returns MacroResult(success = true)
+    coEvery { powerRepo.setPowerProfile(any()) } returns MacroResult(success = true)
     coEvery { powerRepo.setFanMode(any()) } returns MacroResult(success = true)
     coEvery { macroRepo.refreshVolume() } returns MacroResult(success = true)
     coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = true)
@@ -181,6 +205,8 @@ class DashboardViewModelTest {
     powerRepository = powerRepo,
     audioRepository = audioRepo,
     appsRepository = appsRepo,
+    notificationMirrorRepository = notificationMirrorRepo,
+    preferencesRepository = preferencesRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
@@ -198,7 +224,9 @@ class DashboardViewModelTest {
     getBatteryStateUseCase = GetBatteryStateUseCase(batteryRepo),
     refreshBatteryStateUseCase = RefreshBatteryStateUseCase(batteryRepo),
     getPowerStateUseCase = GetPowerStateUseCase(powerRepo),
+    setPowerProfileUseCase = SetPowerProfileUseCase(powerRepo),
     setFanModeUseCase = SetFanModeUseCase(powerRepo),
+    setNightLightUseCase = SetNightLightUseCase(displayRepo),
     getAudioStateUseCase = GetAudioStateUseCase(audioRepo),
     toggleMicMuteUseCase = ToggleMicMuteUseCase(audioRepo),
     getAppsUseCase = GetAppsUseCase(appsRepo, macroRepo),
@@ -1096,5 +1124,124 @@ class DashboardViewModelTest {
     // Should surface setup banner instead of calling setFanMode when setupRequired=true.
     coVerify(exactly = 1) { powerRepo.setFanMode(any()) }
     assertEquals(BannerSeverity.INFO, vm.uiState.value.banner?.severity)
+  }
+
+  @Test
+  fun toggleNightLightInvokesDisplayUseCaseAndShowsFeedback() = runTest(testDispatcher) {
+    displayFlow.value = DisplayState(
+      available = true,
+      nightLight = NightLightState(supported = true, enabled = false, active = false),
+      synced = true,
+    )
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.toggleNightLight()
+    runCurrent()
+    coVerify(exactly = 1) { displayRepo.setNightLight(enabled = true, temperature = null) }
+    assertEquals(BannerSeverity.SUCCESS, vm.uiState.value.banner?.severity)
+
+    displayFlow.value = displayFlow.value.copy(
+      nightLight = NightLightState(supported = true, enabled = true, active = true),
+    )
+    runCurrent()
+
+    vm.toggleNightLight()
+    runCurrent()
+    coVerify(exactly = 1) { displayRepo.setNightLight(enabled = false, temperature = null) }
+  }
+
+  @Test
+  fun cyclePowerProfileCyclesAvailableProfilesInCanonicalOrder() = runTest(testDispatcher) {
+    val allProfiles = listOf(PowerProfile.POWER_SAVER, PowerProfile.BALANCED, PowerProfile.PERFORMANCE)
+    powerFlow.value = PowerState(
+      available = true,
+      profileAvailable = true,
+      activeProfile = PowerProfile.BALANCED,
+      availableProfiles = allProfiles,
+      synced = true,
+    )
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.cyclePowerProfile()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { powerRepo.setPowerProfile(PowerProfile.PERFORMANCE) }
+
+    powerFlow.value = powerFlow.value.copy(activeProfile = PowerProfile.PERFORMANCE)
+    advanceUntilIdle()
+
+    vm.cyclePowerProfile()
+    advanceUntilIdle()
+    coVerify(exactly = 1) { powerRepo.setPowerProfile(PowerProfile.POWER_SAVER) }
+
+    // Single-profile host cannot cycle.
+    val singleProfileState = powerFlow.value.copy(availableProfiles = listOf(PowerProfile.BALANCED))
+    assertNull(DashboardViewModel.nextPowerProfile(singleProfileState))
+  }
+
+  @Test
+  fun keepScreenAwakePreferencesPersistAndUpdateState() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.setKeepScreenAwake(false)
+    vm.setKeepScreenAwakeMinBatteryPercent(50)
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.keepScreenAwake)
+    assertEquals(50, vm.uiState.value.keepScreenAwakeMinBatteryPercent)
+    coVerify(exactly = 1) { preferencesRepo.setKeepScreenAwake(false) }
+    coVerify(exactly = 1) { preferencesRepo.setKeepScreenAwakeMinBatteryPercent(50) }
+  }
+
+  @Test
+  fun portraitHeaderDynamicMappingRejectsHeadersAndMapsPinnedIndices() {
+    val slots = PortraitDashboardHeaderSlot.entries
+    val headerCount = slots.size
+    assertEquals(5, headerCount)
+    assertEquals(
+      listOf(
+        PortraitDashboardHeaderSlot.VOLUME,
+        PortraitDashboardHeaderSlot.BENTO,
+        PortraitDashboardHeaderSlot.MEDIA,
+        PortraitDashboardHeaderSlot.QUICK_ACTIONS,
+        PortraitDashboardHeaderSlot.PINNED_HEADER,
+      ),
+      slots,
+    )
+
+    // Dragging inside header slots must be ignored.
+    assertNull(resolvePortraitPinnedReorderIndices(0, 1, headerCount, pinnedCount = 3))
+    assertNull(resolvePortraitPinnedReorderIndices(headerCount - 1, headerCount, headerCount, pinnedCount = 3))
+
+    // Valid pinned app indices map cleanly relative to dynamic headerItemCount.
+    assertEquals(
+      0 to 2,
+      resolvePortraitPinnedReorderIndices(headerCount, headerCount + 2, headerCount, pinnedCount = 3),
+    )
+
+    // Out-of-bounds target index is rejected safely.
+    assertNull(resolvePortraitPinnedReorderIndices(headerCount, headerCount + 3, headerCount, pinnedCount = 3))
+  }
+
+  @Test
+  fun muteAndUnmuteNotificationAppPersistPreferencesAndPruneHistory() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.muteNotificationApp("Slack")
+    runCurrent()
+    coVerify(exactly = 1) { preferencesRepo.setNotificationAppMuted("Slack", true) }
+    io.mockk.verify(exactly = 1) { notificationMirrorRepo.removeAppFromHistory("Slack") }
+
+    vm.unmuteNotificationApp("Slack")
+    runCurrent()
+    coVerify(exactly = 1) { preferencesRepo.setNotificationAppMuted("Slack", false) }
+
+    vm.setNotificationsEnabled(false)
+    runCurrent()
+    assertFalse(vm.uiState.value.notificationsEnabled)
+    coVerify(exactly = 1) { preferencesRepo.setNotificationsEnabled(false) }
   }
 }

@@ -6,6 +6,7 @@ import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DesktopApp
+import com.ucp.client.domain.model.DesktopNotification
 import com.ucp.client.domain.model.DeviceIdentity
 import com.ucp.client.domain.model.DiscoveredHost
 import com.ucp.client.domain.model.DisplayState
@@ -128,6 +129,22 @@ interface PreferencesRepository {
   suspend fun setLastWebOpenMode(openMode: String)
   suspend fun setWebLinksSeeded(seeded: Boolean)
   suspend fun setManualDisconnect(disconnected: Boolean)
+  suspend fun setKeepScreenAwake(enabled: Boolean)
+  suspend fun setKeepScreenAwakeMinBatteryPercent(percent: Int)
+  suspend fun setNotificationsEnabled(enabled: Boolean)
+  suspend fun setNotificationAppMuted(appName: String, muted: Boolean)
+}
+
+interface NotificationMirrorRepository {
+  val history: StateFlow<List<DesktopNotification>>
+  val hasUnread: StateFlow<Boolean>
+  val pendingOpenHistorySheet: StateFlow<Boolean>
+  fun markAllRead()
+  fun clearHistory()
+  fun removeAppFromHistory(appName: String)
+  fun clearForHostChange()
+  fun requestOpenHistorySheet()
+  fun consumeOpenHistorySheetRequest()
 }
 
 interface WebLinksRepository {

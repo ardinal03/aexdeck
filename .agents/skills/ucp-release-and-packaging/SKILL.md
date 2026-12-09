@@ -24,14 +24,24 @@ Ubuntu Control Panel publishes unified SemVer releases (`vX.Y.Z`) via [`.github/
    ```
    *(Pass `--skip-android` for a fast Go + `.deb` only check during iteration; run without flags before tagging!)*
 
-## 2. Tag & Publish Release
+## 2. Open Release PR/MR, Merge, Then Tag
 
-Once preflight passes and `main` CI is green on GitHub Actions:
+`main` is branch-protected — **never push directly to `origin/main`**. Follow the [`ucp-git-pr-workflow`](../ucp-git-pr-workflow/SKILL.md) skill:
 
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
-```
+1. Commit release changes on a `release/vX.Y.Z` branch and push it:
+   ```bash
+   git checkout -b release/vX.Y.Z
+   git push -u origin release/vX.Y.Z
+   ```
+2. Open a Pull Request / Merge Request from `release/vX.Y.Z` → `main` (`gh pr create --base main --head release/vX.Y.Z` or via GitHub Compare URL) and wait for all required CI checks to pass.
+3. Merge the PR/MR into `main` on GitHub, then pull the merged `main` locally before tagging:
+   ```bash
+   git checkout main
+   git pull --ff-only origin main
+   git tag -a vX.Y.Z -m "Release vX.Y.Z"
+   git push origin vX.Y.Z
+   git branch -d release/vX.Y.Z
+   ```
 
 ## 3. Post-Release Verification
 

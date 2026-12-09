@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"ubuntu-control-panel/internal/transport"
@@ -339,6 +340,7 @@ type HybridExternalDisplayBackend struct {
 
 	mu                 sync.RWMutex
 	softwareConnectors map[string]string
+	knownNoDDC         map[string]string
 }
 
 func NewHybridExternalDisplayBackend(
@@ -349,7 +351,35 @@ func NewHybridExternalDisplayBackend(
 		primary:            primary,
 		software:           software,
 		softwareConnectors: make(map[string]string),
+		knownNoDDC:         make(map[string]string),
 	}
+}
+
+func monitorFingerprint(mon MonitorDescriptor) string {
+	return strings.Join([]string{
+		normalizeDRMConnector(mon.Connector),
+		strings.TrimSpace(mon.Vendor),
+		strings.TrimSpace(mon.Product),
+		strings.TrimSpace(mon.Serial),
+	}, "|")
+}
+
+func (h *HybridExternalDisplayBackend) allMonitorsKnownNoDDC(monitors []MonitorDescriptor) bool {
+	if len(monitors) == 0 || h.software == nil {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if len(h.knownNoDDC) == 0 {
+		return false
+	}
+	for _, mon := range monitors {
+		id := externalDisplayID(mon.Connector)
+		if h.knownNoDDC[id] != monitorFingerprint(mon) {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *HybridExternalDisplayBackend) DetectExternal(
@@ -362,7 +392,11 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 	}
 
 	var results []transport.DisplayInfoPayload
-	if h.primary != nil {
+	skippedPrimary := false
+	if h.allMonitorsKnownNoDDC(monitors) {
+		skippedPrimary = true
+		results = buildUnavailableExternalDisplays(monitors, DisplayUnavailableDDCUnsupported)
+	} else if h.primary != nil {
 		res, err := h.primary.DetectExternal(ctx, monitors)
 		if err == nil && len(res) > 0 {
 			results = res
@@ -373,15 +407,36 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 		results = buildUnavailableExternalDisplays(monitors, DisplayUnavailableDDCUtilMissing)
 	}
 
+	monByID := make(map[string]MonitorDescriptor, len(monitors))
+	for _, mon := range monitors {
+		monByID[externalDisplayID(mon.Connector)] = mon
+	}
+
 	nextSoftware := make(map[string]string)
+	nextKnownNoDDC := make(map[string]string)
 	if h.software != nil {
 		for i := range results {
 			if results[i].Available {
 				continue
 			}
-			pct, err := h.software.ProbeSoftwareBrightness(ctx, results[i].Connector)
+			probeCtx := ctx
+			var cancel context.CancelFunc
+			if probeCtx.Err() != nil {
+				// Primary DDC scan may have exhausted the caller's deadline; give fast Mutter gamma fallback a short budget.
+				probeCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			}
+			pct, err := h.software.ProbeSoftwareBrightness(probeCtx, results[i].Connector)
+			if cancel != nil {
+				cancel()
+			}
 			if err != nil {
 				continue
+			}
+			wasNoDDC := skippedPrimary || results[i].UnavailableReason == DisplayUnavailableDDCUnsupported
+			if wasNoDDC {
+				if mon, ok := monByID[results[i].ID]; ok {
+					nextKnownNoDDC[results[i].ID] = monitorFingerprint(mon)
+				}
 			}
 			results[i].Available = true
 			results[i].Brightness = clampInt(pct, 0, 100)
@@ -392,6 +447,7 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 	}
 
 	h.replaceSoftwareConnectors(nextSoftware)
+	h.replaceKnownNoDDC(nextKnownNoDDC)
 	return results, nil
 }
 
@@ -418,6 +474,16 @@ func (h *HybridExternalDisplayBackend) replaceSoftwareConnectors(next map[string
 		h.softwareConnectors = make(map[string]string)
 	} else {
 		h.softwareConnectors = next
+	}
+	h.mu.Unlock()
+}
+
+func (h *HybridExternalDisplayBackend) replaceKnownNoDDC(next map[string]string) {
+	h.mu.Lock()
+	if next == nil {
+		h.knownNoDDC = make(map[string]string)
+	} else {
+		h.knownNoDDC = next
 	}
 	h.mu.Unlock()
 }

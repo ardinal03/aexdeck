@@ -46,6 +46,7 @@ type Background struct {
 	audioCtrl    *AudioController
 	webCtrl      *WebController
 	powerCtrl    *PowerController
+	notifCtrl    *NotificationController
 	closers      []io.Closer
 	cancelBg     context.CancelFunc
 }
@@ -283,6 +284,22 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			b.connManager.BroadcastMessage(transport.TypePowerState, state)
 		}
 	})
+	b.powerCtrl.SetResourcesBackend(NewProcSystemResourcesBackend())
+	b.notifCtrl = NewNotificationController(
+		NewDBusNotificationMonitor(),
+		NewGSettingsDNDChecker(),
+		func(ev transport.NotificationEventPayload) {
+			if b.connManager != nil {
+				log.Printf(
+					"Forwarding desktop notification: app=%q replaces_id=%d urgency=%s",
+					truncateForLog(ev.AppName, 48),
+					ev.ReplacesID,
+					ev.Urgency,
+				)
+				b.connManager.BroadcastMessage(transport.TypeNotificationEvent, ev)
+			}
+		},
+	)
 	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
 
 	// 3. Initialize Connection Manager
@@ -382,6 +399,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.batteryCtrl.StartWatcher(bgCtx)
 	b.audioCtrl.StartWatcher(bgCtx)
 	b.powerCtrl.StartWatcher(bgCtx)
+	b.notifCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)

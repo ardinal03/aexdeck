@@ -16,7 +16,9 @@ import com.ucp.client.domain.model.BatteryState
 import com.ucp.client.domain.model.BatteryWarningLevel
 import com.ucp.client.domain.model.BlueZBatteryHint
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DesktopNotification
 import com.ucp.client.domain.model.DiscoveredHost
+import com.ucp.client.domain.model.DiskMountUsage
 import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.FanMode
@@ -30,6 +32,7 @@ import com.ucp.client.domain.model.NightLightState
 import com.ucp.client.domain.model.PowerActionsCapabilities
 import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
+import com.ucp.client.domain.model.SystemResourcesState
 import com.ucp.client.domain.model.ThermalSensor
 import com.ucp.client.domain.model.ThermalState
 import com.ucp.client.domain.model.VolumeState
@@ -41,8 +44,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -106,6 +112,9 @@ class UcpTlsClient internal constructor(
 
   private val _powerState = MutableStateFlow(PowerState())
   val powerState: StateFlow<PowerState> = _powerState.asStateFlow()
+
+  private val _notificationEvents = MutableSharedFlow<DesktopNotification>(extraBufferCapacity = 32)
+  val notificationEvents: SharedFlow<DesktopNotification> = _notificationEvents.asSharedFlow()
 
   private val ioMutex = Mutex()
   private val connectMutex = Mutex()
@@ -446,6 +455,9 @@ class UcpTlsClient internal constructor(
             UcpProtocol.TYPE_POWER_STATE -> {
               UcpProtocol.parsePowerState(env.payload)?.let(::publishPowerDto)
             }
+            UcpProtocol.TYPE_NOTIFICATION_EVENT -> {
+              UcpProtocol.parseNotificationEvent(env.payload)?.let(::publishNotificationDto)
+            }
             UcpProtocol.TYPE_DISCONNECT -> {
               val reason = UcpProtocol.parseDisconnectPayload(env.payload)?.reason.orEmpty()
               _lastDisconnectReason.value = reason
@@ -709,7 +721,46 @@ class UcpTlsClient internal constructor(
           )
         },
       ),
+      resources = dto.resources?.let { r ->
+        SystemResourcesState(
+          available = r.available,
+          cpuPercent = r.cpuPercent,
+          memoryUsedBytes = r.memoryUsedBytes,
+          memoryTotalBytes = r.memoryTotalBytes,
+          memoryPercent = r.memoryPercent,
+          swapUsedBytes = r.swapUsedBytes,
+          swapTotalBytes = r.swapTotalBytes,
+          diskUsedBytes = r.diskUsedBytes,
+          diskTotalBytes = r.diskTotalBytes,
+          diskPercent = r.diskPercent,
+          disks = r.disks.map { d ->
+            DiskMountUsage(
+              mount = d.mount,
+              usedBytes = d.usedBytes,
+              totalBytes = d.totalBytes,
+              percent = d.percent,
+            )
+          },
+          netRxBytesPerSec = r.netRxBytesPerSec,
+          netTxBytesPerSec = r.netTxBytesPerSec,
+          uptimeSec = r.uptimeSec,
+        )
+      },
       synced = true,
+    )
+  }
+
+  private fun publishNotificationDto(dto: UcpProtocol.NotificationEventDto) {
+    _notificationEvents.tryEmit(
+      DesktopNotification(
+        id = dto.id,
+        appName = dto.appName,
+        summary = dto.summary,
+        body = dto.body,
+        replacesId = dto.replacesId,
+        urgency = dto.urgency,
+        timestampSec = dto.timestamp,
+      ),
     )
   }
 

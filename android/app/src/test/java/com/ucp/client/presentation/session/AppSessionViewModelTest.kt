@@ -14,6 +14,7 @@ import com.ucp.client.domain.repository.AppsRepository
 import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DiscoveryRepository
 import com.ucp.client.domain.repository.MacroRepository
+import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.repository.SavedHostRepository
 import com.ucp.client.domain.repository.WebLinksRepository
@@ -62,6 +63,7 @@ class AppSessionViewModelTest {
   private lateinit var macroRepo: MacroRepository
   private lateinit var appsRepo: AppsRepository
   private lateinit var webLinksRepo: WebLinksRepository
+  private lateinit var notificationMirrorRepo: NotificationMirrorRepository
   private lateinit var prefsRepo: PreferencesRepository
   private lateinit var savedHostRepo: SavedHostRepository
   private lateinit var discoveryRepo: DiscoveryRepository
@@ -90,6 +92,7 @@ class AppSessionViewModelTest {
     macroRepo = mockk(relaxed = true)
     appsRepo = mockk(relaxed = true)
     webLinksRepo = mockk(relaxed = true)
+    notificationMirrorRepo = mockk(relaxed = true)
     prefsRepo = mockk(relaxed = true)
     savedHostRepo = mockk(relaxed = true)
     discoveryRepo = mockk(relaxed = true)
@@ -117,6 +120,7 @@ class AppSessionViewModelTest {
     macroRepository = macroRepo,
     appsRepository = appsRepo,
     webLinksRepository = webLinksRepo,
+    notificationMirrorRepository = notificationMirrorRepo,
     preferencesRepository = prefsRepo,
     savedHostRepository = savedHostRepo,
     observeHostWakeRequestsUseCase = ObserveHostWakeRequestsUseCase(discoveryRepo),

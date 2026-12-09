@@ -133,6 +133,9 @@ type DisplayController struct {
 	reapplyCtx    context.Context
 	reapplyCancel context.CancelFunc
 
+	refreshMu       sync.Mutex
+	refreshInFlight chan struct{}
+
 	workerMu sync.Mutex
 	workers  map[string]*brightnessWorker
 }
@@ -192,7 +195,40 @@ func (c *DisplayController) GetState(ctx context.Context) transport.DisplayState
 }
 
 // Refresh forces a full re-read of monitors, built-in backlights, external displays, and Night Light.
+// Concurrent Refresh/initial-GetState calls coalesce onto a single in-flight probe so slow DDC/CI scans
+// never stack up and trigger false ddc_error timeouts.
 func (c *DisplayController) Refresh(ctx context.Context) transport.DisplayStatePayload {
+	c.refreshMu.Lock()
+	if waitCh := c.refreshInFlight; waitCh != nil {
+		c.refreshMu.Unlock()
+		select {
+		case <-waitCh:
+			c.mu.Lock()
+			state := cloneDisplayState(c.currentState)
+			c.mu.Unlock()
+			return state
+		case <-ctx.Done():
+			c.mu.Lock()
+			if c.synced {
+				state := cloneDisplayState(c.currentState)
+				c.mu.Unlock()
+				return state
+			}
+			c.mu.Unlock()
+			return c.syncState(ctx, false)
+		}
+	}
+	doneCh := make(chan struct{})
+	c.refreshInFlight = doneCh
+	c.refreshMu.Unlock()
+
+	defer func() {
+		c.refreshMu.Lock()
+		c.refreshInFlight = nil
+		close(doneCh)
+		c.refreshMu.Unlock()
+	}()
+
 	return c.syncState(ctx, true)
 }
 
@@ -251,7 +287,12 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 					extDisplaysResolved = append(extDisplaysResolved, extDisplays...)
 				} else {
 					for _, mon := range externalMonitors {
-						extDisplaysResolved = append(extDisplaysResolved, fallbackExternalDisplay(mon, DisplayUnavailableDDCError))
+						id := externalDisplayID(mon.Connector)
+						if cached, ok := prevExternal[id]; ok && cached.Available {
+							extDisplaysResolved = append(extDisplaysResolved, cached)
+						} else {
+							extDisplaysResolved = append(extDisplaysResolved, fallbackExternalDisplay(mon, DisplayUnavailableDDCError))
+						}
 					}
 				}
 			} else {

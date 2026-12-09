@@ -28,6 +28,7 @@ object UcpProtocol {
   const val TYPE_BATTERY_STATE = "battery_state"
   const val TYPE_AUDIO_STATE = "audio_state"
   const val TYPE_POWER_STATE = "power_state"
+  const val TYPE_NOTIFICATION_EVENT = "notification_event"
   const val TYPE_DISCONNECT = "disconnect"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
@@ -412,6 +413,32 @@ object UcpProtocol {
   )
 
   @Serializable
+  data class DiskUsageDto(
+    val mount: String = "/",
+    @SerialName("used_bytes") val usedBytes: Long = 0L,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    val percent: Double = 0.0,
+  )
+
+  @Serializable
+  data class SystemResourcesDto(
+    val available: Boolean = false,
+    @SerialName("cpu_percent") val cpuPercent: Double? = null,
+    @SerialName("memory_used_bytes") val memoryUsedBytes: Long = 0L,
+    @SerialName("memory_total_bytes") val memoryTotalBytes: Long = 0L,
+    @SerialName("memory_percent") val memoryPercent: Double = 0.0,
+    @SerialName("swap_used_bytes") val swapUsedBytes: Long = 0L,
+    @SerialName("swap_total_bytes") val swapTotalBytes: Long = 0L,
+    @SerialName("disk_used_bytes") val diskUsedBytes: Long = 0L,
+    @SerialName("disk_total_bytes") val diskTotalBytes: Long = 0L,
+    @SerialName("disk_percent") val diskPercent: Double = 0.0,
+    val disks: List<DiskUsageDto> = emptyList(),
+    @SerialName("net_rx_bytes_per_sec") val netRxBytesPerSec: Long? = null,
+    @SerialName("net_tx_bytes_per_sec") val netTxBytesPerSec: Long? = null,
+    @SerialName("uptime_sec") val uptimeSec: Long = 0L,
+  )
+
+  @Serializable
   data class PowerStateDto(
     val available: Boolean = false,
     @SerialName("profile_available") val profileAvailable: Boolean = false,
@@ -421,6 +448,18 @@ object UcpProtocol {
     val actions: PowerActionsDto = PowerActionsDto(),
     val fan: FanStateDto = FanStateDto(),
     val thermal: ThermalStateDto = ThermalStateDto(),
+    val resources: SystemResourcesDto? = null,
+  )
+
+  @Serializable
+  data class NotificationEventDto(
+    val id: String = "",
+    @SerialName("app_name") val appName: String = "",
+    val summary: String = "",
+    val body: String = "",
+    @SerialName("replaces_id") val replacesId: Long = 0L,
+    val urgency: String = "normal",
+    val timestamp: Long = 0L,
   )
 
   @Serializable
@@ -774,6 +813,30 @@ object UcpProtocol {
         fan = raw.fan.copy(
           fans = raw.fan.fans.map { f -> f.copy(rpm = f.rpm.coerceAtLeast(0)) },
         ),
+        resources = raw.resources?.let { r ->
+          r.copy(
+            cpuPercent = r.cpuPercent?.coerceIn(0.0, 100.0),
+            memoryUsedBytes = r.memoryUsedBytes.coerceAtLeast(0L),
+            memoryTotalBytes = r.memoryTotalBytes.coerceAtLeast(0L),
+            memoryPercent = r.memoryPercent.coerceIn(0.0, 100.0),
+            swapUsedBytes = r.swapUsedBytes.coerceAtLeast(0L),
+            swapTotalBytes = r.swapTotalBytes.coerceAtLeast(0L),
+            diskUsedBytes = r.diskUsedBytes.coerceAtLeast(0L),
+            diskTotalBytes = r.diskTotalBytes.coerceAtLeast(0L),
+            diskPercent = r.diskPercent.coerceIn(0.0, 100.0),
+            disks = r.disks.map { d ->
+              d.copy(
+                mount = d.mount.trim().ifBlank { "/" },
+                usedBytes = d.usedBytes.coerceAtLeast(0L),
+                totalBytes = d.totalBytes.coerceAtLeast(0L),
+                percent = d.percent.coerceIn(0.0, 100.0),
+              )
+            },
+            netRxBytesPerSec = r.netRxBytesPerSec?.coerceAtLeast(0L),
+            netTxBytesPerSec = r.netTxBytesPerSec?.coerceAtLeast(0L),
+            uptimeSec = r.uptimeSec.coerceAtLeast(0L),
+          )
+        },
       )
     }.getOrNull()
   }
@@ -781,6 +844,39 @@ object UcpProtocol {
   fun parsePowerStateJson(raw: String): PowerStateDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parsePowerState(el)
+  }.getOrNull()
+
+  fun parseNotificationEvent(payload: JsonElement?): NotificationEventDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("summary") && !payload.containsKey("body") && !payload.containsKey("app_name")) {
+      return null
+    }
+    return runCatching {
+      val raw = json.decodeFromJsonElement(NotificationEventDto.serializer(), payload)
+      val appName = raw.appName.trim().ifBlank { "Ubuntu" }.take(64)
+      val summary = raw.summary.trim().take(160)
+      val body = raw.body.trim().take(400)
+      if (summary.isEmpty() && body.isEmpty()) return@runCatching null
+      val urgency = when (raw.urgency.trim().lowercase()) {
+        "low" -> "low"
+        "critical" -> "critical"
+        else -> "normal"
+      }
+      raw.copy(
+        id = raw.id.trim().ifBlank { "notif-${System.currentTimeMillis()}" },
+        appName = appName,
+        summary = summary,
+        body = body,
+        replacesId = raw.replacesId.coerceAtLeast(0L),
+        urgency = urgency,
+        timestamp = raw.timestamp.coerceAtLeast(0L),
+      )
+    }.getOrNull()
+  }
+
+  fun parseNotificationEventJson(raw: String): NotificationEventDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseNotificationEvent(el)
   }.getOrNull()
 
   fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {
