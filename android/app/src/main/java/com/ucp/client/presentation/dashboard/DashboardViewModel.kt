@@ -11,6 +11,7 @@ import com.ucp.client.domain.model.DisplayState
 import com.ucp.client.domain.model.FanMode
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.MediaState
+import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.VolumeState
 import com.ucp.client.domain.repository.AppsRepository
@@ -20,7 +21,9 @@ import com.ucp.client.domain.repository.ConnectionRepository
 import com.ucp.client.domain.repository.DisplayRepository
 import com.ucp.client.domain.repository.MacroRepository
 import com.ucp.client.domain.repository.MediaRepository
+import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PowerRepository
+import com.ucp.client.domain.repository.PreferencesRepository
 import com.ucp.client.domain.usecase.DisconnectHostUseCase
 import com.ucp.client.domain.usecase.GetAppIconUseCase
 import com.ucp.client.domain.usecase.GetAppsUseCase
@@ -40,6 +43,8 @@ import com.ucp.client.domain.usecase.RefreshVolumeUseCase
 import com.ucp.client.domain.usecase.SelectMediaPlayerUseCase
 import com.ucp.client.domain.usecase.SendMacroUseCase
 import com.ucp.client.domain.usecase.SetFanModeUseCase
+import com.ucp.client.domain.usecase.SetNightLightUseCase
+import com.ucp.client.domain.usecase.SetPowerProfileUseCase
 import com.ucp.client.domain.usecase.SetVolumeUseCase
 import com.ucp.client.domain.usecase.ToggleMediaPlayPauseUseCase
 import com.ucp.client.domain.usecase.ToggleMicMuteUseCase
@@ -70,6 +75,8 @@ class DashboardViewModel @Inject constructor(
   private val powerRepository: PowerRepository,
   private val audioRepository: AudioRepository,
   private val appsRepository: AppsRepository,
+  private val notificationMirrorRepository: NotificationMirrorRepository,
+  private val preferencesRepository: PreferencesRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -87,7 +94,9 @@ class DashboardViewModel @Inject constructor(
   private val getBatteryStateUseCase: GetBatteryStateUseCase,
   private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
   private val getPowerStateUseCase: GetPowerStateUseCase,
+  private val setPowerProfileUseCase: SetPowerProfileUseCase,
   private val setFanModeUseCase: SetFanModeUseCase,
+  private val setNightLightUseCase: SetNightLightUseCase,
   private val getAudioStateUseCase: GetAudioStateUseCase,
   private val toggleMicMuteUseCase: ToggleMicMuteUseCase,
   private val getAppsUseCase: GetAppsUseCase,
@@ -107,9 +116,17 @@ class DashboardViewModel @Inject constructor(
       powerState = powerRepository.powerState.value,
       audioState = audioRepository.audioState.value,
       appsCatalog = appsRepository.appsCatalog.value,
+      notificationHistory = notificationMirrorRepository.history.value,
+      hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
     ),
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
+  val pendingOpenNotificationHistory: StateFlow<Boolean> =
+    notificationMirrorRepository.pendingOpenHistorySheet
+
+  fun consumeOpenNotificationHistoryRequest() {
+    notificationMirrorRepository.consumeOpenHistorySheetRequest()
+  }
 
   private val bannerController = InAppBannerController(viewModelScope) { banner ->
     _uiState.update { current ->
@@ -184,6 +201,8 @@ class DashboardViewModel @Inject constructor(
             selectedBatteryDeviceId = if (state is ConnectionState.Connected) current.selectedBatteryDeviceId else null,
             isRefreshingBattery = if (state is ConnectionState.Connected) current.isRefreshingBattery else false,
             isTogglingFan = if (state is ConnectionState.Connected) current.isTogglingFan else false,
+            isCyclingPowerProfile = if (state is ConnectionState.Connected) current.isCyclingPowerProfile else false,
+            isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
@@ -287,6 +306,31 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       powerRepository.powerState.collect { remotePower ->
         _uiState.update { it.copy(powerState = remotePower) }
+      }
+    }
+
+    viewModelScope.launch {
+      preferencesRepository.preferences.collect { prefs ->
+        _uiState.update { current ->
+          current.copy(
+            keepScreenAwake = prefs.keepScreenAwake,
+            keepScreenAwakeMinBatteryPercent = prefs.keepScreenAwakeMinBatteryPercent,
+            notificationsEnabled = prefs.notificationsEnabled,
+            mutedNotificationApps = prefs.mutedNotificationApps,
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      notificationMirrorRepository.history.collect { items ->
+        _uiState.update { it.copy(notificationHistory = items) }
+      }
+    }
+
+    viewModelScope.launch {
+      notificationMirrorRepository.hasUnread.collect { unread ->
+        _uiState.update { it.copy(hasUnreadNotifications = unread) }
       }
     }
   }
@@ -404,6 +448,112 @@ class DashboardViewModel @Inject constructor(
         }
       } finally {
         _uiState.update { it.copy(isTogglingFan = false) }
+      }
+    }
+  }
+
+  fun setKeepScreenAwake(enabled: Boolean) {
+    _uiState.update { it.copy(keepScreenAwake = enabled) }
+    viewModelScope.launch {
+      preferencesRepository.setKeepScreenAwake(enabled)
+    }
+  }
+
+  fun setKeepScreenAwakeMinBatteryPercent(percent: Int) {
+    _uiState.update { it.copy(keepScreenAwakeMinBatteryPercent = percent) }
+    viewModelScope.launch {
+      preferencesRepository.setKeepScreenAwakeMinBatteryPercent(percent)
+    }
+  }
+
+  fun setNotificationsEnabled(enabled: Boolean) {
+    _uiState.update { it.copy(notificationsEnabled = enabled) }
+    viewModelScope.launch {
+      preferencesRepository.setNotificationsEnabled(enabled)
+    }
+  }
+
+  fun muteNotificationApp(appName: String) {
+    val clean = appName.trim()
+    if (clean.isEmpty()) return
+    notificationMirrorRepository.removeAppFromHistory(clean)
+    viewModelScope.launch {
+      preferencesRepository.setNotificationAppMuted(clean, true)
+      bannerController.show(
+        message = "Muted $clean notifications",
+        severity = BannerSeverity.INFO,
+      )
+    }
+  }
+
+  fun unmuteNotificationApp(appName: String) {
+    val clean = appName.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch {
+      preferencesRepository.setNotificationAppMuted(clean, false)
+      bannerController.show(
+        message = "Unmuted $clean notifications",
+        severity = BannerSeverity.INFO,
+      )
+    }
+  }
+
+  fun markNotificationsRead() {
+    notificationMirrorRepository.markAllRead()
+  }
+
+  fun clearNotificationHistory() {
+    notificationMirrorRepository.clearHistory()
+  }
+
+  fun toggleNightLight() {
+    val current = _uiState.value
+    if (current.isTogglingNightLight) return
+    val nightLight = current.displayState.nightLight
+    if (!nightLight.supported) return
+    val nextEnabled = !(nightLight.enabled || nightLight.active)
+    viewModelScope.launch {
+      _uiState.update { it.copy(isTogglingNightLight = true) }
+      try {
+        val res = setNightLightUseCase(enabled = nextEnabled)
+        if (res.success) {
+          bannerController.show(
+            message = if (nextEnabled) "Night Light enabled" else "Night Light disabled",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle Night Light" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        _uiState.update { it.copy(isTogglingNightLight = false) }
+      }
+    }
+  }
+
+  fun cyclePowerProfile() {
+    val current = _uiState.value
+    if (current.isCyclingPowerProfile) return
+    val nextProfile = nextPowerProfile(current.powerState) ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isCyclingPowerProfile = true) }
+      try {
+        val res = setPowerProfileUseCase(nextProfile)
+        if (res.success) {
+          bannerController.show(
+            message = "Power profile: ${nextProfile.label}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to switch power profile" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        _uiState.update { it.copy(isCyclingPowerProfile = false) }
       }
     }
   }
@@ -1148,5 +1298,23 @@ class DashboardViewModel @Inject constructor(
     const val MEDIA_SEEK_DEBOUNCE_MS = 380L
     const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
     const val TILE_REORDER_DEBOUNCE_MS = 120L
+
+    private val PROFILE_CYCLE_ORDER = listOf(
+      PowerProfile.POWER_SAVER,
+      PowerProfile.BALANCED,
+      PowerProfile.PERFORMANCE,
+    )
+
+    fun nextPowerProfile(powerState: PowerState): PowerProfile? {
+      if (!powerState.profileAvailable) return null
+      val orderedAvailable = PROFILE_CYCLE_ORDER.filter { it in powerState.availableProfiles }
+      if (orderedAvailable.size < 2) return null
+      val currentIndex = orderedAvailable.indexOf(powerState.activeProfile)
+      return if (currentIndex < 0) {
+        orderedAvailable.first()
+      } else {
+        orderedAvailable[(currentIndex + 1) % orderedAvailable.size]
+      }
+    }
   }
 }

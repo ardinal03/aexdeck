@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -158,13 +157,11 @@ func executeMacroWithServices(
 
 	switch strings.TrimSpace(action) {
 	case "lock_screen":
-		cmd := exec.CommandContext(ctx, "loginctl", "lock-sessions")
-		output, err := cmd.CombinedOutput()
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("macro action timed out")
-		}
-		if err != nil {
-			return "", fmt.Errorf("macro action failed: %w: %s", err, strings.TrimSpace(string(output)))
+		if err := lockScreen(ctx); err != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("macro action timed out")
+			}
+			return "", fmt.Errorf("macro action failed: %w", err)
 		}
 		return fmt.Sprintf("Executed allowlisted action %s", action), nil
 

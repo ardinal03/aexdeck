@@ -103,6 +103,14 @@ func TestProtocolGoldenContract(t *testing.T) {
 	if !pwr.Available || pwr.ActiveProfile != "balanced" || len(pwr.Fan.Fans) != 1 || pwr.Fan.Fans[0].RPM != 2400 || len(pwr.Thermal.Sensors) != 1 {
 		t.Fatalf("unexpected power_state: %+v", pwr)
 	}
+	if pwr.Resources == nil || !pwr.Resources.Available || pwr.Resources.CPUPercent == nil || *pwr.Resources.CPUPercent != 24.5 || pwr.Resources.UptimeSec != 14400 || len(pwr.Resources.Disks) != 2 || pwr.Resources.Disks[1].Mount != "/data" {
+		t.Fatalf("unexpected power_state.resources: %+v", pwr.Resources)
+	}
+
+	notif := decodeEnvelope[NotificationEventPayload](t, fixtures, "notification_event", TypeNotificationEvent)
+	if notif.ID == "" || notif.AppName != "Slack" || notif.ReplacesID != 42 || notif.Urgency != "normal" || notif.Timestamp != 1765000030 {
+		t.Fatalf("unexpected notification_event: %+v", notif)
+	}
 
 	var apps AppsCatalogPayload
 	if err := json.Unmarshal(fixtures["apps_catalog"], &apps); err != nil {

@@ -15,9 +15,10 @@ const (
 	TypeMediaState    = "media_state"
 	TypeDisplayState  = "display_state"
 	TypeBatteryState  = "battery_state"
-	TypeAudioState    = "audio_state"
-	TypePowerState    = "power_state"
-	TypeDisconnect    = "disconnect"
+	TypeAudioState        = "audio_state"
+	TypePowerState        = "power_state"
+	TypeNotificationEvent = "notification_event"
+	TypeDisconnect        = "disconnect"
 )
 
 const (
@@ -326,13 +327,48 @@ type ThermalStatePayload struct {
 	Sensors   []ThermalSensorPayload `json:"sensors"`
 }
 
+type DiskUsagePayload struct {
+	Mount      string  `json:"mount"`
+	UsedBytes  uint64  `json:"used_bytes"`
+	TotalBytes uint64  `json:"total_bytes"`
+	Percent    float64 `json:"percent"`
+}
+
+type SystemResourcesPayload struct {
+	Available        bool               `json:"available"`
+	CPUPercent       *float64           `json:"cpu_percent,omitempty"`
+	MemoryUsedBytes  uint64             `json:"memory_used_bytes"`
+	MemoryTotalBytes uint64             `json:"memory_total_bytes"`
+	MemoryPercent    float64            `json:"memory_percent"`
+	SwapUsedBytes    uint64             `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes   uint64             `json:"swap_total_bytes,omitempty"`
+	DiskUsedBytes    uint64             `json:"disk_used_bytes"`
+	DiskTotalBytes   uint64             `json:"disk_total_bytes"`
+	DiskPercent      float64            `json:"disk_percent"`
+	Disks            []DiskUsagePayload `json:"disks,omitempty"`
+	NetRxBytesPerSec *uint64            `json:"net_rx_bytes_per_sec,omitempty"`
+	NetTxBytesPerSec *uint64            `json:"net_tx_bytes_per_sec,omitempty"`
+	UptimeSec        uint64             `json:"uptime_sec"`
+}
+
 type PowerStatePayload struct {
-	Available           bool                `json:"available"`
-	ProfileAvailable    bool                `json:"profile_available"`
-	ActiveProfile       string              `json:"active_profile,omitempty"`
-	AvailableProfiles   []string            `json:"available_profiles"`
-	PerformanceDegraded string              `json:"performance_degraded,omitempty"`
-	Actions             PowerActionsPayload `json:"actions"`
-	Fan                 FanStatePayload     `json:"fan"`
-	Thermal             ThermalStatePayload `json:"thermal"`
+	Available           bool                    `json:"available"`
+	ProfileAvailable    bool                    `json:"profile_available"`
+	ActiveProfile       string                  `json:"active_profile,omitempty"`
+	AvailableProfiles   []string                `json:"available_profiles"`
+	PerformanceDegraded string                  `json:"performance_degraded,omitempty"`
+	Actions             PowerActionsPayload     `json:"actions"`
+	Fan                 FanStatePayload         `json:"fan"`
+	Thermal             ThermalStatePayload     `json:"thermal"`
+	Resources           *SystemResourcesPayload `json:"resources,omitempty"`
+}
+
+type NotificationEventPayload struct {
+	ID         string `json:"id"`
+	AppName    string `json:"app_name"`
+	Summary    string `json:"summary"`
+	Body       string `json:"body,omitempty"`
+	ReplacesID uint32 `json:"replaces_id,omitempty"`
+	Urgency    string `json:"urgency,omitempty"`
+	Timestamp  int64  `json:"timestamp"`
 }

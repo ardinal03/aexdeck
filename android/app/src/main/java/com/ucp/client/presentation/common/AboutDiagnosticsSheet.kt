@@ -5,21 +5,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -29,8 +38,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +51,10 @@ import androidx.compose.ui.unit.dp
 import com.ucp.client.BuildConfig
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.ConnectionState
+import com.ucp.client.domain.model.DeviceBatterySnapshot
 import com.ucp.client.domain.model.DeviceIdentity
+import com.ucp.client.domain.model.KeepScreenAwakePolicy
+import com.ucp.client.domain.model.KeepScreenAwakeState
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
 
@@ -213,6 +229,306 @@ private fun DiagnosticRow(
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsDiagnosticsSheet(
+  snapshot: DiagnosticSnapshot,
+  keepScreenAwake: Boolean,
+  keepScreenAwakeMinBatteryPercent: Int,
+  notificationsEnabled: Boolean,
+  mutedNotificationAppsCount: Int,
+  onToggleKeepScreenAwake: (Boolean) -> Unit,
+  onSelectKeepScreenAwakeMinBattery: (Int) -> Unit,
+  onToggleNotificationsEnabled: (Boolean) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val batterySnapshot by rememberDeviceBatterySnapshot()
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = UcpColors.SlateSurface,
+    contentColor = UcpColors.TextPrimary,
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .navigationBarsPadding()
+        .padding(horizontal = 24.dp)
+        .padding(bottom = 28.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Text(
+        text = "Settings & Diagnostics",
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        color = UcpColors.TextPrimary,
+      )
+      ClientPreferencesCard(
+        isConnected = snapshot.connectionState is ConnectionState.Connected,
+        keepScreenAwake = keepScreenAwake,
+        minBatteryPercent = keepScreenAwakeMinBatteryPercent,
+        notificationsEnabled = notificationsEnabled,
+        mutedNotificationAppsCount = mutedNotificationAppsCount,
+        batterySnapshot = batterySnapshot,
+        onToggleKeepScreenAwake = onToggleKeepScreenAwake,
+        onSelectMinBattery = onSelectKeepScreenAwakeMinBattery,
+        onToggleNotificationsEnabled = onToggleNotificationsEnabled,
+      )
+      AboutDiagnosticsCard(snapshot = snapshot)
+    }
+  }
+}
+
+@Composable
+private fun ClientPreferencesCard(
+  isConnected: Boolean,
+  keepScreenAwake: Boolean,
+  minBatteryPercent: Int,
+  notificationsEnabled: Boolean,
+  mutedNotificationAppsCount: Int,
+  batterySnapshot: DeviceBatterySnapshot,
+  onToggleKeepScreenAwake: (Boolean) -> Unit,
+  onSelectMinBattery: (Int) -> Unit,
+  onToggleNotificationsEnabled: (Boolean) -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
+  val status = KeepScreenAwakePolicy.statusSummary(
+    enabled = keepScreenAwake,
+    isConnected = isConnected,
+    batteryPercent = batterySnapshot.percent,
+    isCharging = batterySnapshot.isCharging,
+    minBatteryPercent = minBatteryPercent,
+  )
+  val statusColor = when (status.state) {
+    KeepScreenAwakeState.ACTIVE -> UcpColors.EmeraldConnected
+    KeepScreenAwakeState.PAUSED -> UcpColors.AmberPending
+    KeepScreenAwakeState.INACTIVE -> UcpColors.TextMuted
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(16.dp))
+      .background(UcpColors.SlateBg)
+      .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(16.dp))
+      .padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Text(
+      text = "CLIENT PREFERENCES",
+      style = MaterialTheme.typography.labelSmall,
+      color = UcpColors.TextMuted,
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(
+            if (keepScreenAwake) {
+              UcpColors.UbuntuOrange.copy(alpha = 0.16f)
+            } else {
+              UcpColors.SlateSurface
+            },
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.LightMode,
+          contentDescription = null,
+          tint = if (keepScreenAwake) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = "Keep Screen Awake",
+          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+        )
+        Text(
+          text = "Stay awake while connected, unless phone battery is low",
+          style = MaterialTheme.typography.bodySmall,
+          color = UcpColors.TextSecondary,
+        )
+      }
+
+      Switch(
+        checked = keepScreenAwake,
+        onCheckedChange = { enabled ->
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onToggleKeepScreenAwake(enabled)
+        },
+        colors = SwitchDefaults.colors(
+          checkedThumbColor = Color.White,
+          checkedTrackColor = UcpColors.UbuntuOrange,
+          uncheckedThumbColor = UcpColors.TextSecondary,
+          uncheckedTrackColor = UcpColors.SlateSurface,
+          uncheckedBorderColor = UcpColors.SlateBorder,
+        ),
+      )
+    }
+
+    // Live status pill
+    Row(
+      modifier = Modifier
+        .clip(CircleShape)
+        .background(statusColor.copy(alpha = 0.14f))
+        .border(1.dp, statusColor.copy(alpha = 0.32f), CircleShape)
+        .padding(horizontal = 10.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(7.dp)
+          .clip(CircleShape)
+          .background(statusColor),
+      )
+      Text(
+        text = status.label,
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+        fontFamily = UbuntuMonoFontFamily,
+        color = statusColor,
+      )
+    }
+
+    // Battery threshold preset chips
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .alpha(if (keepScreenAwake) 1f else 0.45f),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Text(
+        text = "Minimum Phone Battery (ignored while charging)",
+        style = MaterialTheme.typography.labelSmall,
+        color = UcpColors.TextSecondary,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        KeepScreenAwakePolicy.PRESET_MIN_BATTERY_PERCENTS.forEach { preset ->
+          val selected = KeepScreenAwakePolicy.sanitizeMinBatteryPercent(minBatteryPercent) == preset
+          val chipBg = if (selected) {
+            UcpColors.UbuntuOrange.copy(alpha = 0.2f)
+          } else {
+            UcpColors.SlateSurface
+          }
+          val chipBorder = if (selected) {
+            UcpColors.UbuntuCoral.copy(alpha = 0.65f)
+          } else {
+            UcpColors.SlateBorder
+          }
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(10.dp))
+              .background(chipBg)
+              .border(1.dp, chipBorder, RoundedCornerShape(10.dp))
+              .clickable(enabled = keepScreenAwake) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectMinBattery(preset)
+              }
+              .padding(vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = KeepScreenAwakePolicy.presetLabel(preset),
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+              ),
+              fontFamily = if (preset > 0) UbuntuMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
+              color = if (selected) UcpColors.UbuntuCoral else UcpColors.TextSecondary,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(color = UcpColors.SlateBorder.copy(alpha = 0.7f))
+
+    // Mirror Desktop Notifications toggle
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(
+            if (notificationsEnabled) {
+              UcpColors.AccentSky.copy(alpha = 0.16f)
+            } else {
+              UcpColors.SlateSurface
+            },
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = if (notificationsEnabled) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+          contentDescription = null,
+          tint = if (notificationsEnabled) UcpColors.AccentSky else UcpColors.TextMuted,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = "Mirror Desktop Notifications",
+          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = UcpColors.TextPrimary,
+        )
+        val notifSubtitle = when {
+          !notificationsEnabled -> "Paused · desktop alerts hidden"
+          mutedNotificationAppsCount > 0 ->
+            "Forward Ubuntu alerts · $mutedNotificationAppsCount app${if (mutedNotificationAppsCount == 1) "" else "s"} muted"
+          else -> "Forward Ubuntu alerts to Android"
+        }
+        Text(
+          text = notifSubtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = UcpColors.TextSecondary,
+        )
+      }
+
+      Switch(
+        checked = notificationsEnabled,
+        onCheckedChange = { enabled ->
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onToggleNotificationsEnabled(enabled)
+        },
+        colors = SwitchDefaults.colors(
+          checkedThumbColor = Color.White,
+          checkedTrackColor = UcpColors.UbuntuOrange,
+          uncheckedThumbColor = UcpColors.TextSecondary,
+          uncheckedTrackColor = UcpColors.SlateSurface,
+          uncheckedBorderColor = UcpColors.SlateBorder,
+        ),
+      )
+    }
   }
 }
 

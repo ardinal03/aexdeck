@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -76,6 +77,7 @@ import com.ucp.client.domain.model.PowerActionsCapabilities
 import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
 import com.ucp.client.domain.model.SystemPowerAction
+import com.ucp.client.domain.model.SystemResourcesState
 import com.ucp.client.domain.model.ThermalSensor
 import com.ucp.client.domain.model.ThermalState
 import com.ucp.client.presentation.common.UcpFloatingBannerHost
@@ -205,6 +207,10 @@ fun PowerScreen(
                   .padding(start = 8.dp, end = 18.dp, top = 4.dp, bottom = 72.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
               ) {
+                val resources = state.powerState.resources
+                if (resources != null && resources.available) {
+                  SystemResourcesCard(resources = resources)
+                }
                 BatteriesSectionCard(
                   batteryState = state.batteryState,
                   focusedDeviceId = state.focusedBatteryDeviceId,
@@ -239,6 +245,10 @@ fun PowerScreen(
                   isTogglingFan = state.isTogglingFan,
                   onSelectFanMode = viewModel::setFanMode,
                 )
+              }
+              val resources = state.powerState.resources
+              if (resources != null && resources.available) {
+                SystemResourcesCard(resources = resources)
               }
               SystemPowerActionsCard(
                 actions = state.powerState.actions,
@@ -1083,4 +1093,260 @@ private fun PowerActionConfirmationDialog(
       }
     },
   )
+}
+
+internal fun formatResourceBytes(bytes: Long): String {
+  val safe = bytes.coerceAtLeast(0L).toDouble()
+  val kib = 1024.0
+  val mib = kib * 1024.0
+  val gib = mib * 1024.0
+  val tib = gib * 1024.0
+  return when {
+    safe >= tib -> String.format(Locale.US, "%.1f TiB", safe / tib)
+    safe >= gib -> String.format(Locale.US, "%.1f GiB", safe / gib)
+    safe >= mib -> String.format(Locale.US, "%.0f MiB", safe / mib)
+    safe >= kib -> String.format(Locale.US, "%.0f KiB", safe / kib)
+    else -> "${bytes.coerceAtLeast(0L)} B"
+  }
+}
+
+internal fun formatNetworkSpeed(bytesPerSec: Long?): String {
+  if (bytesPerSec == null) return "--"
+  val safe = bytesPerSec.coerceAtLeast(0L).toDouble()
+  val kb = 1024.0
+  val mb = kb * 1024.0
+  val gb = mb * 1024.0
+  return when {
+    safe >= gb -> String.format(Locale.US, "%.1f GB/s", safe / gb)
+    safe >= mb -> String.format(Locale.US, "%.1f MB/s", safe / mb)
+    safe >= kb -> String.format(Locale.US, "%.0f KB/s", safe / kb)
+    else -> "${bytesPerSec.coerceAtLeast(0L)} B/s"
+  }
+}
+
+internal fun formatSystemUptime(seconds: Long): String {
+  val safe = seconds.coerceAtLeast(0L)
+  if (safe < 60L) return "Up <1m"
+  val totalMinutes = safe / 60L
+  val days = totalMinutes / (60L * 24L)
+  val hours = (totalMinutes % (60L * 24L)) / 60L
+  val minutes = totalMinutes % 60L
+  return when {
+    days > 0L && hours > 0L -> "Up ${days}d ${hours}h"
+    days > 0L -> "Up ${days}d"
+    hours > 0L && minutes > 0L -> "Up ${hours}h ${minutes}m"
+    hours > 0L -> "Up ${hours}h"
+    else -> "Up ${minutes}m"
+  }
+}
+
+private fun resourceLoadColor(percent: Double?): Color = when {
+  percent == null -> UcpColors.TextMuted
+  percent >= 88.0 -> UcpColors.RoseError
+  percent >= 70.0 -> UcpColors.AmberPending
+  else -> UcpColors.EmeraldConnected
+}
+
+@Composable
+private fun SystemResourcesCard(
+  resources: SystemResourcesState,
+) {
+  val shape = RoundedCornerShape(22.dp)
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .ucpGlassSurface(
+        shape = shape,
+        surfaceAlpha = 0.72f,
+      )
+      .padding(horizontal = 16.dp, vertical = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    // Header: Title + Uptime pill
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(UcpColors.AccentSky.copy(alpha = 0.16f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Memory,
+            contentDescription = null,
+            tint = UcpColors.AccentSky,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        Text(
+          text = "SYSTEM RESOURCES",
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+          ),
+          color = UcpColors.TextMuted,
+        )
+      }
+
+      if (resources.uptimeSec > 0L) {
+        Box(
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(UcpColors.SlateBg.copy(alpha = 0.78f))
+            .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        ) {
+          Text(
+            text = formatSystemUptime(resources.uptimeSec),
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = UbuntuMonoFontFamily,
+            color = UcpColors.TextSecondary,
+          )
+        }
+      }
+    }
+
+    // CPU
+    ResourceProgressRow(
+      label = "CPU",
+      detail = resources.cpuPercent?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--",
+      fraction = resources.cpuPercent?.let { (it / 100.0).toFloat().coerceIn(0f, 1f) },
+      barColor = resourceLoadColor(resources.cpuPercent),
+    )
+
+    // RAM
+    if (resources.memoryTotalBytes > 0L) {
+      val memPct = resources.memoryPercent
+      ResourceProgressRow(
+        label = "RAM",
+        detail = "${formatResourceBytes(resources.memoryUsedBytes)} / ${formatResourceBytes(resources.memoryTotalBytes)} · ${memPct.toInt()}%",
+        fraction = (memPct / 100.0).toFloat().coerceIn(0f, 1f),
+        barColor = resourceLoadColor(memPct),
+      )
+    }
+
+    // Swap (only shown when swap is actively used)
+    if (resources.swapTotalBytes > 0L && resources.swapUsedBytes > 0L) {
+      val swapPct = resources.swapPercent
+      ResourceProgressRow(
+        label = "Swap",
+        detail = "${formatResourceBytes(resources.swapUsedBytes)} / ${formatResourceBytes(resources.swapTotalBytes)} · ${swapPct.toInt()}%",
+        fraction = (swapPct / 100.0).toFloat().coerceIn(0f, 1f),
+        barColor = resourceLoadColor(swapPct),
+      )
+    }
+
+    // Disks (per physical mount from /proc/mounts, fallback to single Disk /)
+    if (resources.disks.isNotEmpty()) {
+      resources.disks.forEach { disk ->
+        val diskPct = disk.percent
+        ResourceProgressRow(
+          label = "Disk ${disk.mount}",
+          detail = "${formatResourceBytes(disk.usedBytes)} / ${formatResourceBytes(disk.totalBytes)} · ${diskPct.toInt()}%",
+          fraction = (diskPct / 100.0).toFloat().coerceIn(0f, 1f),
+          barColor = resourceLoadColor(diskPct),
+        )
+      }
+    } else if (resources.diskTotalBytes > 0L) {
+      val diskPct = resources.diskPercent
+      ResourceProgressRow(
+        label = "Disk /",
+        detail = "${formatResourceBytes(resources.diskUsedBytes)} / ${formatResourceBytes(resources.diskTotalBytes)} · ${diskPct.toInt()}%",
+        fraction = (diskPct / 100.0).toFloat().coerceIn(0f, 1f),
+        barColor = resourceLoadColor(diskPct),
+      )
+    }
+
+    // Live Network Speed row
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(UcpColors.SlateBg.copy(alpha = 0.72f))
+        .border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp))
+        .padding(horizontal = 12.dp, vertical = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "Network",
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = UcpColors.TextSecondary,
+      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          text = "↓ ${formatNetworkSpeed(resources.netRxBytesPerSec)}",
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+          fontFamily = UbuntuMonoFontFamily,
+          color = if (resources.netRxBytesPerSec != null) UcpColors.EmeraldConnected else UcpColors.TextMuted,
+        )
+        Text(
+          text = "↑ ${formatNetworkSpeed(resources.netTxBytesPerSec)}",
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+          fontFamily = UbuntuMonoFontFamily,
+          color = if (resources.netTxBytesPerSec != null) UcpColors.UbuntuCoral else UcpColors.TextMuted,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ResourceProgressRow(
+  label: String,
+  detail: String,
+  fraction: Float?,
+  barColor: Color,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = UcpColors.TextPrimary,
+      )
+      Text(
+        text = detail,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+        fontFamily = UbuntuMonoFontFamily,
+        color = if (fraction != null) UcpColors.TextPrimary else UcpColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(5.dp)
+        .clip(CircleShape)
+        .background(UcpColors.SlateBg.copy(alpha = 0.85f)),
+    ) {
+      if (fraction != null) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(fraction = fraction.coerceAtLeast(0.03f))
+            .fillMaxHeight()
+            .clip(CircleShape)
+            .background(barColor),
+        )
+      }
+    }
+  }
 }

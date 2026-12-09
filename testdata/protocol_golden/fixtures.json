@@ -241,7 +241,48 @@
             "source": "coretemp"
           }
         ]
+      },
+      "resources": {
+        "available": true,
+        "cpu_percent": 24.5,
+        "memory_used_bytes": 8589934592,
+        "memory_total_bytes": 17179869184,
+        "memory_percent": 50.0,
+        "swap_used_bytes": 1073741824,
+        "swap_total_bytes": 4294967296,
+        "disk_used_bytes": 128849018880,
+        "disk_total_bytes": 536870912000,
+        "disk_percent": 24.0,
+        "disks": [
+          {
+            "mount": "/",
+            "used_bytes": 96636764160,
+            "total_bytes": 491773755392,
+            "percent": 19.6
+          },
+          {
+            "mount": "/data",
+            "used_bytes": 7838315315,
+            "total_bytes": 503584915456,
+            "percent": 1.6
+          }
+        ],
+        "net_rx_bytes_per_sec": 1250000,
+        "net_tx_bytes_per_sec": 320000,
+        "uptime_sec": 14400
       }
+    }
+  },
+  "notification_event": {
+    "type": "notification_event",
+    "payload": {
+      "id": "notif-1765000030000-1",
+      "app_name": "Slack",
+      "summary": "New message from Alice",
+      "body": "Build v1.2.0 is ready to test",
+      "replaces_id": 42,
+      "urgency": "normal",
+      "timestamp": 1765000030
     }
   },
   "apps_catalog": {

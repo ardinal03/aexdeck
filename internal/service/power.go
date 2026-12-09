@@ -63,10 +63,11 @@ type HwmonBackend interface {
 // PowerController manages Ubuntu power profiles, fan Auto/Max control,
 // live CPU/GPU thermal readings, and confirmed suspend/restart/shutdown actions.
 type PowerController struct {
-	mu              sync.Mutex
-	powerBackend    PowerBackend
-	hwmonBackend    HwmonBackend
-	onChange        func(transport.PowerStatePayload)
+	mu               sync.Mutex
+	powerBackend     PowerBackend
+	hwmonBackend     HwmonBackend
+	resourcesBackend SystemResourcesBackend
+	onChange         func(transport.PowerStatePayload)
 	actionDelay     time.Duration
 	synced          bool
 	syncSeq         uint64
@@ -88,6 +89,13 @@ func NewPowerController(
 		actionDelay:  powerActionFlushWait,
 		currentState: defaultPowerState(),
 	}
+}
+
+// SetResourcesBackend attaches an optional kernel resource telemetry reader.
+func (c *PowerController) SetResourcesBackend(backend SystemResourcesBackend) {
+	c.mu.Lock()
+	c.resourcesBackend = backend
+	c.mu.Unlock()
 }
 
 func defaultPowerState() transport.PowerStatePayload {
@@ -353,9 +361,17 @@ func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport
 		state.Thermal = normalizeThermalState(c.hwmonBackend.ReadThermalState())
 	}
 
+	c.mu.Lock()
+	resBackend := c.resourcesBackend
+	c.mu.Unlock()
+	if resBackend != nil {
+		state.Resources = resBackend.ReadResources()
+	}
+
 	state.Available = state.ProfileAvailable ||
 		state.Actions.CanSuspend || state.Actions.CanRestart || state.Actions.CanShutdown ||
-		state.Fan.Supported || len(state.Fan.Fans) > 0 || state.Thermal.Available
+		state.Fan.Supported || len(state.Fan.Fans) > 0 || state.Thermal.Available ||
+		(state.Resources != nil && state.Resources.Available)
 
 	c.mu.Lock()
 	if gen < c.appliedSeq {
@@ -433,7 +449,68 @@ func clonePowerState(in transport.PowerStatePayload) transport.PowerStatePayload
 	out.AvailableProfiles = append([]string{}, in.AvailableProfiles...)
 	out.Fan.Fans = append([]transport.FanReadingPayload{}, in.Fan.Fans...)
 	out.Thermal.Sensors = append([]transport.ThermalSensorPayload{}, in.Thermal.Sensors...)
+	if in.Resources != nil {
+		resCopy := *in.Resources
+		if in.Resources.CPUPercent != nil {
+			v := *in.Resources.CPUPercent
+			resCopy.CPUPercent = &v
+		}
+		if in.Resources.NetRxBytesPerSec != nil {
+			v := *in.Resources.NetRxBytesPerSec
+			resCopy.NetRxBytesPerSec = &v
+		}
+		if in.Resources.NetTxBytesPerSec != nil {
+			v := *in.Resources.NetTxBytesPerSec
+			resCopy.NetTxBytesPerSec = &v
+		}
+		if len(in.Resources.Disks) > 0 {
+			resCopy.Disks = append([]transport.DiskUsagePayload{}, in.Resources.Disks...)
+		}
+		out.Resources = &resCopy
+	}
 	return out
+}
+
+func systemResourcesEqual(a, b *transport.SystemResourcesPayload) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Available != b.Available ||
+		a.MemoryUsedBytes != b.MemoryUsedBytes ||
+		a.MemoryTotalBytes != b.MemoryTotalBytes ||
+		a.MemoryPercent != b.MemoryPercent ||
+		a.SwapUsedBytes != b.SwapUsedBytes ||
+		a.SwapTotalBytes != b.SwapTotalBytes ||
+		a.DiskUsedBytes != b.DiskUsedBytes ||
+		a.DiskTotalBytes != b.DiskTotalBytes ||
+		a.DiskPercent != b.DiskPercent ||
+		a.UptimeSec != b.UptimeSec {
+		return false
+	}
+	if (a.CPUPercent == nil) != (b.CPUPercent == nil) ||
+		(a.CPUPercent != nil && *a.CPUPercent != *b.CPUPercent) {
+		return false
+	}
+	if (a.NetRxBytesPerSec == nil) != (b.NetRxBytesPerSec == nil) ||
+		(a.NetRxBytesPerSec != nil && *a.NetRxBytesPerSec != *b.NetRxBytesPerSec) {
+		return false
+	}
+	if (a.NetTxBytesPerSec == nil) != (b.NetTxBytesPerSec == nil) ||
+		(a.NetTxBytesPerSec != nil && *a.NetTxBytesPerSec != *b.NetTxBytesPerSec) {
+		return false
+	}
+	if len(a.Disks) != len(b.Disks) {
+		return false
+	}
+	for i := range a.Disks {
+		if a.Disks[i] != b.Disks[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func powerStatesEqual(a, b transport.PowerStatePayload) bool {
@@ -447,7 +524,8 @@ func powerStatesEqual(a, b transport.PowerStatePayload) bool {
 		a.Fan.SetupRequired != b.Fan.SetupRequired ||
 		a.Fan.Mode != b.Fan.Mode ||
 		a.Fan.Driver != b.Fan.Driver ||
-		a.Thermal.Available != b.Thermal.Available {
+		a.Thermal.Available != b.Thermal.Available ||
+		!systemResourcesEqual(a.Resources, b.Resources) {
 		return false
 	}
 	if len(a.AvailableProfiles) != len(b.AvailableProfiles) {

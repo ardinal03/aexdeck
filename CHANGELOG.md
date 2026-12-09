@@ -4,6 +4,30 @@ All notable changes to **Ubuntu Control Panel** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses **Unified Semantic Versioning** across the Ubuntu Host daemon (`.deb`) and Android Client (`.apk`).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Desktop Notification Mirroring (`ucp-1` `notification_event`, Ubuntu → Android):**
+  - Added a dedicated private Session D-Bus monitor (`dbus.SessionBusPrivate()` + `BecomeMonitor` + `Eavesdrop`) watching both `org.freedesktop.Notifications.Notify` and `org.gtk.Notifications.AddNotification` with GNOME 2ms double-forward deduplication, self-loop filtering, GNOME Do Not Disturb (`show-banners`) respect, GNOME `"is ready"` / OSD noise filtering, HTML/Pango sanitization, length caps, and burst rate-limiting.
+  - Added native Android notification posting on a dedicated `Ubuntu Notifications` channel (`IMPORTANCE_DEFAULT`, grouped, `VISIBILITY_PRIVATE`), persistent DataStore Pause/Mute & per-app mute list, inline `Mute <App>` quick action right in the Android notification shade (`NotificationMuteActionReceiver`, `exported="false"`), TopBar Bell button with unread badge, and an in-memory 20-item **Notification History Sheet** with 1-tap unmute chips.
+- **Zero-Overhead System Resources Telemetry (`PowerScreen` + `PowerState.resources`):**
+  - Added direct `/proc` & `unix.Statfs` host telemetry (`internal/service/power_resources.go`, `< 0.2 ms/poll`, zero subprocess, strict zero-sleep) reporting delta CPU%, `MemTotal - MemAvailable` RAM & Swap, multi-disk physical mount usage (`/` & `/data` via `/proc/mounts`, cached 30s), physical-NIC live Network speed (`↓ / ↑`), and Uptime.
+  - Added the **`SYSTEM RESOURCES`** glass card in `PowerScreen` (Portrait below `Fan & Thermal`; Landscape top of Right Pane above `Batteries`) with `GiB`/`MiB` units matching Linux `free -h` / `df -h`, polled strictly while `PowerScreen` is visible.
+- **Battery-Aware Keep Screen Awake & Upgraded `Settings & Diagnostics` Sheet:**
+  - Added reactive `FLAG_KEEP_SCREEN_ON` control in `MainActivity` across all connected screens based on connection state, DataStore preference (default ON, `30%` minimum battery), and `Intent.ACTION_BATTERY_CHANGED` (level + charging override).
+  - Upgraded the Dashboard TopBar Info button to a **Settings (gear)** icon opening **Settings & Diagnostics** (Client Preferences with live status pill, `15% · 20% · 30% · 50% · Always` chips, and Mirror Desktop Notifications toggle above `AboutDiagnosticsCard`).
+- **Host Network Interface Monitoring (`internal/discovery` + `connmanager`):** Automatically detects local LAN/Wi-Fi interface handoffs and triggers reconnection/wake without manual intervention.
+
+### Changed
+- **Homepage Bento Layout & Quick Actions Strip Redesign (`DashboardScreen.kt`):**
+  - Balanced `Power & Battery` and an enriched per-monitor `Display` card into a symmetrical 2-column Bento row (`IntrinsicSize.Min` + `fillMaxHeight()`).
+  - Extracted Quick Actions into a full-width 4-slot strip (**`Lock` · `Mic` · `Fan` · `Night`** with automatic `Audio Studio`, in-place `Power Profile` cycle, and `Display` fallbacks), placed **below Media Player in Portrait** and **pinned at the top of the Right Pane above Pinned Apps in Landscape**, backed by structurally dynamic `PortraitDashboardHeaderSlot` index mapping for safe Pinned Apps drag-to-reorder.
+  - Compacted Dashboard TopBar Ping into a 36dp squircle and surfaced `DEV · <ip>:<port>` when connected to non-production ports, plus Dev/Prod port preference in `AppSessionViewModel` auto-reconnect.
+
+### Fixed
+- **`lock_screen` Polkit Admin Password Dialog (`internal/service/lock_screen.go`):** Replaced `loginctl lock-sessions` (plural, which triggered `auth_admin_keep`) with Session D-Bus `org.gnome.ScreenSaver.Lock` → `org.freedesktop.ScreenSaver.Lock` → current-user singular `logind` `LockSession` / `loginctl lock-session <id>` fallback.
+- **External Monitor DDC/CI Warning Flash (`internal/service/display.go`, `display_gamma.go`, `DisplayScreen.kt`):** Coalesced concurrent `DisplayController.Refresh` calls (singleflight), cached known no-DDC monitors already controlled by `mutter_gamma` for instant `< 5 ms` refreshes, ensured `mutter_gamma` probes run with a fresh bounded context if `ddcutil` exhausts the caller deadline, and suppressed transient amber DDC warnings while `DisplayScreen` is actively refreshing.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

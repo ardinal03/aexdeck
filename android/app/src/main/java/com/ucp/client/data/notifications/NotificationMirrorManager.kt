@@ -1,0 +1,288 @@
+package com.ucp.client.data.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.ucp.client.MainActivity
+import com.ucp.client.R
+import com.ucp.client.data.remote.UcpTlsClient
+import com.ucp.client.domain.model.AppPreferences
+import com.ucp.client.domain.model.DesktopNotification
+import com.ucp.client.domain.repository.NotificationMirrorRepository
+import com.ucp.client.domain.repository.PreferencesRepository
+import com.ucp.client.service.NotificationMuteActionReceiver
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicInteger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import timber.log.Timber
+
+interface DesktopNotificationPoster {
+  fun post(notification: DesktopNotification)
+  fun cancel(notificationId: Int)
+}
+
+@Singleton
+class AndroidDesktopNotificationPoster @Inject constructor(
+  @ApplicationContext private val context: Context,
+) : DesktopNotificationPoster {
+
+  private val nextId = AtomicInteger(NOTIFICATION_ID_MIN)
+
+  override fun post(notification: DesktopNotification) {
+    if (!canPostNotifications()) {
+      Timber.d("POST_NOTIFICATIONS denied; skipping native notification for %s", notification.appName)
+      return
+    }
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    ensureChannel(manager)
+
+    val notifId = resolveAndroidNotificationId(notification)
+    val openIntent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      putExtra(MainActivity.EXTRA_OPEN_NOTIFICATION_HISTORY, true)
+    }
+    val openPending = PendingIntent.getActivity(
+      context,
+      notifId,
+      openIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val muteIntent = Intent(context, NotificationMuteActionReceiver::class.java).apply {
+      action = NotificationMuteActionReceiver.ACTION_MUTE_APP
+      putExtra(NotificationMuteActionReceiver.EXTRA_APP_NAME, notification.appName)
+      putExtra(NotificationMuteActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+    }
+    val mutePending = PendingIntent.getBroadcast(
+      context,
+      notifId + MUTE_ACTION_REQUEST_OFFSET,
+      muteIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val title = notification.summary.ifBlank { notification.appName }
+    val body = notification.body
+    val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_ucp)
+      .setContentTitle("Ubuntu notification")
+      .setContentText("Unlock to view details")
+      .build()
+
+    val priority = when (notification.urgency) {
+      "critical" -> NotificationCompat.PRIORITY_HIGH
+      "low" -> NotificationCompat.PRIORITY_LOW
+      else -> NotificationCompat.PRIORITY_DEFAULT
+    }
+
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_ucp)
+      .setSubText(notification.appName)
+      .setContentTitle(title)
+      .setContentText(body.ifBlank { notification.appName })
+      .setAutoCancel(true)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(publicVersion)
+      .setPriority(priority)
+      .setGroup(GROUP_KEY)
+      .setContentIntent(openPending)
+      .addAction(0, "Mute ${notification.appName.take(18)}", mutePending)
+
+    if (body.length > 48) {
+      builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+    }
+    if (notification.timestampSec > 0L) {
+      builder.setWhen(notification.timestampSec * 1_000L)
+      builder.setShowWhen(true)
+    }
+
+    runCatching {
+      manager.notify(notifId, builder.build())
+      val summary = NotificationCompat.Builder(context, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_stat_ucp)
+        .setContentTitle("Ubuntu Notifications")
+        .setContentText("Desktop notifications mirrored from Ubuntu")
+        .setGroup(GROUP_KEY)
+        .setGroupSummary(true)
+        .setAutoCancel(true)
+        .setSilent(true)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setContentIntent(openPending)
+        .build()
+      manager.notify(SUMMARY_NOTIFICATION_ID, summary)
+    }.onFailure { err ->
+      Timber.w(err, "Failed to post mirrored desktop notification")
+    }
+  }
+
+  override fun cancel(notificationId: Int) {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    runCatching { manager.cancel(notificationId) }
+  }
+
+  private fun canPostNotifications(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  private fun ensureChannel(manager: NotificationManager) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val channel = NotificationChannel(
+      CHANNEL_ID,
+      "Ubuntu Notifications",
+      NotificationManager.IMPORTANCE_DEFAULT,
+    ).apply {
+      description = "Mirrored notifications from your Ubuntu desktop"
+    }
+    manager.createNotificationChannel(channel)
+  }
+
+  private fun resolveAndroidNotificationId(notification: DesktopNotification): Int {
+    if (notification.replacesId > 0L) {
+      val key = "${notification.appName.trim().lowercase()}:${notification.replacesId}"
+      val bucket = (key.hashCode() and 0x7fffffff) % NOTIFICATION_ID_SPAN
+      return NOTIFICATION_ID_MIN + bucket
+    }
+    val candidate = nextId.getAndIncrement()
+    if (candidate >= NOTIFICATION_ID_MAX) {
+      nextId.set(NOTIFICATION_ID_MIN)
+      return NOTIFICATION_ID_MIN
+    }
+    return candidate
+  }
+
+  companion object {
+    const val CHANNEL_ID = "ucp_ubuntu_notifications"
+    private const val GROUP_KEY = "com.ucp.client.UBUNTU_NOTIFICATIONS"
+    private const val SUMMARY_NOTIFICATION_ID = 5100
+    private const val NOTIFICATION_ID_MIN = 5200
+    private const val NOTIFICATION_ID_SPAN = 40_000
+    private const val NOTIFICATION_ID_MAX = NOTIFICATION_ID_MIN + NOTIFICATION_ID_SPAN
+    private const val MUTE_ACTION_REQUEST_OFFSET = 100_000
+  }
+}
+
+@Singleton
+class NotificationMirrorRepositoryImpl @Inject constructor(
+  private val tlsClient: UcpTlsClient,
+  private val preferencesRepository: PreferencesRepository,
+  private val poster: DesktopNotificationPoster,
+) : NotificationMirrorRepository {
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  private val _history = MutableStateFlow<List<DesktopNotification>>(emptyList())
+  override val history: StateFlow<List<DesktopNotification>> = _history.asStateFlow()
+
+  private val _hasUnread = MutableStateFlow(false)
+  override val hasUnread: StateFlow<Boolean> = _hasUnread.asStateFlow()
+
+  private val _pendingOpenHistorySheet = MutableStateFlow(false)
+  override val pendingOpenHistorySheet: StateFlow<Boolean> = _pendingOpenHistorySheet.asStateFlow()
+
+  @Volatile
+  private var latestPreferences: AppPreferences = AppPreferences()
+
+  init {
+    scope.launch {
+      preferencesRepository.preferences
+        .catch { emit(AppPreferences()) }
+        .collect { prefs ->
+          latestPreferences = prefs
+        }
+    }
+
+    scope.launch {
+      tlsClient.notificationEvents.collect { incoming ->
+        handleIncoming(incoming, latestPreferences)
+      }
+    }
+  }
+
+  internal fun handleIncoming(
+    incoming: DesktopNotification,
+    prefs: AppPreferences,
+  ): Boolean {
+    if (!prefs.notificationsEnabled) return false
+    if (isAppMuted(incoming.appName, prefs.mutedNotificationApps)) return false
+
+    _history.update { current ->
+      upsertNotificationHistory(current, incoming, MAX_HISTORY_ITEMS)
+    }
+    _hasUnread.value = true
+    poster.post(incoming)
+    return true
+  }
+
+  override fun markAllRead() {
+    _hasUnread.value = false
+  }
+
+  override fun clearHistory() {
+    _history.value = emptyList()
+    _hasUnread.value = false
+  }
+
+  override fun removeAppFromHistory(appName: String) {
+    val clean = appName.trim()
+    if (clean.isEmpty()) return
+    _history.update { list -> list.filterNot { it.appName.equals(clean, ignoreCase = true) } }
+  }
+
+  override fun clearForHostChange() {
+    clearHistory()
+  }
+
+  override fun requestOpenHistorySheet() {
+    _pendingOpenHistorySheet.value = true
+  }
+
+  override fun consumeOpenHistorySheetRequest() {
+    _pendingOpenHistorySheet.value = false
+  }
+
+  companion object {
+    const val MAX_HISTORY_ITEMS = 20
+
+    fun isAppMuted(appName: String, mutedApps: Set<String>): Boolean {
+      val clean = appName.trim()
+      if (clean.isEmpty()) return false
+      return mutedApps.any { it.trim().equals(clean, ignoreCase = true) }
+    }
+
+    fun upsertNotificationHistory(
+      current: List<DesktopNotification>,
+      incoming: DesktopNotification,
+      maxItems: Int = MAX_HISTORY_ITEMS,
+    ): List<DesktopNotification> {
+      val filtered = if (incoming.replacesId > 0L) {
+        current.filterNot { existing ->
+          existing.replacesId == incoming.replacesId &&
+            existing.appName.equals(incoming.appName, ignoreCase = true)
+        }
+      } else {
+        current
+      }
+      return (listOf(incoming) + filtered).take(maxItems.coerceAtLeast(1))
+    }
+  }
+}

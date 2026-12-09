@@ -51,6 +51,18 @@ class PreferencesRepositoryImpl @Inject constructor(
 
   override suspend fun setManualDisconnect(disconnected: Boolean) =
     dataSource.setManualDisconnect(disconnected)
+
+  override suspend fun setKeepScreenAwake(enabled: Boolean) =
+    dataSource.setKeepScreenAwake(enabled)
+
+  override suspend fun setKeepScreenAwakeMinBatteryPercent(percent: Int) =
+    dataSource.setKeepScreenAwakeMinBatteryPercent(percent)
+
+  override suspend fun setNotificationsEnabled(enabled: Boolean) =
+    dataSource.setNotificationsEnabled(enabled)
+
+  override suspend fun setNotificationAppMuted(appName: String, muted: Boolean) =
+    dataSource.setNotificationAppMuted(appName, muted)
 }
 
 @Singleton

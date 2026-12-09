@@ -125,12 +125,27 @@ class ProtocolContractTest {
     assertEquals(1, audio.appStreams.size)
 
     val power = UcpProtocol.parsePowerState(
-      UcpProtocol.decodeEnvelope(fixtures.getValue("power_state").toString().toByteArray())!!.payload,
+      UcpProtocol.decodeEnvelope(fixtures.getValue("power_state").toString().toByteArray()).payload,
     )!!
     assertTrue(power.available)
     assertEquals("balanced", power.activeProfile)
     assertEquals(2400, power.fan.fans.single().rpm)
     assertEquals(54.5, power.thermal.sensors.single().tempC, 0.01)
+    val res = requireNotNull(power.resources)
+    assertTrue(res.available)
+    assertEquals(24.5, requireNotNull(res.cpuPercent), 0.01)
+    assertEquals(14400L, res.uptimeSec)
+    assertEquals(1250000L, res.netRxBytesPerSec)
+    assertEquals(2, res.disks.size)
+    assertEquals("/data", res.disks[1].mount)
+
+    val notifEnv = UcpProtocol.decodeEnvelope(fixtures.getValue("notification_event").toString().toByteArray())
+    assertEquals(UcpProtocol.TYPE_NOTIFICATION_EVENT, notifEnv.type)
+    val notif = UcpProtocol.parseNotificationEvent(notifEnv.payload)!!
+    assertEquals("Slack", notif.appName)
+    assertEquals(42L, notif.replacesId)
+    assertEquals("normal", notif.urgency)
+    assertEquals(1765000030L, notif.timestamp)
 
     val apps = UcpProtocol.parseAppsCatalogJson(fixtures.getValue("apps_catalog").toString())!!
     assertTrue(apps.available)
