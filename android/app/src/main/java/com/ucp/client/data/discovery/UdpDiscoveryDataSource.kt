@@ -1,5 +1,6 @@
 package com.ucp.client.data.discovery
 
+import com.ucp.client.data.network.NetworkMonitor
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.DiscoveredHost
 import java.net.DatagramPacket
@@ -17,25 +18,45 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @Singleton
-class UdpDiscoveryDataSource @Inject constructor() {
+class UdpDiscoveryDataSource internal constructor() {
+  @Volatile private var networkMonitor: NetworkMonitor? = null
+
+  @Inject
+  constructor(networkMonitor: NetworkMonitor) : this() {
+    this.networkMonitor = networkMonitor
+  }
+
   suspend fun discover(udpPort: Int, timeoutMs: Long): List<DiscoveredHost> =
     withContext(Dispatchers.IO) {
       val found = linkedMapOf<String, DiscoveredHost>()
       val requestBytes = UcpProtocol.encodeDiscoverRequest()
+      val targets = broadcastTargets()
 
       DatagramSocket().use { socket ->
+        runCatching { networkMonitor?.getActiveLocalNetwork()?.bindSocket(socket) }
         socket.broadcast = true
         socket.soTimeout = 400
 
-        broadcastTargets().forEach { addr ->
-          runCatching {
-            socket.send(DatagramPacket(requestBytes, requestBytes.size, addr, udpPort))
+        fun sendProbeBurst() {
+          targets.forEach { addr ->
+            runCatching {
+              socket.send(DatagramPacket(requestBytes, requestBytes.size, addr, udpPort))
+            }
           }
         }
 
-        val deadline = System.currentTimeMillis() + timeoutMs
+        sendProbeBurst()
+
+        val startMs = System.currentTimeMillis()
+        val deadline = startMs + timeoutMs
+        val retryAtMs = startMs + (timeoutMs / 2L).coerceAtLeast(350L)
+        var sentRetryBurst = false
         val buffer = ByteArray(2048)
         while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
+          if (!sentRetryBurst && System.currentTimeMillis() >= retryAtMs) {
+            sentRetryBurst = true
+            sendProbeBurst()
+          }
           val packet = DatagramPacket(buffer, buffer.size)
           try {
             socket.receive(packet)

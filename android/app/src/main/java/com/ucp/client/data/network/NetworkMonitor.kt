@@ -2,16 +2,20 @@ package com.ucp.client.data.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import timber.log.Timber
 
 @Singleton
@@ -21,10 +25,19 @@ class NetworkMonitor @Inject constructor(
   private val connectivityManager =
     context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+  private val stateLock = Any()
   private val localNetworks = ConcurrentHashMap.newKeySet<Network>()
+  private val localNetworkRanks = ConcurrentHashMap<Network, Int>()
+  private val localNetworkSeq = ConcurrentHashMap<Network, Long>()
+  private val localNetworkIps = ConcurrentHashMap<Network, String>()
+  private val seqGenerator = AtomicLong(0L)
+  private var lastEffectiveSignature: String = ""
 
   private val _isLocalNetworkAvailable = MutableStateFlow(checkCurrentLocalNetwork())
   val isLocalNetworkAvailable: StateFlow<Boolean> = _isLocalNetworkAvailable.asStateFlow()
+
+  private val _networkEpoch = MutableStateFlow(0L)
+  val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
 
   private val callback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
@@ -37,6 +50,10 @@ class NetworkMonitor @Inject constructor(
 
     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
       onLocalNetworkCapabilitiesChanged(network, networkCapabilities)
+    }
+
+    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+      onLocalNetworkLinkPropertiesChanged(network, linkProperties)
     }
   }
 
@@ -52,28 +69,92 @@ class NetworkMonitor @Inject constructor(
     }
   }
 
+  fun getActiveLocalNetwork(): Network? {
+    val active = runCatching { connectivityManager.activeNetwork }.getOrNull()
+    if (active != null && localNetworks.contains(active)) {
+      return active
+    }
+    return localNetworks.maxWithOrNull(
+      compareBy<Network>({ localNetworkRanks[it] ?: 0 }, { localNetworkSeq[it] ?: 0L }),
+    )
+  }
+
   internal fun onLocalNetworkAvailable(network: Network) {
-    localNetworks.add(network)
-    publishAvailability(localNetworks.isNotEmpty())
+    synchronized(stateLock) {
+      if (localNetworks.add(network)) {
+        localNetworkSeq[network] = seqGenerator.incrementAndGet()
+      }
+      reconcileEffectiveNetworkLocked()
+    }
   }
 
   internal fun onLocalNetworkLost(network: Network) {
-    localNetworks.remove(network)
-    publishAvailability(localNetworks.isNotEmpty())
+    synchronized(stateLock) {
+      localNetworks.remove(network)
+      localNetworkRanks.remove(network)
+      localNetworkSeq.remove(network)
+      localNetworkIps.remove(network)
+      reconcileEffectiveNetworkLocked()
+    }
   }
 
   internal fun onLocalNetworkCapabilitiesChanged(
     network: Network,
     networkCapabilities: NetworkCapabilities,
   ) {
-    val isLocal = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-      networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-    if (isLocal) {
-      localNetworks.add(network)
-    } else {
-      localNetworks.remove(network)
+    val hasWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    val hasEth = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    val isLocal = hasWifi || hasEth
+    synchronized(stateLock) {
+      if (isLocal) {
+        localNetworkRanks[network] = if (hasWifi) 2 else 1
+        if (localNetworks.add(network)) {
+          localNetworkSeq[network] = seqGenerator.incrementAndGet()
+        }
+      } else {
+        localNetworks.remove(network)
+        localNetworkRanks.remove(network)
+        localNetworkSeq.remove(network)
+        localNetworkIps.remove(network)
+      }
+      reconcileEffectiveNetworkLocked()
     }
-    publishAvailability(localNetworks.isNotEmpty())
+  }
+
+  internal fun onLocalNetworkLinkPropertiesChanged(
+    network: Network,
+    linkProperties: LinkProperties,
+  ) {
+    val ipv4Signature = linkProperties.linkAddresses
+      .mapNotNull { it.address as? Inet4Address }
+      .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+      .mapNotNull { it.hostAddress }
+      .sorted()
+      .joinToString(",")
+    synchronized(stateLock) {
+      if (!localNetworks.contains(network)) return
+      localNetworkIps[network] = ipv4Signature
+      reconcileEffectiveNetworkLocked()
+    }
+  }
+
+  private fun reconcileEffectiveNetworkLocked() {
+    val available = localNetworks.isNotEmpty()
+    publishAvailability(available)
+
+    val effective = getActiveLocalNetwork()
+    if (effective == null) {
+      lastEffectiveSignature = ""
+      return
+    }
+    val ipSig = localNetworkIps[effective].orEmpty()
+    val nextSignature = "${System.identityHashCode(effective)}|$ipSig"
+    if (nextSignature != lastEffectiveSignature) {
+      val prev = lastEffectiveSignature
+      lastEffectiveSignature = nextSignature
+      Timber.d("Effective local network changed (%s -> %s)", prev, nextSignature)
+      _networkEpoch.update { it + 1L }
+    }
   }
 
   private fun publishAvailability(available: Boolean) {

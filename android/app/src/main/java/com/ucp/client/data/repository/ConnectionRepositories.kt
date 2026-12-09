@@ -60,6 +60,7 @@ class ConnectionRepositoryImpl @Inject constructor(
 ) : ConnectionRepository {
   override val connectionState: StateFlow<ConnectionState> = tlsClient.state
   override val isLocalNetworkAvailable: StateFlow<Boolean> = networkMonitor.isLocalNetworkAvailable
+  override val localNetworkChanges: StateFlow<Long> = networkMonitor.networkEpoch
   override val lastDisconnectReason: StateFlow<String?> = tlsClient.lastDisconnectReason
 
   @Volatile
@@ -73,9 +74,9 @@ class ConnectionRepositoryImpl @Inject constructor(
 
   override fun isAutoReconnectAllowed(): Boolean = autoReconnectAllowed
 
-  override suspend fun connect(host: DiscoveredHost) {
+  override suspend fun connect(host: DiscoveredHost, suppressUnreachableError: Boolean) {
     autoReconnectAllowed = true
-    tlsClient.connect(host)
+    tlsClient.connect(host, suppressUnreachableError)
   }
 
   override suspend fun handleHostWake(host: DiscoveredHost): Boolean {
@@ -83,6 +84,12 @@ class ConnectionRepositoryImpl @Inject constructor(
     autoReconnectAllowed = true
     return tlsClient.handleHostWake(host)
   }
+
+  override suspend fun dropStaleConnectionForNetworkChange() =
+    tlsClient.dropStaleConnectionForNetworkChange()
+
+  override fun promoteSuppressedError() =
+    tlsClient.promoteSuppressedError()
 
   override suspend fun disconnect() = tlsClient.disconnect()
 
@@ -104,10 +111,11 @@ class SavedHostRepositoryImpl @Inject constructor(
 
   override suspend fun saveConnectedHost(host: DiscoveredHost, hostId: String) = withContext(ioDispatcher) {
     val key = "${host.address}:${host.tcpPort}"
-    savedHostDao.upsert(
+    val resolvedHostId = hostId.ifBlank { host.hostId }.trim()
+    savedHostDao.upsertAndDeduplicate(
       SavedHostEntity(
         hostKey = key,
-        hostId = hostId.ifBlank { host.hostId },
+        hostId = resolvedHostId,
         name = host.name.ifBlank { host.address },
         address = host.address,
         tcpPort = host.tcpPort,

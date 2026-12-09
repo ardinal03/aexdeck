@@ -3,6 +3,7 @@ package com.ucp.client.data.remote
 import android.annotation.SuppressLint
 import com.ucp.client.data.crypto.Ed25519Crypto
 import com.ucp.client.data.crypto.Ed25519IdentityManager
+import com.ucp.client.data.network.NetworkMonitor
 import com.ucp.client.data.protocol.FrameCodec
 import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.AudioAppStream
@@ -51,7 +52,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import timber.log.Timber
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.inject.Inject
@@ -63,9 +69,18 @@ import javax.net.ssl.X509TrustManager
 import kotlin.math.abs
 
 @Singleton
-class UcpTlsClient @Inject constructor(
+class UcpTlsClient internal constructor(
   private val identityManager: Ed25519IdentityManager,
 ) {
+  @Volatile private var networkMonitor: NetworkMonitor? = null
+
+  @Inject
+  constructor(
+    identityManager: Ed25519IdentityManager,
+    networkMonitor: NetworkMonitor,
+  ) : this(identityManager) {
+    this.networkMonitor = networkMonitor
+  }
   private val clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -96,17 +111,52 @@ class UcpTlsClient @Inject constructor(
   private val connectMutex = Mutex()
   private val socketStateLock = Any()
   @Volatile private var socket: SSLSocket? = null
-  @Volatile private var connectingSocket: SSLSocket? = null
+  @Volatile private var connectingSocket: Socket? = null
   @Volatile private var readerJob: Job? = null
   @Volatile private var lastConnectedAtMs: Long = 0L
   @Volatile private var intentionalDisconnect: Boolean = false
+  @Volatile private var networkResetAbort: Boolean = false
+  @Volatile private var lastSuppressedError: String? = null
 
   @Volatile private var pendingPong: CompletableDeferred<Unit>? = null
   @Volatile private var pendingMacro: CompletableDeferred<MacroResult>? = null
 
-  suspend fun connect(host: DiscoveredHost) = withContext(Dispatchers.IO) {
+  suspend fun connect(
+    host: DiscoveredHost,
+    suppressUnreachableError: Boolean = false,
+  ) = withContext(Dispatchers.IO) {
     connectMutex.withLock {
-      connectLocked(host)
+      connectLocked(host, suppressUnreachableError)
+    }
+  }
+
+  suspend fun dropStaleConnectionForNetworkChange() = withContext(Dispatchers.IO) {
+    val shouldDrop = synchronized(socketStateLock) {
+      val current = _state.value
+      if (current is ConnectionState.Connected || current is ConnectionState.Connecting) {
+        networkResetAbort = true
+        true
+      } else {
+        false
+      }
+    }
+    if (shouldDrop) {
+      disconnectInternal(intentional = false, updateStateOnClose = false)
+      synchronized(socketStateLock) {
+        if (_state.value is ConnectionState.Connected || _state.value is ConnectionState.Connecting) {
+          _state.value = ConnectionState.Disconnected
+        }
+      }
+    }
+  }
+
+  fun promoteSuppressedError() {
+    synchronized(socketStateLock) {
+      val err = lastSuppressedError ?: return
+      lastSuppressedError = null
+      if (_state.value is ConnectionState.Disconnected) {
+        _state.value = ConnectionState.Error(err)
+      }
     }
   }
 
@@ -153,11 +203,16 @@ class UcpTlsClient @Inject constructor(
     }
   }
 
-  private fun connectLocked(host: DiscoveredHost) {
+  private fun connectLocked(
+    host: DiscoveredHost,
+    suppressUnreachableError: Boolean = false,
+  ) {
     disconnectInternal(intentional = true, updateStateOnClose = false)
     _lastDisconnectReason.value = null
     synchronized(socketStateLock) {
       intentionalDisconnect = false
+      networkResetAbort = false
+      lastSuppressedError = null
       _state.value = ConnectionState.Connecting(host)
     }
     Timber.d("Connecting TLS to %s:%d (%s)", host.address, host.tcpPort, host.name)
@@ -247,15 +302,60 @@ class UcpTlsClient @Inject constructor(
       }
     } catch (e: Exception) {
       val wasIntentional = intentionalDisconnect
-      Timber.w(e, "TLS connect ended (intentional=%s)", wasIntentional)
+      val wasNetworkReset = networkResetAbort
+      Timber.w(e, "TLS connect ended (intentional=%s, networkReset=%s)", wasIntentional, wasNetworkReset)
       disconnectInternal(intentional = wasIntentional, updateStateOnClose = false)
       synchronized(socketStateLock) {
-        _state.value = if (wasIntentional) {
-          ConnectionState.Disconnected
-        } else {
-          ConnectionState.Error(e.message ?: "Connection failed")
+        _state.value = when {
+          wasIntentional || wasNetworkReset -> {
+            lastSuppressedError = null
+            ConnectionState.Disconnected
+          }
+          suppressUnreachableError && isReachabilityError(e) -> {
+            lastSuppressedError = formatConnectError(e)
+            ConnectionState.Disconnected
+          }
+          else -> {
+            lastSuppressedError = null
+            ConnectionState.Error(formatConnectError(e))
+          }
         }
       }
+    }
+  }
+
+  internal fun isReachabilityError(error: Throwable): Boolean {
+    if (error is ConnectException ||
+      error is NoRouteToHostException ||
+      error is SocketTimeoutException ||
+      error is UnknownHostException
+    ) {
+      return true
+    }
+    val msg = error.message.orEmpty()
+    return msg.contains("ENETUNREACH", ignoreCase = true) ||
+      msg.contains("EHOSTUNREACH", ignoreCase = true) ||
+      msg.contains("ECONNREFUSED", ignoreCase = true) ||
+      msg.contains("ECONNRESET", ignoreCase = true) ||
+      msg.contains("timed out", ignoreCase = true) ||
+      msg.contains("unreachable", ignoreCase = true)
+  }
+
+  internal fun formatConnectError(error: Throwable): String {
+    val raw = error.message.orEmpty()
+    return when {
+      error is NoRouteToHostException ||
+        raw.contains("ENETUNREACH", ignoreCase = true) ||
+        raw.contains("EHOSTUNREACH", ignoreCase = true) ->
+        "Can't reach Ubuntu host on this Wi-Fi. Make sure both devices are on the same network and port 8443/18443 is open."
+      error is ConnectException ||
+        raw.contains("ECONNREFUSED", ignoreCase = true) ->
+        "Ubuntu host refused the connection. Make sure Ubuntu Control Panel is running (and check Dev vs Prod mode)."
+      error is SocketTimeoutException ||
+        raw.contains("timed out", ignoreCase = true) ->
+        "Connection timed out. Check that Ubuntu Control Panel is running and not blocked by firewall (UFW)."
+      raw.isNotBlank() -> raw
+      else -> "Connection failed"
     }
   }
 
@@ -816,30 +916,66 @@ class UcpTlsClient @Inject constructor(
     )
     val sslContext = SSLContext.getInstance("TLS")
     sslContext.init(null, trustManagers, SecureRandom())
-    val tlsSocket = sslContext.socketFactory.createSocket() as SSLSocket
-    synchronized(socketStateLock) {
-      if (intentionalDisconnect) {
-        runCatching { tlsSocket.close() }
-        throw IOException("Disconnected")
-      }
-      connectingSocket = tlsSocket
-    }
+
+    val localNetwork = networkMonitor?.getActiveLocalNetwork()
+    var rawSocket: Socket? = null
+    var tlsSocket: SSLSocket? = null
+
     try {
+      if (localNetwork != null) {
+        val boundSocket = runCatching { localNetwork.socketFactory.createSocket() }.getOrNull()
+        if (boundSocket != null) {
+          rawSocket = boundSocket
+          synchronized(socketStateLock) {
+            if (intentionalDisconnect) {
+              runCatching { boundSocket.close() }
+              throw IOException("Disconnected")
+            }
+            connectingSocket = boundSocket
+          }
+          boundSocket.keepAlive = true
+          boundSocket.tcpNoDelay = true
+          boundSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
+          boundSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+          tlsSocket = sslContext.socketFactory.createSocket(boundSocket, address, port, true) as SSLSocket
+          synchronized(socketStateLock) {
+            if (intentionalDisconnect) {
+              runCatching { tlsSocket.close() }
+              throw IOException("Disconnected")
+            }
+            connectingSocket = tlsSocket
+          }
+        }
+      }
+
+      if (tlsSocket == null) {
+        val created = sslContext.socketFactory.createSocket() as SSLSocket
+        tlsSocket = created
+        synchronized(socketStateLock) {
+          if (intentionalDisconnect) {
+            runCatching { created.close() }
+            throw IOException("Disconnected")
+          }
+          connectingSocket = created
+        }
+        created.keepAlive = true
+        created.tcpNoDelay = true
+        created.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+        created.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
+      }
+
       tlsSocket.enabledProtocols = tlsSocket.supportedProtocols
         .filter { it == "TLSv1.2" || it == "TLSv1.3" }
         .toTypedArray()
-      tlsSocket.keepAlive = true
-      tlsSocket.tcpNoDelay = true
-      tlsSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
-      tlsSocket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
       tlsSocket.startHandshake()
       return tlsSocket
     } catch (e: Exception) {
-      runCatching { tlsSocket.close() }
+      runCatching { tlsSocket?.close() }
+      runCatching { rawSocket?.close() }
       throw e
     } finally {
       synchronized(socketStateLock) {
-        if (connectingSocket === tlsSocket) {
+        if (connectingSocket === tlsSocket || connectingSocket === rawSocket) {
           connectingSocket = null
         }
       }
@@ -852,7 +988,7 @@ class UcpTlsClient @Inject constructor(
     updateStateOnClose: Boolean = true,
   ) {
     var active: SSLSocket? = null
-    var connecting: SSLSocket? = null
+    var connecting: Socket? = null
     var pongToFail: CompletableDeferred<Unit>? = null
     var macroToFail: CompletableDeferred<MacroResult>? = null
     var jobToCancel: Job? = null

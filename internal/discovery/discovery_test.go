@@ -171,3 +171,136 @@ func TestStopIdempotencyAndDiscoverUDPValidation(t *testing.T) {
 		t.Fatalf("expected DiscoverUDP to fail immediately on canceled context")
 	}
 }
+
+func TestLocalIPv4FingerprintDeterminism(t *testing.T) {
+	ifacesA := []net.Interface{
+		{Name: "lo", Flags: net.FlagUp | net.FlagLoopback},
+		{Name: "wlan0", Flags: net.FlagUp},
+	}
+	// Verify localIPv4FingerprintFrom handles empty/down interfaces cleanly.
+	if got := localIPv4FingerprintFrom(func() ([]net.Interface, error) { return ifacesA, nil }); got != "" {
+		t.Fatalf("expected empty fingerprint for interfaces without Addrs, got %q", got)
+	}
+	if got := localIPv4FingerprintFrom(func() ([]net.Interface, error) { return nil, fmt.Errorf("err") }); got != "" {
+		t.Fatalf("expected empty fingerprint on error, got %q", got)
+	}
+}
+
+func TestCheckAndRefreshNetworkTriggersMDNSAndCallback(t *testing.T) {
+	mdnsCalls := 0
+	cbCh := make(chan struct{}, 2)
+
+	mgr := &Manager{
+		cfg: Config{
+			InstanceName: "Test Host",
+			HostID:       "host-1",
+			TCPPort:      18443,
+		},
+		stopCh:          make(chan struct{}),
+		lastFingerprint: "wlan0=192.168.1.10/24",
+		startMDNSFn: func(instanceName, hostID string, port int) (*MDNSAnnouncer, error) {
+			mdnsCalls++
+			return &MDNSAnnouncer{}, nil
+		},
+	}
+	mgr.SetOnNetworkChange(func() {
+		cbCh <- struct{}{}
+	})
+
+	// Same fingerprint -> no refresh.
+	mgr.checkAndRefreshNetwork("wlan0=192.168.1.10/24")
+	if mdnsCalls != 0 {
+		t.Fatalf("expected 0 mDNS refreshes when fingerprint unchanged, got %d", mdnsCalls)
+	}
+
+	// Empty fingerprint -> updates lastFingerprint, does not start mDNS or callback.
+	mgr.checkAndRefreshNetwork("")
+	if mdnsCalls != 0 {
+		t.Fatalf("expected 0 mDNS refreshes on empty fingerprint, got %d", mdnsCalls)
+	}
+
+	// New fingerprint -> refreshes mDNS and fires callback.
+	mgr.checkAndRefreshNetwork("wlan0=10.0.0.42/24")
+	if mdnsCalls != 1 {
+		t.Fatalf("expected 1 mDNS refresh on new fingerprint, got %d", mdnsCalls)
+	}
+	select {
+	case <-cbCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for onNetworkChange callback")
+	}
+	mgr.Stop()
+}
+
+func TestIsVirtualOrTunnelInterfaceFiltering(t *testing.T) {
+	ignored := []string{"docker0", "br-a1b2c3", "veth1234", "virbr0", "tun0", "wg0", "tailscale0", "podman0", "ppp0", ""}
+	for _, name := range ignored {
+		if !isVirtualOrTunnelInterface(name) {
+			t.Errorf("expected virtual/tunnel interface %q to be ignored", name)
+		}
+	}
+	allowed := []string{"wlan0", "wlp0s20f3", "eth0", "enp3s0", "eno1"}
+	for _, name := range allowed {
+		if isVirtualOrTunnelInterface(name) {
+			t.Errorf("expected physical interface %q to be allowed", name)
+		}
+	}
+}
+
+func TestCheckAndRefreshNetworkRetriesTransientMDNSFailureWithoutDuplicateCallback(t *testing.T) {
+	mdnsCalls := 0
+	cbCalls := 0
+	cbCh := make(chan struct{}, 4)
+
+	mgr := &Manager{
+		cfg: Config{
+			InstanceName: "Test Host",
+			HostID:       "host-1",
+			TCPPort:      18443,
+		},
+		stopCh:          make(chan struct{}),
+		lastFingerprint: "wlan0=192.168.1.10/24",
+		startMDNSFn: func(instanceName, hostID string, port int) (*MDNSAnnouncer, error) {
+			mdnsCalls++
+			if mdnsCalls == 1 {
+				return nil, fmt.Errorf("transient multicast error")
+			}
+			return &MDNSAnnouncer{}, nil
+		},
+	}
+	mgr.SetOnNetworkChange(func() {
+		cbCh <- struct{}{}
+	})
+
+	// Network switches -> first StartMDNS fails, callback fires once, mdnsNeedsRetry becomes true.
+	mgr.checkAndRefreshNetwork("wlan0=10.0.0.50/24")
+	if mdnsCalls != 1 {
+		t.Fatalf("expected 1 mDNS call, got %d", mdnsCalls)
+	}
+	select {
+	case <-cbCh:
+		cbCalls++
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected onNetworkChange callback on initial switch")
+	}
+
+	// Same fingerprint on next tick -> retries mDNS and succeeds, without firing callback again.
+	mgr.checkAndRefreshNetwork("wlan0=10.0.0.50/24")
+	if mdnsCalls != 2 {
+		t.Fatalf("expected mDNS retry on next tick, got %d calls", mdnsCalls)
+	}
+	// Next tick with same fingerprint -> no more mDNS retries.
+	mgr.checkAndRefreshNetwork("wlan0=10.0.0.50/24")
+	if mdnsCalls != 2 {
+		t.Fatalf("expected no further mDNS retries after success, got %d calls", mdnsCalls)
+	}
+	select {
+	case <-cbCh:
+		cbCalls++
+	case <-time.After(50 * time.Millisecond):
+	}
+	if cbCalls != 1 {
+		t.Fatalf("expected exactly 1 onNetworkChange callback, got %d", cbCalls)
+	}
+	mgr.Stop()
+}

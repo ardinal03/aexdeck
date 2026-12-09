@@ -26,8 +26,10 @@ class ObserveHostWakeRequestsUseCase @Inject constructor(
 class ConnectHostUseCase @Inject constructor(
   private val connectionRepository: ConnectionRepository,
 ) {
-  suspend operator fun invoke(host: DiscoveredHost) =
-    connectionRepository.connect(host)
+  suspend operator fun invoke(
+    host: DiscoveredHost,
+    suppressUnreachableError: Boolean = false,
+  ) = connectionRepository.connect(host, suppressUnreachableError)
 }
 
 class HandleHostWakeUseCase @Inject constructor(

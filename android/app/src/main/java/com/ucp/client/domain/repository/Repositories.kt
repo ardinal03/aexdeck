@@ -34,12 +34,15 @@ interface DiscoveryRepository {
 interface ConnectionRepository {
   val connectionState: StateFlow<ConnectionState>
   val isLocalNetworkAvailable: StateFlow<Boolean>
+  val localNetworkChanges: StateFlow<Long>
   val lastDisconnectReason: StateFlow<String?>
   fun getDeviceIdentity(): DeviceIdentity
   fun markManualDisconnect()
   fun isAutoReconnectAllowed(): Boolean
-  suspend fun connect(host: DiscoveredHost)
+  suspend fun connect(host: DiscoveredHost, suppressUnreachableError: Boolean = false)
   suspend fun handleHostWake(host: DiscoveredHost): Boolean
+  suspend fun dropStaleConnectionForNetworkChange()
+  fun promoteSuppressedError()
   suspend fun disconnect()
   suspend fun ping(): Result<Long>
 }

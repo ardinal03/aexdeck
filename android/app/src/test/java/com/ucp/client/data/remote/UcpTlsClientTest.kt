@@ -190,4 +190,23 @@ class UcpTlsClientTest {
   fun commandTimeoutExceedsHostMacroTimeout() {
     assertEquals(20_000L, UcpTlsClient.COMMAND_TIMEOUT_MS)
   }
+
+  @Test
+  fun formatsReachabilityErrorsIntoHumanFriendlyMessages() {
+    val unreach = IOException("failed to connect to /192.168.1.10 (port 8443): ENETUNREACH (Network is unreachable)")
+    assertTrue(client.isReachabilityError(unreach))
+    assertTrue(client.formatConnectError(unreach).contains("Can't reach Ubuntu host"))
+
+    val refused = java.net.ConnectException("ECONNREFUSED")
+    assertTrue(client.isReachabilityError(refused))
+    assertTrue(client.formatConnectError(refused).contains("refused the connection"))
+
+    val timeout = java.net.SocketTimeoutException("connect timed out")
+    assertTrue(client.isReachabilityError(timeout))
+    assertTrue(client.formatConnectError(timeout).contains("timed out"))
+
+    val authErr = IOException("Invalid host handshake signature")
+    assertFalse(client.isReachabilityError(authErr))
+    assertEquals("Invalid host handshake signature", client.formatConnectError(authErr))
+  }
 }

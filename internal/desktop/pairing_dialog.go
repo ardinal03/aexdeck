@@ -36,13 +36,22 @@ func ShowPairingDialog(parent *gtk.Window, deviceName, deviceID string, onApprov
 		if d != nil && d.window != nil {
 			effectiveParent = d.window
 		}
+		// If the main window is hidden in the tray, attaching a modal dialog to it
+		// can hide or bury the pairing prompt on GNOME/Wayland.
+		var dialogFlags gtk.DialogFlags
+		if effectiveParent != nil && !effectiveParent.IsVisible() {
+			effectiveParent = nil
+		}
+		if effectiveParent != nil {
+			dialogFlags = gtk.DIALOG_MODAL | gtk.DIALOG_DESTROY_WITH_PARENT
+		}
 
 		// Close any superseded pairing dialog for this deviceID without firing stale callbacks.
 		dismissPairingDialogOnGTKThread(deviceID)
 
 		dialog := gtk.MessageDialogNew(
 			effectiveParent,
-			gtk.DIALOG_MODAL|gtk.DIALOG_DESTROY_WITH_PARENT,
+			dialogFlags,
 			gtk.MESSAGE_QUESTION,
 			gtk.BUTTONS_NONE,
 			"Incoming Connection Request",
@@ -85,6 +94,8 @@ func ShowPairingDialog(parent *gtk.Window, deviceName, deviceID string, onApprov
 			}
 		})
 
+		dialog.SetKeepAbove(true)
+		dialog.SetUrgencyHint(true)
 		dialog.ShowAll()
 		dialog.Present()
 		return false

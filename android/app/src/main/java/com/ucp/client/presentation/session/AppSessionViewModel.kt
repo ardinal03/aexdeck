@@ -29,7 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -155,6 +157,30 @@ class AppSessionViewModel @Inject constructor(
         }
       }
     }
+
+    // Handle direct Wi-Fi A -> Wi-Fi B handoffs or DHCP IP changes: debounce rapid Android
+    // callback bursts, drop stale socket, restart UDP wake listener, and restart auto-reconnect.
+    viewModelScope.launch {
+      _isReady.first { it }
+      connectionRepository.localNetworkChanges
+        .drop(1)
+        .collectLatest {
+          delay(NETWORK_SWITCH_DEBOUNCE_MS)
+          val udpPort = runCatching {
+            preferencesRepository.preferences.first().udpDiscoveryPort
+          }.getOrNull()
+          if (udpPort != null) {
+            startWakeListener(udpPort)
+          }
+          val current = connectionState.value
+          if (current is ConnectionState.Connected || current is ConnectionState.Connecting) {
+            connectionRepository.dropStaleConnectionForNetworkChange()
+          }
+          if (!manualDisconnectFlag && connectionRepository.isLocalNetworkAvailable.value) {
+            startAutoReconnectLoop("network_switched", restartIfRunning = true)
+          }
+        }
+    }
   }
 
   override fun onStart(owner: LifecycleOwner) {
@@ -184,8 +210,15 @@ class AppSessionViewModel @Inject constructor(
     markManualDisconnect()
   }
 
-  private fun startAutoReconnectLoop(reason: String) {
-    if (smartReconnectJob?.isActive == true) return
+  private fun startAutoReconnectLoop(
+    reason: String,
+    restartIfRunning: Boolean = false,
+  ) {
+    if (smartReconnectJob?.isActive == true) {
+      if (!restartIfRunning) return
+      smartReconnectJob?.cancel()
+      smartReconnectJob = null
+    }
     smartReconnectJob = viewModelScope.launch {
       try {
         val recent = savedHostRepository.getMostRecentHost() ?: return@launch
@@ -219,7 +252,7 @@ class AppSessionViewModel @Inject constructor(
             recent.address,
             recent.tcpPort,
           )
-          connectHostUseCase(recent.toDiscoveredHost())
+          connectHostUseCase(recent.toDiscoveredHost(), suppressUnreachableError = true)
           val stateAfterDirect = connectionRepository.connectionState.value
           if (stateAfterDirect is ConnectionState.Connected ||
             stateAfterDirect is ConnectionState.PendingApproval
@@ -246,7 +279,7 @@ class AppSessionViewModel @Inject constructor(
                 discovered.tcpPort,
                 recent.name,
               )
-              connectHostUseCase(discovered)
+              connectHostUseCase(discovered, suppressUnreachableError = true)
               val stateAfterDiscovered = connectionRepository.connectionState.value
               if (stateAfterDiscovered is ConnectionState.Connected ||
                 stateAfterDiscovered is ConnectionState.PendingApproval
@@ -257,6 +290,9 @@ class AppSessionViewModel @Inject constructor(
           }
         }
       } finally {
+        if (connectionRepository.connectionState.value is ConnectionState.Connecting) {
+          connectionRepository.disconnect()
+        }
         _reconnectingState.value = ReconnectingState()
         if (smartReconnectJob === coroutineContext[Job]) {
           smartReconnectJob = null
@@ -280,5 +316,9 @@ class AppSessionViewModel @Inject constructor(
   override fun onCleared() {
     ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
     super.onCleared()
+  }
+
+  private companion object {
+    const val NETWORK_SWITCH_DEBOUNCE_MS = 500L
   }
 }

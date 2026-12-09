@@ -1629,3 +1629,151 @@ func TestClientManualDisconnectSuppressesHostReconnect(t *testing.T) {
 		t.Fatalf("expected 0 reconnect dials after client manual_disconnect, got %d", gotDials)
 	}
 }
+
+func TestOnNetworkChangedWakesTrustedDeviceAndRespectsClose(t *testing.T) {
+	store, err := identity.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostIdent, err := identity.EnsureHostIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := identity.DeviceID(clientPub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		EndpointAddress: "127.0.0.1",
+		EndpointPort:    19999,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	dialCh := make(chan string, 2)
+	mgr.AddDialer(testDialerFunc(func(_ context.Context, addr string) (transport.Conn, error) {
+		dialCh <- addr
+		return nil, errors.New("unreachable")
+	}))
+
+	mgr.OnNetworkChanged()
+
+	select {
+	case addr := <-dialCh:
+		if addr != "127.0.0.1:19999" {
+			t.Fatalf("unexpected dial address: %s", addr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for OnNetworkChanged to dial trusted device")
+	}
+
+	// Closing manager must cancel in-flight OnNetworkChanged work and ignore future calls.
+	mgr.Close()
+	mgr.OnNetworkChanged()
+}
+
+type localAddrTestConn struct {
+	localAddr string
+	closed    bool
+	mu        sync.Mutex
+}
+
+func (c *localAddrTestConn) ReadMessage() ([]byte, error)         { return nil, errors.New("eof") }
+func (c *localAddrTestConn) WriteMessage([]byte) error            { return nil }
+func (c *localAddrTestConn) RemoteAddr() string                   { return "10.0.0.99:55555" }
+func (c *localAddrTestConn) TransportType() transport.TransportType { return transport.TransportWiFi }
+func (c *localAddrTestConn) LocalAddr() string                    { return c.localAddr }
+func (c *localAddrTestConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	return nil
+}
+func (c *localAddrTestConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func TestOnNetworkChangedCooldownAndDeterministicStaleSessionClose(t *testing.T) {
+	store, err := identity.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostIdent, err := identity.EnsureHostIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := identity.DeviceID(clientPub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		EndpointAddress: "127.0.0.1",
+		EndpointPort:    19998,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	defer mgr.Close()
+	mgr.netWakeCooldown = 2 * time.Second
+	mgr.localIPsFn = func() map[string]bool {
+		return map[string]bool{"10.0.0.5": true}
+	}
+
+	staleConn := &localAddrTestConn{localAddr: "192.168.1.10:8443"}
+	freshConn := &localAddrTestConn{localAddr: "10.0.0.5:8443"}
+	mgr.mu.Lock()
+	mgr.activeSessions["stale-dev"] = &Session{DeviceID: "stale-dev", Conn: staleConn}
+	mgr.activeSessions["fresh-dev"] = &Session{DeviceID: "fresh-dev", Conn: freshConn}
+	mgr.mu.Unlock()
+
+	var dialCount int
+	var dialMu sync.Mutex
+	dialCh := make(chan struct{}, 4)
+	mgr.AddDialer(testDialerFunc(func(_ context.Context, _ string) (transport.Conn, error) {
+		dialMu.Lock()
+		dialCount++
+		dialMu.Unlock()
+		dialCh <- struct{}{}
+		return nil, errors.New("unreachable")
+	}))
+
+	// First network change closes stale session (192.168.1.10 gone), keeps fresh session (10.0.0.5 present), and dials once.
+	mgr.OnNetworkChanged()
+	if !staleConn.isClosed() {
+		t.Fatalf("expected stale session on disappeared local IP to be closed")
+	}
+	if freshConn.isClosed() {
+		t.Fatalf("expected fresh session on active local IP to remain open")
+	}
+	select {
+	case <-dialCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for initial OnNetworkChanged wake dial")
+	}
+
+	// Immediate flapping calls within cooldown must NOT trigger extra wake dials.
+	mgr.OnNetworkChanged()
+	mgr.OnNetworkChanged()
+	time.Sleep(100 * time.Millisecond)
+
+	dialMu.Lock()
+	gotDials := dialCount
+	dialMu.Unlock()
+	if gotDials != 1 {
+		t.Fatalf("expected cooldown to cap wake dials at 1, got %d", gotDials)
+	}
+}

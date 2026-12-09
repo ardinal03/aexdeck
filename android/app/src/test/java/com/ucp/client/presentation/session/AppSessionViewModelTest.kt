@@ -55,6 +55,7 @@ class AppSessionViewModelTest {
   private lateinit var context: Context
   private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
   private lateinit var networkFlow: MutableStateFlow<Boolean>
+  private lateinit var networkChangesFlow: MutableStateFlow<Long>
   private lateinit var prefsFlow: MutableStateFlow<AppPreferences>
 
   private lateinit var connectionRepo: ConnectionRepository
@@ -82,6 +83,7 @@ class AppSessionViewModelTest {
     context = mockk(relaxed = true)
     connectionFlow = MutableStateFlow(ConnectionState.Disconnected)
     networkFlow = MutableStateFlow(false)
+    networkChangesFlow = MutableStateFlow(0L)
     prefsFlow = MutableStateFlow(AppPreferences(devMode = true))
 
     connectionRepo = mockk(relaxed = true)
@@ -94,6 +96,7 @@ class AppSessionViewModelTest {
 
     every { connectionRepo.connectionState } returns connectionFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
+    every { connectionRepo.localNetworkChanges } returns networkChangesFlow
     every { connectionRepo.lastDisconnectReason } returns MutableStateFlow<String?>(null)
     every { connectionRepo.isAutoReconnectAllowed() } returns false
     every { prefsRepo.preferences } returns prefsFlow
@@ -137,7 +140,7 @@ class AppSessionViewModelTest {
       delay(100)
       saved
     }
-    coEvery { connectionRepo.connect(any()) } coAnswers {
+    coEvery { connectionRepo.connect(any(), any()) } coAnswers {
       connectionFlow.value = ConnectionState.Connected(saved.toDiscoveredHost(), saved.hostId)
     }
 
@@ -152,7 +155,7 @@ class AppSessionViewModelTest {
     vm.onStart(lifecycleOwner)
     advanceUntilIdle()
 
-    coVerify(exactly = 1) { connectionRepo.connect(saved.toDiscoveredHost()) }
+    coVerify(exactly = 1) { connectionRepo.connect(saved.toDiscoveredHost(), true) }
   }
 
   @Test
@@ -234,6 +237,102 @@ class AppSessionViewModelTest {
     vm.onStart(lifecycleOwner)
     advanceUntilIdle()
 
-    coVerify(exactly = 0) { connectionRepo.connect(any()) }
+    coVerify(exactly = 0) { connectionRepo.connect(any(), any()) }
+  }
+
+  @Test
+  fun networkSwitchDropsStaleConnectionAndTriggersReconnect() = runTest(testDispatcher) {
+    val host = DiscoveredHost(
+      hostId = "host-1",
+      address = "192.168.1.10",
+      tcpPort = 18443,
+      source = "udp",
+      name = "Ubuntu",
+    )
+    val saved = SavedHost(
+      hostId = "host-1",
+      name = "Ubuntu",
+      address = "192.168.1.10",
+      tcpPort = 18443,
+      source = "udp",
+      lastConnectedAtMs = 1_000L,
+    )
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    networkFlow.value = true
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    coEvery { connectionRepo.dropStaleConnectionForNetworkChange() } coAnswers {
+      connectionFlow.value = ConnectionState.Disconnected
+    }
+    coEvery { connectionRepo.connect(any(), any()) } coAnswers {
+      connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    }
+
+    createViewModel()
+    advanceUntilIdle()
+
+    networkChangesFlow.value = 1L
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { connectionRepo.dropStaleConnectionForNetworkChange() }
+    coVerify(atLeast = 1) { connectionRepo.connect(any(), true) }
+  }
+
+  @Test
+  fun smartAutoReconnectRetriesAcrossBackoffWhenSilentAttemptsFail() = runTest(testDispatcher) {
+    val saved = SavedHost(
+      hostId = "host-1",
+      name = "Ubuntu",
+      address = "192.168.1.10",
+      tcpPort = 18443,
+      source = "udp",
+      lastConnectedAtMs = 1_000L,
+    )
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    coEvery { discoveryRepo.discoverHosts(any(), any()) } returns emptyList()
+    var attempts = 0
+    coEvery { connectionRepo.connect(any(), true) } coAnswers {
+      attempts++
+      if (attempts == 1) {
+        // First silent reachability failure resets state to Disconnected.
+        connectionFlow.value = ConnectionState.Disconnected
+      } else {
+        connectionFlow.value = ConnectionState.Connected(saved.toDiscoveredHost(), saved.hostId)
+      }
+    }
+    networkFlow.value = true
+
+    createViewModel()
+    advanceUntilIdle()
+
+    coVerify(exactly = 2) { connectionRepo.connect(saved.toDiscoveredHost(), true) }
+  }
+
+  @Test
+  fun rapidNetworkFlappingDebouncesToSingleReconnectHandoff() = runTest(testDispatcher) {
+    val host = DiscoveredHost("host-1", "192.168.1.10", 18443, "udp", "Ubuntu")
+    val saved = SavedHost("host-1", "Ubuntu", "192.168.1.10", 18443, "udp", 1_000L)
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    networkFlow.value = true
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    coEvery { connectionRepo.dropStaleConnectionForNetworkChange() } coAnswers {
+      connectionFlow.value = ConnectionState.Disconnected
+    }
+    coEvery { connectionRepo.connect(any(), any()) } coAnswers {
+      connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    }
+
+    createViewModel()
+    advanceUntilIdle()
+
+    // Simulate rapid ConnectivityManager callback burst within debounce window.
+    networkChangesFlow.value = 1L
+    advanceTimeBy(150L)
+    networkChangesFlow.value = 2L
+    advanceTimeBy(150L)
+    networkChangesFlow.value = 3L
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { connectionRepo.dropStaleConnectionForNetworkChange() }
+    coVerify(exactly = 1) { connectionRepo.connect(any(), true) }
   }
 }

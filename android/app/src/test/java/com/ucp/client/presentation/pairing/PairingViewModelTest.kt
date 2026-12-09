@@ -65,6 +65,7 @@ class PairingViewModelTest {
 
     every { connectionRepo.connectionState } returns connectionFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
+    every { connectionRepo.localNetworkChanges } returns MutableStateFlow(0L)
     every { connectionRepo.getDeviceIdentity() } returns DeviceIdentity("dev1", "pub1", "Pixel")
     every { prefsRepo.preferences } returns prefsFlow
     every { savedHostRepo.observeSavedHosts() } returns savedHostsFlow
@@ -235,6 +236,7 @@ class PairingViewModelTest {
           source = "manual",
           name = "192.168.1.50",
         ),
+        true,
       )
     }
   }
@@ -268,5 +270,89 @@ class PairingViewModelTest {
 
     assertEquals(1, vm.uiState.value.hosts.size)
     assertEquals("pinned-host-id-999", vm.uiState.value.hosts.single().hostId)
+  }
+
+  @Test
+  fun connectFallsBackToDiscoveryByHostIdWhenDirectIpIsUnreachable() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    val staleHost = DiscoveredHost(
+      hostId = "host-abc",
+      address = "192.168.1.99",
+      tcpPort = 8443,
+      source = "saved",
+      name = "Ubuntu",
+    )
+    val freshHost = DiscoveredHost(
+      hostId = "host-abc",
+      address = "10.42.0.15",
+      tcpPort = 8443,
+      source = "mdns",
+      name = "Ubuntu",
+    )
+    coEvery { connectionRepo.connect(staleHost, true) } coAnswers {
+      connectionFlow.value = ConnectionState.Disconnected
+    }
+    coEvery { discoveryRepo.discoverHosts(8444, any()) } returns listOf(freshHost)
+    coEvery { connectionRepo.connect(freshHost, false) } coAnswers {
+      connectionFlow.value = ConnectionState.Connected(freshHost, "host-abc")
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    vm.connect(staleHost)
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { connectionRepo.connect(staleHost, true) }
+    coVerify(exactly = 1) { discoveryRepo.discoverHosts(8444, any()) }
+    coVerify(exactly = 1) { connectionRepo.connect(freshHost, false) }
+    assertEquals(ConnectionState.Connected(freshHost, "host-abc"), vm.uiState.value.connectionState)
+  }
+
+  @Test
+  fun dismissPairingSheetCancelsInFlightFallbackDiscovery() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    val staleHost = DiscoveredHost(
+      hostId = "host-abc",
+      address = "192.168.1.99",
+      tcpPort = 8443,
+      source = "saved",
+      name = "Ubuntu",
+    )
+    val freshHost = staleHost.copy(address = "10.42.0.15", source = "mdns")
+    coEvery { connectionRepo.connect(staleHost, true) } coAnswers {
+      connectionFlow.value = ConnectionState.Disconnected
+    }
+    coEvery { discoveryRepo.discoverHosts(8444, any()) } coAnswers {
+      kotlinx.coroutines.delay(2_000L)
+      listOf(freshHost)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    vm.connect(staleHost)
+    testScheduler.advanceTimeBy(500L)
+    vm.dismissPairingSheet()
+    advanceUntilIdle()
+
+    coVerify(exactly = 0) { connectionRepo.connect(freshHost, any()) }
+    assertFalse(vm.uiState.value.showPairingSheet)
+  }
+
+  @Test
+  fun backgroundConnectingDoesNotAutoOpenPairingSheet() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    val host = DiscoveredHost("host-1", "192.168.1.10", 8443, "saved", "Ubuntu")
+    connectionFlow.value = ConnectionState.Connecting(host)
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.showPairingSheet)
+
+    // PendingApproval must still open the sheet so the user knows to approve on Ubuntu.
+    connectionFlow.value = ConnectionState.PendingApproval(host, "host-1")
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.showPairingSheet)
   }
 }
