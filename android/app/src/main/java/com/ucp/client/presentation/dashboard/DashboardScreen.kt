@@ -87,6 +87,7 @@ import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.ConnectionState
 import com.ucp.client.domain.model.DisplayInfo
 import com.ucp.client.domain.model.DisplayState
+import com.ucp.client.domain.model.FanMode
 import com.ucp.client.domain.model.MacroTile
 import com.ucp.client.domain.model.PowerProfile
 import com.ucp.client.domain.model.PowerState
@@ -169,7 +170,7 @@ fun DashboardScreen(
   }
 
   val handleFanQuickClick: () -> Unit = {
-    if (state.powerState.fan.setupRequired) {
+    if (state.powerState.fan.setupRequired || !state.powerState.fan.controllable) {
       navigateToPower(null)
     } else {
       viewModel.toggleFanMode()
@@ -1353,7 +1354,9 @@ private fun QuickActionsStrip(
       val fanStatus = when {
         fan.setupRequired -> "Setup"
         isMax -> "Max"
-        else -> "Auto"
+        fan.mode == FanMode.AUTO -> "Auto"
+        fan.mode == FanMode.MANUAL -> "Manual"
+        else -> "--"
       }
       QuickActionStripTile(
         icon = Icons.Rounded.Air,

@@ -55,6 +55,7 @@ import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,6 +148,9 @@ class DashboardViewModel @Inject constructor(
   private var muteToggleJob: Job? = null
   private var micMuteJob: Job? = null
   private var nightLightToggleJob: Job? = null
+  private var fanToggleJob: Job? = null
+  private var powerProfileJob: Job? = null
+  private var macroTileJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
@@ -198,6 +202,12 @@ class DashboardViewModel @Inject constructor(
           resetMediaInteractionState()
           nightLightToggleJob?.cancel()
           nightLightToggleJob = null
+          fanToggleJob?.cancel()
+          fanToggleJob = null
+          powerProfileJob?.cancel()
+          powerProfileJob = null
+          macroTileJob?.cancel()
+          macroTileJob = null
           bannerController.dismiss()
           appsRepository.clearSessionCache()
         }
@@ -211,6 +221,7 @@ class DashboardViewModel @Inject constructor(
             isTogglingFan = if (state is ConnectionState.Connected) current.isTogglingFan else false,
             isCyclingPowerProfile = if (state is ConnectionState.Connected) current.isCyclingPowerProfile else false,
             isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
+            executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
@@ -428,7 +439,7 @@ class DashboardViewModel @Inject constructor(
 
   fun toggleFanMode() {
     val current = _uiState.value
-    if (current.isTogglingFan) return
+    if (current.isTogglingFan || fanToggleJob?.isActive == true) return
     val fan = current.powerState.fan
     if (!fan.supported) return
     if (fan.setupRequired) {
@@ -439,10 +450,11 @@ class DashboardViewModel @Inject constructor(
       return
     }
     val nextMode = if (fan.isMaxBoost) FanMode.AUTO else FanMode.MAX
-    viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isTogglingFan = true) }
       try {
         val res = setFanModeUseCase(nextMode)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show(
             message = "Fan mode: ${nextMode.label}",
@@ -455,9 +467,14 @@ class DashboardViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isTogglingFan = false) }
+        if (fanToggleJob === coroutineContext[Job]) {
+          fanToggleJob = null
+          _uiState.update { it.copy(isTogglingFan = false) }
+        }
       }
     }
+    fanToggleJob = job
+    job.start()
   }
 
   fun setKeepScreenAwake(enabled: Boolean) {
@@ -547,12 +564,13 @@ class DashboardViewModel @Inject constructor(
 
   fun cyclePowerProfile() {
     val current = _uiState.value
-    if (current.isCyclingPowerProfile) return
+    if (current.isCyclingPowerProfile || powerProfileJob?.isActive == true) return
     val nextProfile = nextPowerProfile(current.powerState) ?: return
-    viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isCyclingPowerProfile = true) }
       try {
         val res = setPowerProfileUseCase(nextProfile)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show(
             message = "Power profile: ${nextProfile.label}",
@@ -565,9 +583,14 @@ class DashboardViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isCyclingPowerProfile = false) }
+        if (powerProfileJob === coroutineContext[Job]) {
+          powerProfileJob = null
+          _uiState.update { it.copy(isCyclingPowerProfile = false) }
+        }
       }
     }
+    powerProfileJob = job
+    job.start()
   }
 
   fun toggleMicMute() {
@@ -702,7 +725,21 @@ class DashboardViewModel @Inject constructor(
       resetMediaInteractionState()
       nightLightToggleJob?.cancel()
       nightLightToggleJob = null
-      _uiState.update { it.copy(isDraggingVolume = false, isTogglingNightLight = false) }
+      fanToggleJob?.cancel()
+      fanToggleJob = null
+      powerProfileJob?.cancel()
+      powerProfileJob = null
+      macroTileJob?.cancel()
+      macroTileJob = null
+      _uiState.update {
+        it.copy(
+          isDraggingVolume = false,
+          isTogglingNightLight = false,
+          isTogglingFan = false,
+          isCyclingPowerProfile = false,
+          executingTileId = null,
+        )
+      }
       disconnectHostUseCase()
     }
   }
@@ -731,13 +768,14 @@ class DashboardViewModel @Inject constructor(
       )
       return
     }
-    if (_uiState.value.executingTileId != null) return
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
 
-    viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(executingTileId = tile.id) }
       try {
         if (tile.isPinnedApp) {
           val res = launchAppUseCase(tile.desktopId)
+          if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
           val message = when {
             res.success -> "Launched ${tile.title}"
             res.error.contains("not found", ignoreCase = true) ->
@@ -752,6 +790,7 @@ class DashboardViewModel @Inject constructor(
         }
 
         val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         bannerController.show(
           message = if (res.success) {
             "${tile.title} executed"
@@ -761,11 +800,16 @@ class DashboardViewModel @Inject constructor(
           severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
         )
       } finally {
-        _uiState.update { current ->
-          if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+        if (macroTileJob === coroutineContext[Job]) {
+          macroTileJob = null
+          _uiState.update { current ->
+            if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+          }
         }
       }
     }
+    macroTileJob = job
+    job.start()
   }
 
   fun reorderTiles(fromIndex: Int, toIndex: Int) {

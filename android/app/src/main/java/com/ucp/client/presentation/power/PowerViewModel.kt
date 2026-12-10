@@ -24,6 +24,7 @@ import com.ucp.client.presentation.common.InAppBanner
 import com.ucp.client.presentation.common.InAppBannerController
 import com.ucp.client.presentation.dashboard.DashboardViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,14 @@ class PowerViewModel @Inject constructor(
 
   private var pollingJob: Job? = null
   private var pollingRequested: Boolean = false
+  private var skipNextImmediatePoll: Boolean = false
+  private var isPollRefreshInFlight: Boolean = false
+  private var initialSyncJob: Job? = null
+  private var refreshJob: Job? = null
+  private var profileJob: Job? = null
+  private var fanJob: Job? = null
+  private var lockJob: Job? = null
+  private var powerActionJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -116,11 +125,14 @@ class PowerViewModel @Inject constructor(
     viewModelScope.launch {
       connectionRepository.connectionState.collect { conn ->
         if (conn is ConnectionState.Connected) {
+          triggerInitialSyncIfNeeded()
           if (pollingRequested) {
             startPollingLoop()
           }
         } else {
           stopPollingLoop()
+          cancelAllActionJobs()
+          skipNextImmediatePoll = false
           _uiState.update {
             it.copy(
               pendingConfirmAction = null,
@@ -134,18 +146,53 @@ class PowerViewModel @Inject constructor(
         }
       }
     }
+  }
 
-    viewModelScope.launch {
-      if (!powerRepository.powerState.value.synced) {
-        val res = getPowerStateUseCase()
-        if (!res.success && !powerRepository.powerState.value.synced) {
-          _uiState.update { it.copy(powerState = it.powerState.copy(available = false, synced = true)) }
+  private fun triggerInitialSyncIfNeeded() {
+    val needPower = !powerRepository.powerState.value.synced
+    val needBattery = !batteryRepository.batteryState.value.synced
+    if (!needPower && !needBattery) return
+    if (initialSyncJob?.isActive == true) return
+    if (needPower) {
+      skipNextImmediatePoll = true
+    }
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        if (!powerRepository.powerState.value.synced) {
+          val res = getPowerStateUseCase()
+          if (!res.success &&
+            !powerRepository.powerState.value.synced &&
+            connectionRepository.connectionState.value is ConnectionState.Connected
+          ) {
+            _uiState.update { it.copy(powerState = it.powerState.copy(available = false, synced = true)) }
+          }
+        }
+        if (!batteryRepository.batteryState.value.synced) {
+          getBatteryStateUseCase()
+        }
+      } finally {
+        if (initialSyncJob === coroutineContext[Job]) {
+          initialSyncJob = null
         }
       }
-      if (!batteryRepository.batteryState.value.synced) {
-        getBatteryStateUseCase()
-      }
     }
+    initialSyncJob = job
+    job.start()
+  }
+
+  private fun cancelAllActionJobs() {
+    initialSyncJob?.cancel()
+    initialSyncJob = null
+    refreshJob?.cancel()
+    refreshJob = null
+    profileJob?.cancel()
+    profileJob = null
+    fanJob?.cancel()
+    fanJob = null
+    lockJob?.cancel()
+    lockJob = null
+    powerActionJob?.cancel()
+    powerActionJob = null
   }
 
   fun setInitialFocusDevice(deviceId: String?) {
@@ -169,10 +216,19 @@ class PowerViewModel @Inject constructor(
   private fun startPollingLoop() {
     if (pollingJob?.isActive == true) return
     pollingJob = viewModelScope.launch {
+      if (skipNextImmediatePoll) {
+        skipNextImmediatePoll = false
+        delay(TELEMETRY_POLL_INTERVAL_MS)
+      }
       while (isActive && pollingRequested && connectionRepository.connectionState.value is ConnectionState.Connected) {
         val state = _uiState.value
         if (!state.isRefreshing && !state.isSettingProfile && !state.isTogglingFan && state.executingPowerAction == null) {
-          refreshPowerStateUseCase()
+          isPollRefreshInFlight = true
+          try {
+            refreshPowerStateUseCase()
+          } finally {
+            isPollRefreshInFlight = false
+          }
         }
         delay(TELEMETRY_POLL_INTERVAL_MS)
       }
@@ -182,34 +238,49 @@ class PowerViewModel @Inject constructor(
   private fun stopPollingLoop() {
     pollingJob?.cancel()
     pollingJob = null
+    isPollRefreshInFlight = false
   }
 
   fun refreshAll() {
-    if (_uiState.value.isRefreshing) return
-    viewModelScope.launch {
+    if (_uiState.value.isRefreshing || refreshJob?.isActive == true || isPollRefreshInFlight) return
+    skipNextImmediatePoll = true
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshing = true) }
       try {
         val powerRes = refreshPowerStateUseCase()
         val batteryRes = refreshBatteryStateUseCase()
-        if (!powerRes.success && !batteryRes.success) {
+        if (!powerRes.success &&
+          !batteryRes.success &&
+          connectionRepository.connectionState.value is ConnectionState.Connected
+        ) {
           bannerController.show(
             message = powerRes.error.ifBlank { batteryRes.error.ifBlank { "Refresh failed" } },
             severity = BannerSeverity.ERROR,
           )
         }
       } finally {
-        _uiState.update { it.copy(isRefreshing = false) }
+        if (refreshJob === coroutineContext[Job]) {
+          refreshJob = null
+          _uiState.update { it.copy(isRefreshing = false) }
+        }
       }
     }
+    refreshJob = job
+    job.start()
   }
 
   fun selectPowerProfile(profile: PowerProfile) {
     val current = _uiState.value
-    if (current.isSettingProfile || current.powerState.activeProfile == profile) return
-    viewModelScope.launch {
+    if (current.isSettingProfile || profileJob?.isActive == true) return
+    if (!current.powerState.profileAvailable) return
+    val available = current.powerState.availableProfiles
+    if (available.isNotEmpty() && profile !in available) return
+    if (current.powerState.activeProfile == profile) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isSettingProfile = true) }
       try {
         val res = setPowerProfileUseCase(profile)
+        if (connectionRepository.connectionState.value !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show("Power profile: ${profile.label}", BannerSeverity.SUCCESS)
         } else {
@@ -219,26 +290,35 @@ class PowerViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isSettingProfile = false) }
+        if (profileJob === coroutineContext[Job]) {
+          profileJob = null
+          _uiState.update { it.copy(isSettingProfile = false) }
+        }
       }
     }
+    profileJob = job
+    job.start()
   }
 
   fun setFanMode(mode: FanMode) {
     val current = _uiState.value
     if (mode != FanMode.AUTO && mode != FanMode.MAX) return
-    if (current.isTogglingFan || current.powerState.fan.mode == mode) return
-    if (current.powerState.fan.setupRequired) {
+    if (current.isTogglingFan || fanJob?.isActive == true) return
+    val fan = current.powerState.fan
+    if (!fan.supported) return
+    if (fan.setupRequired) {
       bannerController.show(
         message = "Run sudo ./scripts/setup-fan-control.sh on Ubuntu to enable fan control",
         severity = BannerSeverity.INFO,
       )
       return
     }
-    viewModelScope.launch {
+    if (!fan.controllable || fan.mode == mode) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isTogglingFan = true) }
       try {
         val res = setFanModeUseCase(mode)
+        if (connectionRepository.connectionState.value !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show("Fan mode: ${mode.label}", BannerSeverity.SUCCESS)
         } else {
@@ -248,20 +328,26 @@ class PowerViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isTogglingFan = false) }
+        if (fanJob === coroutineContext[Job]) {
+          fanJob = null
+          _uiState.update { it.copy(isTogglingFan = false) }
+        }
       }
     }
+    fanJob = job
+    job.start()
   }
 
   fun lockScreen() {
-    if (_uiState.value.isLockExecuting) return
-    viewModelScope.launch {
+    if (_uiState.value.isLockExecuting || lockJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isLockExecuting = true) }
       try {
         val res = sendMacroUseCase(
           macroId = DashboardViewModel.LOCK_SCREEN_TILE_ID,
           action = DashboardViewModel.LOCK_SCREEN_ACTION,
         )
+        if (connectionRepository.connectionState.value !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show("Ubuntu screen locked", BannerSeverity.SUCCESS)
         } else {
@@ -271,9 +357,14 @@ class PowerViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isLockExecuting = false) }
+        if (lockJob === coroutineContext[Job]) {
+          lockJob = null
+          _uiState.update { it.copy(isLockExecuting = false) }
+        }
       }
     }
+    lockJob = job
+    job.start()
   }
 
   fun requestPowerAction(action: SystemPowerAction) {
@@ -288,11 +379,12 @@ class PowerViewModel @Inject constructor(
 
   fun confirmPowerAction() {
     val action = _uiState.value.pendingConfirmAction ?: return
-    if (_uiState.value.executingPowerAction != null) return
-    viewModelScope.launch {
+    if (_uiState.value.executingPowerAction != null || powerActionJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(executingPowerAction = action) }
       try {
         val res = executePowerActionUseCase(action)
+        if (connectionRepository.connectionState.value !is ConnectionState.Connected) return@launch
         if (res.success) {
           _uiState.update { it.copy(pendingConfirmAction = null) }
           bannerController.show(
@@ -307,9 +399,14 @@ class PowerViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(executingPowerAction = null) }
+        if (powerActionJob === coroutineContext[Job]) {
+          powerActionJob = null
+          _uiState.update { it.copy(executingPowerAction = null) }
+        }
       }
     }
+    powerActionJob = job
+    job.start()
   }
 
   fun dismissBanner() {
@@ -318,6 +415,7 @@ class PowerViewModel @Inject constructor(
 
   override fun onCleared() {
     stopPollingLoop()
+    cancelAllActionJobs()
     super.onCleared()
   }
 

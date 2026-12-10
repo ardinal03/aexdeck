@@ -459,7 +459,7 @@ private fun PowerProfileCard(
                 color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
                 shape = RoundedCornerShape(14.dp),
               )
-              .clickable(enabled = powerState.profileAvailable && !isUpdating) {
+              .clickable(enabled = powerState.profileAvailable && !isUpdating && !selected) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onSelectProfile(profile)
               }
@@ -630,16 +630,26 @@ private fun FanAndThermalCard(
     }
 
     if (fan.fans.isNotEmpty()) {
-      Row(
+      Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        fan.fans.forEach { reading ->
-          FanRpmChip(
-            reading = reading,
-            isBoosted = isMax,
-            modifier = Modifier.weight(1f),
-          )
+        fan.fans.chunked(2).forEach { rowFans ->
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            rowFans.forEach { reading ->
+              FanRpmChip(
+                reading = reading,
+                isBoosted = isMax,
+                modifier = Modifier.weight(1f),
+              )
+            }
+            if (rowFans.size == 1 && fan.fans.size > 2) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
+          }
         }
       }
     }
@@ -682,7 +692,7 @@ private fun FanModeSegmentButton(
         color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
         shape = RoundedCornerShape(14.dp),
       )
-      .clickable(enabled = enabled, onClick = onClick)
+      .clickable(enabled = enabled && !selected, onClick = onClick)
       .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
