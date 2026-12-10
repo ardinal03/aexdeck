@@ -51,8 +51,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
-          shellcheck scripts/*.sh .agents/skills/ucp-security-review/scripts/audit-invariants.sh
-          ./.agents/skills/ucp-security-review/scripts/audit-invariants.sh
+          shellcheck scripts/*.sh .agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
+          ./.agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
 
       - name: Vet
         run: go vet ./...
@@ -63,16 +63,16 @@ jobs:
       - name: Build binary & .deb package smoke check
         run: |
           ./scripts/package.sh
-          ./build/ubuntu-control-panel --version
-          DEB_FILE=$(ls dist/ubuntu-control-panel_*.deb | head -n1)
+          ./build/aexdeck --version
+          DEB_FILE=$(ls dist/aexdeck_*.deb | head -n1)
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/ubuntu-control-panel.service"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/aexdeck.service"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/modules-load.d/aexdeck-i2c.conf"
+          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/aexdeck/scripts/setup-fan-control.sh"
 
   android-client:
     name: Android Client (Kotlin + Lint + R8)

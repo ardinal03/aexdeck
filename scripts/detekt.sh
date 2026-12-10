@@ -6,7 +6,7 @@ DETEKT_VERSION="1.23.8"
 # Official Maven Central SHA-256 for detekt-cli-1.23.8-all.jar
 DETEKT_SHA256="3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245"
 
-CACHE_DIR="${UCP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ubuntu-control-panel/tools}"
+CACHE_DIR="${AEXDECK_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/aexdeck/tools}"
 (umask 077 && mkdir -p "$CACHE_DIR")
 chmod 0700 "$CACHE_DIR"
 DETEKT_JAR="${CACHE_DIR}/detekt-cli-${DETEKT_VERSION}-all.jar"

@@ -2,13 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${UCP_VERSION:-$(sed -n 's/^Version: //p' packaging/debian/control | head -n1)}"
+VERSION="${AEXDECK_VERSION:-$(sed -n 's/^Version: //p' packaging/debian/control | head -n1)}"
 VERSION="${VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+~-]+$ ]]; then
   echo "Invalid VERSION: ${VERSION}" >&2
   exit 1
 fi
-export UCP_VERSION="${VERSION}"
+export AEXDECK_VERSION="${VERSION}"
 
 ./scripts/build.sh
 
@@ -22,47 +22,47 @@ mkdir -p \
   packaging/root/usr/share/icons/hicolor/64x64/apps \
   packaging/root/usr/share/icons/hicolor/128x128/apps \
   packaging/root/usr/share/icons/hicolor/256x256/apps \
-  packaging/root/usr/share/ubuntu-control-panel/scripts \
+  packaging/root/usr/share/aexdeck/scripts \
   packaging/root/usr/lib/systemd/user/graphical-session.target.wants \
   packaging/root/usr/lib/udev/rules.d \
   packaging/root/usr/lib/modules-load.d
 
-cp build/ubuntu-control-panel packaging/root/usr/bin/ubuntu-control-panel
-chmod 0755 packaging/root/usr/bin/ubuntu-control-panel
+cp build/aexdeck packaging/root/usr/bin/aexdeck
+chmod 0755 packaging/root/usr/bin/aexdeck
 
-cp packaging/ubuntu-control-panel.desktop packaging/root/usr/share/applications/ubuntu-control-panel.desktop
-cp packaging/icons/ubuntu-control-panel.svg packaging/root/usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg
+cp packaging/aexdeck.desktop packaging/root/usr/share/applications/aexdeck.desktop
+cp packaging/icons/aexdeck.svg packaging/root/usr/share/icons/hicolor/scalable/apps/aexdeck.svg
 for sz in 48x48 64x64 128x128 256x256; do
-  cp "packaging/icons/hicolor/${sz}/apps/ubuntu-control-panel.png" \
-    "packaging/root/usr/share/icons/hicolor/${sz}/apps/ubuntu-control-panel.png"
+  cp "packaging/icons/hicolor/${sz}/apps/aexdeck.png" \
+    "packaging/root/usr/share/icons/hicolor/${sz}/apps/aexdeck.png"
 done
-cp packaging/ubuntu-control-panel.service packaging/root/usr/lib/systemd/user/ubuntu-control-panel.service
-ln -sf ../ubuntu-control-panel.service packaging/root/usr/lib/systemd/user/graphical-session.target.wants/ubuntu-control-panel.service
+cp packaging/aexdeck.service packaging/root/usr/lib/systemd/user/aexdeck.service
+ln -sf ../aexdeck.service packaging/root/usr/lib/systemd/user/graphical-session.target.wants/aexdeck.service
 
-cp packaging/60-ubuntu-control-panel-i2c.rules packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules
-cp packaging/60-ubuntu-control-panel-fan.rules packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules
-cp packaging/ubuntu-control-panel-i2c.conf packaging/root/usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf
+cp packaging/60-aexdeck-i2c.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules
+cp packaging/60-aexdeck-fan.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules
+cp packaging/aexdeck-i2c.conf packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf
 
-cp scripts/setup-ddcutil.sh packaging/root/usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh
-cp scripts/setup-bluez-battery.sh packaging/root/usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh
-cp scripts/setup-fan-control.sh packaging/root/usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh
+cp scripts/setup-ddcutil.sh packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh
+cp scripts/setup-bluez-battery.sh packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh
+cp scripts/setup-fan-control.sh packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
 
 chmod 0644 \
-  packaging/root/usr/share/applications/ubuntu-control-panel.desktop \
-  packaging/root/usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg \
-  packaging/root/usr/share/icons/hicolor/48x48/apps/ubuntu-control-panel.png \
-  packaging/root/usr/share/icons/hicolor/64x64/apps/ubuntu-control-panel.png \
-  packaging/root/usr/share/icons/hicolor/128x128/apps/ubuntu-control-panel.png \
-  packaging/root/usr/share/icons/hicolor/256x256/apps/ubuntu-control-panel.png \
-  packaging/root/usr/lib/systemd/user/ubuntu-control-panel.service \
-  packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules \
-  packaging/root/usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules \
-  packaging/root/usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf
+  packaging/root/usr/share/applications/aexdeck.desktop \
+  packaging/root/usr/share/icons/hicolor/scalable/apps/aexdeck.svg \
+  packaging/root/usr/share/icons/hicolor/48x48/apps/aexdeck.png \
+  packaging/root/usr/share/icons/hicolor/64x64/apps/aexdeck.png \
+  packaging/root/usr/share/icons/hicolor/128x128/apps/aexdeck.png \
+  packaging/root/usr/share/icons/hicolor/256x256/apps/aexdeck.png \
+  packaging/root/usr/lib/systemd/user/aexdeck.service \
+  packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules \
+  packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules \
+  packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf
 
 chmod 0755 \
-  packaging/root/usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh \
-  packaging/root/usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh \
-  packaging/root/usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh
+  packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh \
+  packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh \
+  packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
 
 find packaging/root -type d -exec chmod 0755 {} +
 
@@ -72,7 +72,7 @@ set -e
 case "$1" in
   configure)
     # Clean up legacy pre-1.0.0 XDG autostart entry when upgrading to systemd --user.
-    rm -f /etc/xdg/autostart/ubuntu-control-panel.desktop
+    rm -f /etc/xdg/autostart/aexdeck.desktop
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications || true
     fi
@@ -82,8 +82,8 @@ case "$1" in
     if ! getent group i2c >/dev/null 2>&1; then
       groupadd --system i2c || true
     fi
-    if ! getent group ucp-fan >/dev/null 2>&1; then
-      groupadd --system ucp-fan || true
+    if ! getent group aexdeck-fan >/dev/null 2>&1; then
+      groupadd --system aexdeck-fan || true
     fi
     if command -v modprobe >/dev/null 2>&1; then
       modprobe i2c-dev || true
@@ -94,8 +94,8 @@ case "$1" in
       udevadm trigger --subsystem-match=hwmon || true
     fi
     # Never launch a GTK user-session daemon as root during dpkg configure.
-    rm -f /run/ubuntu-control-panel.was-running
-    echo "Ubuntu Control Panel installed. Start now with: systemctl --user daemon-reload && systemctl --user enable --now ubuntu-control-panel.service"
+    rm -f /run/aexdeck.was-running
+    echo "AEXDeck installed. Start now with: systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service"
     ;;
 esac
 exit 0
@@ -108,10 +108,10 @@ case "$1" in
   remove|upgrade|deconfigure)
     # Gracefully stop any running packaged daemon instances during package removal or upgrade.
     if command -v pgrep >/dev/null 2>&1 && command -v pkill >/dev/null 2>&1; then
-      if pgrep -f '^/usr/bin/ubuntu-control-panel([[:space:]]|$)' >/dev/null 2>&1; then
-        pkill -TERM -f '^/usr/bin/ubuntu-control-panel([[:space:]]|$)' || true
+      if pgrep -f '^/usr/bin/aexdeck([[:space:]]|$)' >/dev/null 2>&1; then
+        pkill -TERM -f '^/usr/bin/aexdeck([[:space:]]|$)' || true
         i=0
-        while pgrep -f '^/usr/bin/ubuntu-control-panel([[:space:]]|$)' >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
+        while pgrep -f '^/usr/bin/aexdeck([[:space:]]|$)' >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
           sleep 0.1
           i=$((i + 1))
         done
@@ -154,6 +154,6 @@ sed \
 chmod 0644 packaging/root/DEBIAN/control
 
 mkdir -p dist
-DEB_PATH="dist/ubuntu-control-panel_${VERSION}_${ARCH}.deb"
+DEB_PATH="dist/aexdeck_${VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group --build packaging/root "${DEB_PATH}"
 echo "Built package: ${DEB_PATH}"

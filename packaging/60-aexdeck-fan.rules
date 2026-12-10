@@ -1,0 +1,2 @@
+# Allow members of the aexdeck-fan group to toggle hwmon fan auto/max mode (pwm*_enable) without root.
+ACTION=="add|change", SUBSYSTEM=="hwmon", RUN+="/bin/sh -c 'for f in \"/sys$$1\"/pwm*_enable; do [ -e \"$$f\" ] || continue; /usr/bin/chgrp aexdeck-fan -- \"$$f\" 2>/dev/null || true; /usr/bin/chmod 0664 -- \"$$f\" 2>/dev/null || true; done' _ %p"

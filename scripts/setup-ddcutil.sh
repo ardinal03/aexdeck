@@ -29,20 +29,20 @@ if [ "$HAS_VALID_TARGET_USER" -eq 1 ]; then
   usermod -aG i2c -- "$TARGET_USER"
 fi
 
-SRC_MODULES_CONF="$REPO_ROOT/packaging/ubuntu-control-panel-i2c.conf"
-SRC_UDEV_RULES="$REPO_ROOT/packaging/60-ubuntu-control-panel-i2c.rules"
+SRC_MODULES_CONF="$REPO_ROOT/packaging/aexdeck-i2c.conf"
+SRC_UDEV_RULES="$REPO_ROOT/packaging/60-aexdeck-i2c.rules"
 
 if [ -f "$SRC_MODULES_CONF" ]; then
-  install -D -m 0644 -- "$SRC_MODULES_CONF" /usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf
-elif [ ! -f /usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf ] && [ ! -f /etc/modules-load.d/ubuntu-control-panel-i2c.conf ]; then
-  echo "Error: missing ubuntu-control-panel-i2c.conf in /usr/lib/modules-load.d/ or /etc/modules-load.d/." >&2
+  install -D -m 0644 -- "$SRC_MODULES_CONF" /usr/lib/modules-load.d/aexdeck-i2c.conf
+elif [ ! -f /usr/lib/modules-load.d/aexdeck-i2c.conf ] && [ ! -f /etc/modules-load.d/aexdeck-i2c.conf ]; then
+  echo "Error: missing aexdeck-i2c.conf in /usr/lib/modules-load.d/ or /etc/modules-load.d/." >&2
   exit 1
 fi
 
 if [ -f "$SRC_UDEV_RULES" ]; then
-  install -D -m 0644 -- "$SRC_UDEV_RULES" /usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules
-elif [ ! -f /usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules ] && [ ! -f /lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules ]; then
-  echo "Error: missing 60-ubuntu-control-panel-i2c.rules in /usr/lib/udev/rules.d/ or /lib/udev/rules.d/." >&2
+  install -D -m 0644 -- "$SRC_UDEV_RULES" /usr/lib/udev/rules.d/60-aexdeck-i2c.rules
+elif [ ! -f /usr/lib/udev/rules.d/60-aexdeck-i2c.rules ] && [ ! -f /lib/udev/rules.d/60-aexdeck-i2c.rules ]; then
+  echo "Error: missing 60-aexdeck-i2c.rules in /usr/lib/udev/rules.d/ or /lib/udev/rules.d/." >&2
   exit 1
 fi
 

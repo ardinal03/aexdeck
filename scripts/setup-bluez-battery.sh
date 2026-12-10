@@ -10,7 +10,7 @@ if [ "${EUID:-$(id -u)}" -ne 0 ]; then
 fi
 
 CONF_FILE="/etc/bluetooth/main.conf"
-BACKUP_FILE="/etc/bluetooth/main.conf.ucp.bak"
+BACKUP_FILE="/etc/bluetooth/main.conf.aexdeck.bak"
 
 if [ ! -f "$CONF_FILE" ]; then
   echo "BlueZ configuration not found at $CONF_FILE. Is bluez installed?" >&2
@@ -23,7 +23,7 @@ if [ ! -e "$BACKUP_FILE" ] && [ ! -L "$BACKUP_FILE" ]; then
 fi
 
 # Idempotently set Experimental = true under [General] using a same-filesystem atomic replace.
-TMP_FILE="$(mktemp /etc/bluetooth/.main.conf.ucp.XXXXXX)"
+TMP_FILE="$(mktemp /etc/bluetooth/.main.conf.aexdeck.XXXXXX)"
 trap 'rm -f -- "${TMP_FILE:-}"' EXIT
 
 awk '
@@ -77,4 +77,4 @@ systemctl restart bluetooth.service
 echo "BlueZ Experimental setup complete:"
 grep -nE '^[[:space:]]*\[General\]|^[[:space:]]*Experimental[[:space:]]*=' "$CONF_FILE" || true
 echo "Service status: $(systemctl is-active bluetooth.service || true)"
-echo "Tip: If a Bluetooth peripheral is already connected, disconnect and reconnect it, then tap Refresh in Ubuntu Control Panel."
+echo "Tip: If a Bluetooth peripheral is already connected, disconnect and reconnect it, then tap Refresh in AEXDeck."
