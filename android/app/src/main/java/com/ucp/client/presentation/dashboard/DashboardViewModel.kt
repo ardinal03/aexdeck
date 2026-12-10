@@ -146,6 +146,7 @@ class DashboardViewModel @Inject constructor(
   private var volumeRefreshJob: Job? = null
   private var muteToggleJob: Job? = null
   private var micMuteJob: Job? = null
+  private var nightLightToggleJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
@@ -195,6 +196,8 @@ class DashboardViewModel @Inject constructor(
         if (state !is ConnectionState.Connected) {
           resetVolumeInteractionState()
           resetMediaInteractionState()
+          nightLightToggleJob?.cancel()
+          nightLightToggleJob = null
           bannerController.dismiss()
           appsRepository.clearSessionCache()
         }
@@ -513,14 +516,15 @@ class DashboardViewModel @Inject constructor(
 
   fun toggleNightLight() {
     val current = _uiState.value
-    if (current.isTogglingNightLight) return
+    if (current.isTogglingNightLight || nightLightToggleJob?.isActive == true) return
     val nightLight = current.displayState.nightLight
     if (!nightLight.supported) return
     val nextEnabled = !(nightLight.enabled || nightLight.active)
-    viewModelScope.launch {
+    nightLightToggleJob = viewModelScope.launch {
       _uiState.update { it.copy(isTogglingNightLight = true) }
       try {
         val res = setNightLightUseCase(enabled = nextEnabled)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         if (res.success) {
           bannerController.show(
             message = if (nextEnabled) "Night Light enabled" else "Night Light disabled",
@@ -533,7 +537,10 @@ class DashboardViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isTogglingNightLight = false) }
+        if (nightLightToggleJob === coroutineContext[Job]) {
+          nightLightToggleJob = null
+          _uiState.update { it.copy(isTogglingNightLight = false) }
+        }
       }
     }
   }
@@ -693,7 +700,9 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       resetVolumeInteractionState()
       resetMediaInteractionState()
-      _uiState.update { it.copy(isDraggingVolume = false) }
+      nightLightToggleJob?.cancel()
+      nightLightToggleJob = null
+      _uiState.update { it.copy(isDraggingVolume = false, isTogglingNightLight = false) }
       disconnectHostUseCase()
     }
   }

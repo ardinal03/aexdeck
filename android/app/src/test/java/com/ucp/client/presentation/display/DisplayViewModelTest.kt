@@ -454,4 +454,61 @@ class DisplayViewModelTest {
     advanceUntilIdle()
     assertEquals(42, vm.uiState.value.displayState.displays.first { it.id == "ext:DP-1" }.brightness)
   }
+
+  @Test
+  fun nightLightToggleDeduplicatesAndFailurePreservesBrightnessDragLock() = runTest(testDispatcher) {
+    coEvery { displayRepo.setNightLight(enabled = true, temperature = null) } coAnswers {
+      delay(100)
+      MacroResult(success = false, error = "night light failed")
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Lock built-in brightness at 85 while dragging.
+    vm.onDisplayBrightnessChange("builtin:eDP-1", isBuiltin = true, level = 85)
+    assertEquals(85, vm.uiState.value.displayState.displays.first { it.id == "builtin:eDP-1" }.brightness)
+
+    // Double-tap Night Light toggle -> only one RPC sent; failure rolls back Night Light but keeps brightness lock.
+    vm.toggleNightLight(true)
+    vm.toggleNightLight(true)
+    assertTrue(vm.uiState.value.isTogglingNightLight)
+
+    advanceTimeBy(150)
+    runCurrent()
+
+    assertFalse(vm.uiState.value.isTogglingNightLight)
+    assertFalse(vm.uiState.value.displayState.nightLight.enabled)
+    assertEquals(85, vm.uiState.value.displayState.displays.first { it.id == "builtin:eDP-1" }.brightness)
+    coVerify(exactly = 1) { displayRepo.setNightLight(enabled = true, temperature = null) }
+  }
+
+  @Test
+  fun applyPresetAndOfflineReconnectRefreshWorkCleanly() = runTest(testDispatcher) {
+    // Start disconnected: init must NOT trigger refreshDisplay.
+    connectionFlow.value = ConnectionState.Disconnected
+    val vm = createViewModel()
+    advanceUntilIdle()
+    coVerify(exactly = 0) { displayRepo.refreshDisplay() }
+
+    // Transition to Connected: auto-refreshes once.
+    val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
+    connectionFlow.value = ConnectionState.Connected(host, "h1")
+    advanceUntilIdle()
+    coVerify(exactly = 1) { displayRepo.refreshDisplay() }
+
+    // Repeating same preset 40 must dispatch again (lastSentBrightness[TARGET_ALL] cleared).
+    vm.applyPreset(40)
+    advanceUntilIdle()
+    vm.applyPreset(40)
+    advanceUntilIdle()
+    coVerify(exactly = 2) { displayRepo.setAllBrightness(40) }
+
+    // No controllable displays -> applyPreset is a no-op.
+    displayFlow.value = displayFlow.value.copy(displays = emptyList())
+    advanceUntilIdle()
+    vm.applyPreset(75)
+    advanceUntilIdle()
+    coVerify(exactly = 0) { displayRepo.setAllBrightness(75) }
+  }
 }

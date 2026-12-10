@@ -459,7 +459,7 @@ private fun BrightnessControlsSection(
 
     when {
       displayState.displays.isEmpty() -> {
-        EmptyDisplayCard(onRefresh = onRefresh)
+        EmptyDisplayCard(isRefreshing = isRefreshing, onRefresh = onRefresh)
       }
 
       displayState.hasMultipleDisplays && linkDisplays -> {
@@ -470,6 +470,7 @@ private fun BrightnessControlsSection(
           subtitle = displayState.displays.joinToString(" · ") { it.name.ifBlank { it.connector } },
           brightness = displayState.masterBrightness,
           available = controllable.isNotEmpty(),
+          resetKey = controllable.map { it.id },
           onSliderChange = onMasterChange,
           onSliderChangeFinished = onMasterFinished,
         )
@@ -509,6 +510,7 @@ private fun MasterBrightnessCard(
   subtitle: String,
   brightness: Int,
   available: Boolean,
+  resetKey: Any?,
   onSliderChange: (Int) -> Unit,
   onSliderChangeFinished: () -> Unit,
 ) {
@@ -523,6 +525,7 @@ private fun MasterBrightnessCard(
     onSliderChange = onSliderChange,
     onSliderChangeFinished = onSliderChangeFinished,
     onRetry = null,
+    resetKey = resetKey,
   )
 }
 
@@ -570,6 +573,7 @@ private fun BrightnessSliderCard(
   onSliderChangeFinished: () -> Unit,
   onRetry: (() -> Unit)?,
   isDetecting: Boolean = false,
+  resetKey: Any? = Unit,
 ) {
   val sliderState = rememberUcpSteppedSliderState(
     remoteValue = brightness,
@@ -577,6 +581,7 @@ private fun BrightnessSliderCard(
     step = 1,
     enabled = available,
     confirmTimeoutMs = 1200L,
+    resetKey = resetKey,
   )
 
   val effectiveLevel = sliderState.displayValue
@@ -757,7 +762,10 @@ private fun UnavailableNoticeStrip(
 }
 
 @Composable
-private fun EmptyDisplayCard(onRefresh: () -> Unit) {
+private fun EmptyDisplayCard(
+  isRefreshing: Boolean,
+  onRefresh: () -> Unit,
+) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -770,12 +778,12 @@ private fun EmptyDisplayCard(onRefresh: () -> Unit) {
   ) {
     Column(modifier = Modifier.weight(1f)) {
       Text(
-        text = "No active displays",
+        text = if (isRefreshing) "Detecting displays..." else "No active displays",
         style = MaterialTheme.typography.titleMedium,
         color = UcpColors.TextPrimary,
       )
       Text(
-        text = "Tap Refresh to query Ubuntu display status",
+        text = if (isRefreshing) "Querying Ubuntu display status..." else "Tap Refresh to query Ubuntu display status",
         style = MaterialTheme.typography.bodySmall,
         color = UcpColors.TextSecondary,
       )
