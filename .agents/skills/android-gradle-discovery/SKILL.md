@@ -12,9 +12,9 @@ description: >-
 All Android build files live under `android/` (single module `:app`):
 - `android/settings.gradle.kts` & `android/build.gradle.kts` — repositories & plugins
 - `android/gradle/libs.versions.toml` — version catalog (AGP, Kotlin 2.0.21, KSP, Hilt, Compose BOM, Room)
-- `android/app/build.gradle.kts` — `compileSdk = 37`, `minSdk = 24`, `targetSdk = 35`, Room `room.schemaLocation`, dynamic `ucpVersionName`/`ucpVersionCode`, and release `signingConfigs`
+- `android/app/build.gradle.kts` — `compileSdk = 37`, `minSdk = 24`, `targetSdk = 35`, Room `room.schemaLocation`, dynamic `aexdeckVersionName`/`aexdeckVersionCode`, and release `signingConfigs`
 - `android/gradle/wrapper/gradle-wrapper.properties` — Gradle `8.13`
-- `android/local.properties` — machine-local `sdk.dir` and optional `ucp.signing.*` (gitignored)
+- `android/local.properties` — machine-local `sdk.dir` and optional `aexdeck.signing.*` (gitignored)
 
 ## 1. Inspect Local Toolchain & Caches First
 
@@ -64,13 +64,13 @@ cd android && ./gradlew testDebugUnitTest --no-daemon
 ./scripts/detekt.sh
 cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 
-# Version-stamped release build (signed if ucp.signing.* or UCP_KEYSTORE_* are set)
-cd android && ./gradlew assembleRelease -PucpVersionName=1.0.0 -PucpVersionCode=10000 --no-daemon
+# Version-stamped release build (signed if aexdeck.signing.* or AEXDeck_KEYSTORE_* are set)
+cd android && ./gradlew assembleRelease -PaexdeckVersionName=1.0.0 -PaexdeckVersionCode=10000 --no-daemon
 ```
 
 ## 4. Validate Outputs
 
 - Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
 - Release APK: `android/app/build/outputs/apk/release/app-release.apk` (or `app-release-unsigned.apk` when signing properties are not set)
-- Room exported schema (must stay committed after DB changes): `android/app/schemas/com.ucp.client.data.local.UcpDatabase/`
+- Room exported schema (must stay committed after DB changes): `android/app/schemas/com.aexdeck.client.data.local.AexDeckDatabase/`
 - Lint HTML report (on lint failure): `android/app/build/reports/lint-results-debug.html`

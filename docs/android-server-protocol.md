@@ -1,18 +1,18 @@
-# Android–Ubuntu Wire Protocol (`ucp-1`)
+# Android–Ubuntu Wire Protocol (`aexdeck-1`)
 
 ## Transport & Discovery
 
 - **Channel:** TLS ≥1.2 over TCP on configured HTTPS port (`8443` prod / `18443` dev).
-- **Trust model:** Self-signed TLS provides transport confidentiality; peer identity is pinned and cryptographically enforced via mutual `ucp-1` Ed25519 handshake + challenge (clients/dialers may skip X.509 CA verification only when enforcing `ucp-1` Ed25519 verification).
+- **Trust model:** Self-signed TLS provides transport confidentiality; peer identity is pinned and cryptographically enforced via mutual `aexdeck-1` Ed25519 handshake + challenge (clients/dialers may skip X.509 CA verification only when enforcing `aexdeck-1` Ed25519 verification).
 - **Framing:** 4-byte big-endian uint32 length prefix + UTF-8 JSON `Message` bytes (max 10 MiB).
-- **mDNS service:** `_ubuntu-control._tcp.local` (instance name `"Ubuntu Control Panel"` in prod / `"Ubuntu Control Panel Development"` in dev; TXT records: `status=running`, `host_id=<sha256-ed25519-pub>`, `protocol=ucp-1`, `version=1.0`).
+- **mDNS service:** `_aexdeck._tcp.local` (instance name `"AEXDeck"` in prod / `"AEXDeck Development"` in dev; TXT records: `status=running`, `host_id=<sha256-ed25519-pub>`, `protocol=aexdeck-1`, `version=1.0`).
 - **UDP fallback & host-initiated wake:** Port `8444` (prod) / `18444` (dev).
   - Discovery request (Client → Host): `{"type":"discover_req"}`
-  - Discovery response (Host → Client): `{"type":"discover_resp","service":"ubuntu-control-panel","host_id":"<hex>","host_name":"Ubuntu Control Panel","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"ucp-1"}`
+  - Discovery response (Host → Client): `{"type":"discover_resp","service":"aexdeck","host_id":"<hex>","host_name":"AEXDeck","tcp_port":8443,"protocol":"tcp_tls","protocol_version":"aexdeck-1"}`
   - Signed connect wake (Host → Client, unicast to `last_ip` + Linux ARP neighbors + IPv4 LAN broadcast + periodic local `/24` unicast sweep on retry every `1500ms`):
-    `{"type":"connect_req","protocol_version":"ucp-1","host_id":"<hex>","host_name":"Ubuntu Control Panel","host_ip":"192.168.1.10","target_device_id":"<hex>","tcp_port":8443,"timestamp":0,"signature":"<b64>"}`
-    - Canonical string signed by host Ed25519 private key (`\n`-separated): `ucp-1\nconnect_req\n<host_id>\n<target_device_id>\n<tcp_port>\n<timestamp>\n<host_ip>` (bound to the actual outgoing interface IPv4 address).
-    - Clients verify `target_device_id`, `host_ip == UDP source IP`, `±30s` timestamp window, replay deduplication (`120s` TTL / max `64` entries), and `signature` against their pinned host public key before opening a standard outbound TLS `ucp-1` connection to `host_ip:tcp_port` (strictly pinning `expectedHostId == host_id`).
+    `{"type":"connect_req","protocol_version":"aexdeck-1","host_id":"<hex>","host_name":"AEXDeck","host_ip":"192.168.1.10","target_device_id":"<hex>","tcp_port":8443,"timestamp":0,"signature":"<b64>"}`
+    - Canonical string signed by host Ed25519 private key (`\n`-separated): `aexdeck-1\nconnect_req\n<host_id>\n<target_device_id>\n<tcp_port>\n<timestamp>\n<host_ip>` (bound to the actual outgoing interface IPv4 address).
+    - Clients verify `target_device_id`, `host_ip == UDP source IP`, `±30s` timestamp window, replay deduplication (`120s` TTL / max `64` entries), and `signature` against their pinned host public key before opening a standard outbound TLS `aexdeck-1` connection to `host_ip:tcp_port` (strictly pinning `expectedHostId == host_id`).
 
 ## Envelope
 
@@ -28,11 +28,11 @@ Timestamps are Unix seconds and must be within **±5 minutes** of peer clock. `d
 
 ### 1. `handshake_req` (Client → Host)
 ```json
-{"protocol_version":"ucp-1","device_id":"<hex>","device_name":"<name>","public_key":"<b64>","timestamp":0,"signature":"<b64>"}
+{"protocol_version":"aexdeck-1","device_id":"<hex>","device_name":"<name>","public_key":"<b64>","timestamp":0,"signature":"<b64>"}
 ```
 Canonical string signed by client private key (`\n`-separated):
 ```text
-ucp-1
+aexdeck-1
 <device_id>
 <device_name>
 <public_key>
@@ -41,22 +41,22 @@ ucp-1
 
 ### 2. `challenge_req` (Host → Client)
 ```json
-{"protocol_version":"ucp-1","challenge_hex":"<32-random-bytes-hex>","timestamp":0,"host_signature":"<b64>"}
+{"protocol_version":"aexdeck-1","challenge_hex":"<32-random-bytes-hex>","timestamp":0,"host_signature":"<b64>"}
 ```
-`host_signature` (**required**) signs: `ucp-1\n<challenge_hex>\n<timestamp>`. Challenge nonces are single-use and expire after **30s**.
+`host_signature` (**required**) signs: `aexdeck-1\n<challenge_hex>\n<timestamp>`. Challenge nonces are single-use and expire after **30s**.
 
 ### 3. `challenge_resp` (Client → Host)
 ```json
-{"protocol_version":"ucp-1","signature_base64":"<b64-ed25519-sig-of-utf8-challenge_hex>"}
+{"protocol_version":"aexdeck-1","signature_base64":"<b64-ed25519-sig-of-utf8-challenge_hex>"}
 ```
 
 ### 4. `handshake_resp` (Host → Client)
 ```json
-{"protocol_version":"ucp-1","status":"pending_approval|approved|rejected|error","host_id":"<hex>","host_public_key":"<b64>","host_version":"<optional>","timestamp":0,"signature":"<b64>","error":"<optional>"}
+{"protocol_version":"aexdeck-1","status":"pending_approval|approved|rejected|error","host_id":"<hex>","host_public_key":"<b64>","host_version":"<optional>","timestamp":0,"signature":"<b64>","error":"<optional>"}
 ```
 Canonical string signed by host private key:
 ```text
-ucp-1
+aexdeck-1
 <status>
 <host_id>
 <host_public_key>
@@ -110,7 +110,7 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
   - Power, Thermal & Fan Control actions:
     - `power_get` / `power_refresh` — returns cached or freshly queried `power_state` JSON in `output` (PowerProfiles, `logind` capabilities, `hwmon` fan RPM & mode, CPU/GPU temperatures).
     - `power_set_profile` (`{"profile":"power-saver|balanced|performance"}`) — sets Ubuntu GNOME PowerProfile via `org.freedesktop.UPower.PowerProfiles` (fallback `net.hadess.PowerProfiles`), re-reads `hwmon`, and broadcasts updated `power_state`.
-    - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh` or `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
+    - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo /usr/share/aexdeck/scripts/setup-fan-control.sh` or `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
     - `power_suspend` / `power_restart` / `power_shutdown` — validates `logind` capability, flushes `macro_resp` (`success: true`), then invokes `org.freedesktop.login1.Manager` (`Suspend`/`Reboot`/`PowerOff`, fallback `systemctl`) after a `150ms` response flush delay (5s anti-double-trigger cooldown).
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`

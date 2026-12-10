@@ -1,48 +1,56 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-  xmlns:aapt="http://schemas.android.com/aapt"
-  android:width="108dp"
-  android:height="108dp"
-  android:viewportWidth="108"
-  android:viewportHeight="108">
-  <!-- Signature Sky-to-Periwinkle radar ring -->
-  <path
-    android:fillColor="#00000000"
-    android:pathData="M54,26A28,28 0 1,1 53.99,26Z"
-    android:strokeWidth="3.8"
-    android:strokeLineCap="round">
-    <aapt:attr name="android:strokeColor">
-      <gradient
-        android:startX="26"
-        android:startY="26"
-        android:endX="82"
-        android:endY="82"
-        android:type="linear">
-        <item android:offset="0.0" android:color="#82B6FF" />
-        <item android:offset="0.55" android:color="#4F8CFF" />
-        <item android:offset="1.0" android:color="#2563EB" />
-      </gradient>
-    </aapt:attr>
-  </path>
-
-  <!-- 2x2 Tactile Macropad key grid -->
-  <path
-    android:fillColor="#4F8CFF"
-    android:pathData="M40.2,38h8.6a3.2,3.2 0 0,1 3.2,3.2v7.6a3.2,3.2 0 0,1 -3.2,3.2h-8.6a3.2,3.2 0 0,1 -3.2,-3.2v-7.6a3.2,3.2 0 0,1 3.2,-3.2z" />
-  <path
-    android:fillColor="#F1F5F9"
-    android:pathData="M59.2,38h8.6a3.2,3.2 0 0,1 3.2,3.2v7.6a3.2,3.2 0 0,1 -3.2,3.2h-8.6a3.2,3.2 0 0,1 -3.2,-3.2v-7.6a3.2,3.2 0 0,1 3.2,-3.2z" />
-  <path
-    android:fillColor="#94A3B8"
-    android:pathData="M40.2,56h8.6a3.2,3.2 0 0,1 3.2,3.2v7.6a3.2,3.2 0 0,1 -3.2,3.2h-8.6a3.2,3.2 0 0,1 -3.2,-3.2v-7.6a3.2,3.2 0 0,1 3.2,-3.2z" />
-  <path
-    android:fillColor="#82B6FF"
-    android:pathData="M59.2,56h8.6a3.2,3.2 0 0,1 3.2,3.2v7.6a3.2,3.2 0 0,1 -3.2,3.2h-8.6a3.2,3.2 0 0,1 -3.2,-3.2v-7.6a3.2,3.2 0 0,1 3.2,-3.2z" />
-
-  <!-- Live session emerald beacon on 45-deg radar arc -->
-  <path
-    android:fillColor="#151A24"
-    android:pathData="M73.8,28.0A6.2,6.2 0 1,1 73.79,28.0Z" />
-  <path
-    android:fillColor="#10B981"
-    android:pathData="M73.8,30.0A4.2,4.2 0 1,1 73.79,30.0Z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hardware Deck 3x2 console inside adaptive safe zone -->
+    <path
+        android:fillColor="#FF131B2B"
+        android:strokeColor="#FF2A3954"
+        android:strokeWidth="1.8"
+        android:pathData="M31,27 h46 a10,10 0 0 1 10,10 v34 a10,10 0 0 1 -10,10 h-46 a10,10 0 0 1 -10,-10 v-34 a10,10 0 0 1 10,-10 z" />
+    <!-- Top status LED + strip -->
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M29,34 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path
+        android:fillColor="#FF2A3954"
+        android:pathData="M35.5,33 h11 a1,1 0 0 1 1,1 v0 a1,1 0 0 1 -1,1 h-11 a1,1 0 0 1 -1,-1 v0 a1,1 0 0 1 1,-1 z" />
+    <!-- Row 1 keys -->
+    <path
+        android:fillColor="#FF4F8CFF"
+        android:pathData="M31,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF1E293B"
+        android:strokeColor="#FF334155"
+        android:strokeWidth="1.2"
+        android:pathData="M51,41 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M51,48 h6 a1,1 0 0 1 0,2 h-6 a1,1 0 0 1 0,-2 z" />
+    <path
+        android:fillColor="#FF1E293B"
+        android:strokeColor="#FF334155"
+        android:strokeWidth="1.2"
+        android:pathData="M67,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF4F8CFF"
+        android:pathData="M72,49 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+    <!-- Row 2 keys -->
+    <path
+        android:fillColor="#FF1E293B"
+        android:strokeColor="#FF334155"
+        android:strokeWidth="1.2"
+        android:pathData="M31,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M51,59 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF1E293B"
+        android:strokeColor="#FF334155"
+        android:strokeWidth="1.2"
+        android:pathData="M67,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M72,67 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
 </vector>
