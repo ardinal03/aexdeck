@@ -14,7 +14,7 @@
 3. **Scope #3 — Display & Night Light** (`Done — Phase 2 Patched & Verified`, 7 temuan full-stack Go + Android).
 4. **Scope #4 — Notification Mirroring** (`Done — Phase 2 Patched & Verified`, 7 temuan full-stack Go + Android).
 5. **Scope #5 — System Power, Power Profile, Fan & Thermal, & Lock Screen** (`Done — Phase 2 Patched & Verified`, 13 temuan full-stack Go + Android).
-6. **Scope #6 — System Resources** (`Audited & Verified — Phase 1 Done`, 3 temuan full-stack Go + Android).
+6. **Scope #6 — System Resources** (`Done — Phase 2 Patched & Verified`, 3 temuan full-stack Go + Android).
 7. **Scope #7 — Batteries & Peripherals** (`Audited & Verified — Phase 1 Done`, 6 temuan full-stack Go + Android).
 8. **Scope #8 — App Launcher & Macro Deck Pinning** (`Audited & Verified — Phase 1 Done`, 13 temuan full-stack Go + Android).
 9. **Scope #9 — Web Links & Chrome Profiles** (`Audited & Verified — Phase 1 Done`, 9 temuan full-stack Go + Android).
@@ -157,7 +157,7 @@
   - Manual: toggle power profile & fan mode cepat (Dashboard & PowerScreen), tap Lock & konfirmasi Suspend/Restart/Shutdown, serta disconnect/reconnect saat `PowerScreen` terbuka.
 
 ### 6. System Resources (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
-- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Status:** `Done` (Phase 2 selesai & terverifikasi penuh)
 - **Scope File:**
   - **Ubuntu Host (Go):** `internal/service/power_resources.go`, `internal/service/power.go`
   - **Android Client (Kotlin / Compose):** `PowerScreen.kt`
@@ -167,9 +167,9 @@
 
 | No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
 |---:|---|---|---|---|---|
-| 1 | **Gap** | `internal/service/power_resources.go` (`ProcSystemResourcesBackend.ReadResources`) | **Hilangnya reading CPU (`--`) & spike rate network saat call berdekatan:** `ReadResources()` selalu menimpa `b.prevCPU` dan `b.prevNet` di setiap panggilan. Jika `PowerController.sync` dipanggil berdekatan (mis. signal D-Bus `PowerProfiles`, `SetProfile`/`SetFanMode`, `GetState` + poll 2.5s), `elapsed < 10ms` (atau `total == prev.total`) membuat `CPUPercent = nil` (`--` berkedip di UI) dan rasio byte/s network tidak stabil. | Tambah jendela delta minimum (mis. `resourceDeltaMinAge = 250ms`) serta cache `lastCPU`/`lastNet` sementara: bila `0 <= elapsed < resourceDeltaMinAge` dan sampel terakhir masih valid dalam `resourceDeltaMaxAge`, kembalikan nilai terakhir tanpa menggeser baseline `prevCPU`/`prevNet`. | `Planned` |
-| 2 | **Gap** | `internal/service/power.go` (`PowerController.sync`) | **`ReadResources()` mengonsumsi baseline meski `ctx` sudah batal:** Ketika `sync` dipanggil dengan `ctx` yang sudah canceled/expired, `resBackend.ReadResources()` tetap dipanggil dan memajukan `prevCPU`/`prevNet` untuk snapshot yang tidak dipakai. | Lewati `resBackend.ReadResources()` (dan pengubahan state) jika `ctx.Err() != nil` sebelum/sesudah probe D-Bus (selaras dengan Scope #5 item #2). | `Planned` |
-| 3 | **Gap** | `PowerScreen.kt` (`ResourceProgressRow`) | **Mount path panjang membungkus/mendesak angka detail disk:** Di `ResourceProgressRow`, `Text(text = label)` (mis. `Disk /media/user/External_Backup`) tidak memakai `Modifier.weight(1f)`, `maxLines = 1`, maupun `TextOverflow.Ellipsis`, dan `Row` tidak punya `spacedBy`, sehingga path mount panjang membungkus ke banyak baris atau menekan teks usage detail. | Tambah `horizontalArrangement = Arrangement.spacedBy(8.dp)` pada `Row` dan beri `Modifier.weight(1f)`, `maxLines = 1`, `overflow = TextOverflow.Ellipsis` pada `Text(text = label)`. | `Planned` |
+| 1 | **Gap** | `internal/service/power_resources.go` (`ProcSystemResourcesBackend.ReadResources`) | **Hilangnya reading CPU (`--`) & spike rate network saat call berdekatan:** `ReadResources()` selalu menimpa `b.prevCPU` dan `b.prevNet` di setiap panggilan. Jika `PowerController.sync` dipanggil berdekatan (mis. signal D-Bus `PowerProfiles`, `SetProfile`/`SetFanMode`, `GetState` + poll 2.5s), `elapsed < 10ms` (atau `total == prev.total`) membuat `CPUPercent = nil` (`--` berkedip di UI) dan rasio byte/s network tidak stabil. | Tambah jendela delta minimum (mis. `resourceDeltaMinAge = 250ms`) serta cache `lastCPU`/`lastNet` sementara: bila `0 <= elapsed < resourceDeltaMinAge` dan sampel terakhir masih valid dalam `resourceDeltaMaxAge`, kembalikan nilai terakhir tanpa menggeser baseline `prevCPU`/`prevNet`. | `Done` |
+| 2 | **Gap** | `internal/service/power.go` (`PowerController.sync`) | **`ReadResources()` mengonsumsi baseline meski `ctx` sudah batal:** Ketika `sync` dipanggil dengan `ctx` yang sudah canceled/expired, `resBackend.ReadResources()` tetap dipanggil dan memajukan `prevCPU`/`prevNet` untuk snapshot yang tidak dipakai. | Lewati `resBackend.ReadResources()` (dan pengubahan state) jika `ctx.Err() != nil` sebelum/sesudah probe D-Bus (selaras dengan Scope #5 item #2). | `Done` |
+| 3 | **Gap** | `PowerScreen.kt` (`ResourceProgressRow`) | **Mount path panjang membungkus/mendesak angka detail disk:** Di `ResourceProgressRow`, `Text(text = label)` (mis. `Disk /media/user/External_Backup`) tidak memakai `Modifier.weight(1f)`, `maxLines = 1`, maupun `TextOverflow.Ellipsis`, dan `Row` tidak punya `spacedBy`, sehingga path mount panjang membungkus ke banyak baris atau menekan teks usage detail. | Tambah `horizontalArrangement = Arrangement.spacedBy(8.dp)` pada `Row` dan beri `Modifier.weight(1f)`, `maxLines = 1`, `overflow = TextOverflow.Ellipsis` pada `Text(text = label)`. | `Done` |
 
 - **Verifikasi Setelah Patch (Phase 2):**
   - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.

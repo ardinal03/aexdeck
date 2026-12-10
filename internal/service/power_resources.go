@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	resourceDeltaMinAge = 250 * time.Millisecond
 	resourceDeltaMaxAge = 10 * time.Second
 	diskCacheTTL        = 30 * time.Second
 )
@@ -62,8 +63,17 @@ type ProcSystemResourcesBackend struct {
 	statfsFn        func(path string) (usedBytes, totalBytes uint64, ok bool)
 	nowFn           func() time.Time
 
-	prevCPU  cpuSample
-	prevNet  netSample
+	prevCPU        cpuSample
+	lastCPUPercent float64
+	lastCPUAt      time.Time
+	hasLastCPU     bool
+
+	prevNet    netSample
+	lastNetRx  uint64
+	lastNetTx  uint64
+	lastNetAt  time.Time
+	hasLastNet bool
+
 	lastDisk diskSample
 }
 
@@ -94,22 +104,34 @@ func (b *ProcSystemResourcesBackend) ReadResources() *transport.SystemResourcesP
 		hasAny = true
 		if b.prevCPU.valid {
 			elapsed := now.Sub(b.prevCPU.at)
-			if elapsed > 0 && elapsed <= resourceDeltaMaxAge && total > b.prevCPU.total {
-				dTotal := total - b.prevCPU.total
-				var dIdle uint64
-				if idle >= b.prevCPU.idle {
-					dIdle = idle - b.prevCPU.idle
+			if elapsed >= 0 && elapsed < resourceDeltaMinAge {
+				if b.hasLastCPU && now.Sub(b.lastCPUAt) >= 0 && now.Sub(b.lastCPUAt) <= resourceDeltaMaxAge {
+					pct := b.lastCPUPercent
+					payload.CPUPercent = &pct
 				}
-				var busy uint64
-				if dTotal > dIdle {
-					busy = dTotal - dIdle
+			} else {
+				if elapsed >= resourceDeltaMinAge && elapsed <= resourceDeltaMaxAge && total > b.prevCPU.total {
+					dTotal := total - b.prevCPU.total
+					var dIdle uint64
+					if idle >= b.prevCPU.idle {
+						dIdle = idle - b.prevCPU.idle
+					}
+					var busy uint64
+					if dTotal > dIdle {
+						busy = dTotal - dIdle
+					}
+					pct := roundOneDecimal((float64(busy) / float64(dTotal)) * 100.0)
+					pct = clampFloat64(pct, 0, 100)
+					payload.CPUPercent = &pct
+					b.lastCPUPercent = pct
+					b.lastCPUAt = now
+					b.hasLastCPU = true
 				}
-				pct := roundOneDecimal((float64(busy) / float64(dTotal)) * 100.0)
-				pct = clampFloat64(pct, 0, 100)
-				payload.CPUPercent = &pct
+				b.prevCPU = cpuSample{total: total, idle: idle, at: now, valid: true}
 			}
+		} else {
+			b.prevCPU = cpuSample{total: total, idle: idle, at: now, valid: true}
 		}
-		b.prevCPU = cpuSample{total: total, idle: idle, at: now, valid: true}
 	}
 
 	// 2. RAM & Swap (/proc/meminfo: MemTotal - MemAvailable, SwapTotal - SwapFree)
@@ -176,15 +198,30 @@ func (b *ProcSystemResourcesBackend) ReadResources() *transport.SystemResourcesP
 		hasAny = true
 		if b.prevNet.valid {
 			elapsed := now.Sub(b.prevNet.at)
-			if elapsed > 0 && elapsed <= resourceDeltaMaxAge && rx >= b.prevNet.rxBytes && tx >= b.prevNet.txBytes {
-				sec := elapsed.Seconds()
-				rxBps := uint64(math.Round(float64(rx-b.prevNet.rxBytes) / sec))
-				txBps := uint64(math.Round(float64(tx-b.prevNet.txBytes) / sec))
-				payload.NetRxBytesPerSec = &rxBps
-				payload.NetTxBytesPerSec = &txBps
+			if elapsed >= 0 && elapsed < resourceDeltaMinAge {
+				if b.hasLastNet && now.Sub(b.lastNetAt) >= 0 && now.Sub(b.lastNetAt) <= resourceDeltaMaxAge {
+					rxBps := b.lastNetRx
+					txBps := b.lastNetTx
+					payload.NetRxBytesPerSec = &rxBps
+					payload.NetTxBytesPerSec = &txBps
+				}
+			} else {
+				if elapsed >= resourceDeltaMinAge && elapsed <= resourceDeltaMaxAge && rx >= b.prevNet.rxBytes && tx >= b.prevNet.txBytes {
+					sec := elapsed.Seconds()
+					rxBps := uint64(math.Round(float64(rx-b.prevNet.rxBytes) / sec))
+					txBps := uint64(math.Round(float64(tx-b.prevNet.txBytes) / sec))
+					payload.NetRxBytesPerSec = &rxBps
+					payload.NetTxBytesPerSec = &txBps
+					b.lastNetRx = rxBps
+					b.lastNetTx = txBps
+					b.lastNetAt = now
+					b.hasLastNet = true
+				}
+				b.prevNet = netSample{rxBytes: rx, txBytes: tx, at: now, valid: true}
 			}
+		} else {
+			b.prevNet = netSample{rxBytes: rx, txBytes: tx, at: now, valid: true}
 		}
-		b.prevNet = netSample{rxBytes: rx, txBytes: tx, at: now, valid: true}
 	}
 
 	// 5. Uptime (/proc/uptime)

@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -171,5 +172,61 @@ tmpfs /run tmpfs rw 0 0
 	got := discoverPhysicalMounts(mountsPath, "/")
 	if len(got) != 2 || got[0] != "/" || got[1] != "/data" {
 		t.Fatalf("expected [/ /data], got %v", got)
+	}
+}
+
+func TestProcSystemResourcesBackendRapidCallsPreserveDeltaAndLastReading(t *testing.T) {
+	dir := t.TempDir()
+	statPath := filepath.Join(dir, "stat")
+	netPath := filepath.Join(dir, "net_dev")
+	sysNetDir := filepath.Join(dir, "sys_net")
+	if err := os.MkdirAll(filepath.Join(sysNetDir, "wlp0s20f3", "device"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeSample := func(cpuLine string, rx, tx uint64) {
+		if err := os.WriteFile(statPath, []byte(cpuLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		netBody := "Inter-|   Receive |  Transmit\n" +
+			" face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n" +
+			"wlp0s20f3: " + strconv.FormatUint(rx, 10) + " 1 0 0 0 0 0 0 " + strconv.FormatUint(tx, 10) + " 1 0 0 0 0 0 0\n"
+		if err := os.WriteFile(netPath, []byte(netBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	backend := &ProcSystemResourcesBackend{
+		procStatPath:   statPath,
+		procNetDevPath: netPath,
+		sysClassNetDir: sysNetDir,
+		nowFn:          func() time.Time { return now },
+	}
+
+	// Sample 0 (baseline)
+	writeSample("cpu  100 0 0 900 0 0 0 0 0 0\n", 1000, 500)
+	_ = backend.ReadResources()
+
+	// Sample 1 (+1s): 50% CPU (50 busy / 100 total), 2000 B/s RX, 1000 B/s TX.
+	now = now.Add(1 * time.Second)
+	writeSample("cpu  150 0 0 950 0 0 0 0 0 0\n", 3000, 1500)
+	r1 := backend.ReadResources()
+	if r1.CPUPercent == nil || *r1.CPUPercent != 50.0 {
+		t.Fatalf("expected 50.0%% CPU, got %+v", r1.CPUPercent)
+	}
+	if r1.NetRxBytesPerSec == nil || *r1.NetRxBytesPerSec != 2000 || r1.NetTxBytesPerSec == nil || *r1.NetTxBytesPerSec != 1000 {
+		t.Fatalf("expected 2000/1000 B/s net, got rx=%v tx=%v", r1.NetRxBytesPerSec, r1.NetTxBytesPerSec)
+	}
+
+	// Rapid call only +20ms later (below 250ms min window) with unchanged counters:
+	// must NOT blank out to nil and must NOT shift prevCPU/prevNet baseline.
+	now = now.Add(20 * time.Millisecond)
+	rRapid := backend.ReadResources()
+	if rRapid.CPUPercent == nil || *rRapid.CPUPercent != 50.0 {
+		t.Fatalf("expected cached 50.0%% CPU during rapid burst, got %+v", rRapid.CPUPercent)
+	}
+	if rRapid.NetRxBytesPerSec == nil || *rRapid.NetRxBytesPerSec != 2000 {
+		t.Fatalf("expected cached 2000 B/s RX during rapid burst, got %+v", rRapid.NetRxBytesPerSec)
 	}
 }

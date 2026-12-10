@@ -377,6 +377,13 @@ func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport
 		}
 	}
 
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := clonePowerState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
+
 	if c.hwmonBackend != nil {
 		state.Fan = normalizeFanState(c.hwmonBackend.ReadFanState())
 		state.Thermal = normalizeThermalState(c.hwmonBackend.ReadThermalState())
