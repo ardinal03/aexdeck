@@ -22,6 +22,7 @@ import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -312,5 +313,55 @@ class WebLinksViewModelTest {
     coVerify(exactly = 1) {
       webRepo.reorderWebLinks(listOf("preset-github", "preset-gemini", "preset-youtube"))
     }
+  }
+
+  @Test
+  fun `confirmLaunch surfaces inline error on failure or opened=false and reports fallback browser`() = runTest {
+    coEvery { webRepo.fetchChromeProfiles() } returns Result.failure(IllegalStateException("host offline"))
+    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    advanceUntilIdle()
+
+    // Silent initial profile sync failure must expose profileSyncError for Retry UI.
+    assertEquals("host offline", vm.uiState.value.profileSyncError)
+
+    // Launch failure with opened=false sets inline launchError and keeps sheet open.
+    coEvery { webRepo.openWebLink(any(), any(), any()) } returns MacroResult(
+      success = true,
+      output = """{"opened":false,"browser":"google-chrome","profile_dir":"Default","open_mode":"incognito"}""",
+    )
+    vm.openLaunchSheet(sampleLinks.first())
+    vm.confirmLaunch()
+    runCurrent()
+    assertNotNull(vm.uiState.value.pendingLaunchLink)
+    assertNotNull(vm.uiState.value.launchError)
+
+    // Fallback to xdg-open closes sheet, clears launchError, and reports Default Browser.
+    coEvery { webRepo.openWebLink(any(), any(), any()) } returns MacroResult(
+      success = true,
+      output = """{"opened":true,"browser":"xdg-open","profile_dir":"","open_mode":"new_tab"}""",
+    )
+    vm.confirmLaunch()
+    runCurrent()
+    assertNull(vm.uiState.value.pendingLaunchLink)
+    assertNull(vm.uiState.value.launchError)
+    assertEquals("Opened YouTube · Default Browser (New Tab)", vm.uiState.value.banner?.message)
+  }
+
+  @Test
+  fun `saveLink deduplicates double-submit and truncates long titles`() = runTest {
+    coEvery { webRepo.upsertWebLink(any()) } coAnswers {
+      delay(100)
+    }
+    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    advanceUntilIdle()
+
+    val longTitle = "X".repeat(120)
+    vm.saveLink(longTitle, "https://example.com", WebCategory.WORK, "", 0xFF4F8CFFL)
+    vm.saveLink(longTitle, "https://example.com", WebCategory.WORK, "", 0xFF4F8CFFL)
+    advanceUntilIdle()
+
+    val savedSlot = slot<WebLink>()
+    coVerify(exactly = 1) { webRepo.upsertWebLink(capture(savedSlot)) }
+    assertEquals(WebLinksViewModel.MAX_LINK_TITLE_LEN, savedSlot.captured.title.length)
   }
 }

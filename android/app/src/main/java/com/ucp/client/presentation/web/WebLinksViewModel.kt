@@ -2,6 +2,7 @@ package com.ucp.client.presentation.web
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.ChromeProfile
 import com.ucp.client.domain.model.WebCategory
@@ -35,11 +36,14 @@ data class WebLinksUiState(
   val activeProfileLabel: String = "Default Browser",
   val lastOpenMode: WebOpenMode = WebOpenMode.NEW_TAB,
   val isRefreshingProfiles: Boolean = false,
+  val profileSyncError: String? = null,
   val pendingLaunchLink: WebLink? = null,
   val launchSheetProfileDir: String = "",
   val launchSheetOpenMode: WebOpenMode = WebOpenMode.NEW_TAB,
   val isLaunching: Boolean = false,
+  val launchError: String? = null,
   val isEditorOpen: Boolean = false,
+  val isSaving: Boolean = false,
   val editingLink: WebLink? = null,
   val banner: InAppBanner? = null,
 ) {
@@ -118,10 +122,11 @@ class WebLinksViewModel @Inject constructor(
   fun refreshProfiles(silent: Boolean = false) {
     if (_uiState.value.isRefreshingProfiles) return
     viewModelScope.launch {
-      _uiState.update { it.copy(isRefreshingProfiles = true) }
+      _uiState.update { it.copy(isRefreshingProfiles = true, profileSyncError = null) }
       try {
         val result = webLinksRepository.fetchChromeProfiles()
         result.onSuccess { catalog ->
+          _uiState.update { it.copy(profileSyncError = null) }
           if (!silent) {
             val msg = if (catalog.profiles.isNotEmpty()) {
               "Synced ${catalog.profiles.size} Chrome profile${if (catalog.profiles.size == 1) "" else "s"}"
@@ -133,8 +138,10 @@ class WebLinksViewModel @Inject constructor(
             bannerController.show(msg, BannerSeverity.INFO)
           }
         }.onFailure { err ->
+          val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to sync Chrome profiles"
+          _uiState.update { it.copy(profileSyncError = errMsg) }
           if (!silent) {
-            bannerController.show(err.message ?: "Failed to sync Chrome profiles", BannerSeverity.ERROR)
+            bannerController.show(errMsg, BannerSeverity.ERROR)
           }
         }
       } finally {
@@ -174,21 +181,24 @@ class WebLinksViewModel @Inject constructor(
         pendingLaunchLink = link,
         launchSheetProfileDir = current.activeProfileDir,
         launchSheetOpenMode = current.lastOpenMode,
+        launchError = null,
       )
     }
   }
 
   fun dismissLaunchSheet() {
     if (_uiState.value.isLaunching) return
-    _uiState.update { it.copy(pendingLaunchLink = null) }
+    _uiState.update { it.copy(pendingLaunchLink = null, launchError = null) }
   }
 
   fun selectLaunchProfile(profileDir: String) {
-    _uiState.update { it.copy(launchSheetProfileDir = profileDir) }
+    if (_uiState.value.isLaunching) return
+    _uiState.update { it.copy(launchSheetProfileDir = profileDir, launchError = null) }
   }
 
   fun selectLaunchOpenMode(openMode: WebOpenMode) {
-    _uiState.update { it.copy(launchSheetOpenMode = openMode) }
+    if (_uiState.value.isLaunching) return
+    _uiState.update { it.copy(launchSheetOpenMode = openMode, launchError = null) }
   }
 
   fun confirmLaunch() {
@@ -201,7 +211,7 @@ class WebLinksViewModel @Inject constructor(
     val profileLabel = resolveProfileLabel(chosenProfileDir, state.profilesCatalog.profiles)
 
     viewModelScope.launch {
-      _uiState.update { it.copy(isLaunching = true) }
+      _uiState.update { it.copy(isLaunching = true, launchError = null) }
       try {
         preferencesRepository.setLastWebOpenMode(chosenMode.wireValue)
         val res = webLinksRepository.openWebLink(
@@ -209,17 +219,25 @@ class WebLinksViewModel @Inject constructor(
           profileDir = chosenProfileDir,
           openMode = chosenMode,
         )
-        if (res.success) {
-          _uiState.update { it.copy(pendingLaunchLink = null) }
-          bannerController.show(
-            "Opened ${link.title} · $profileLabel (${chosenMode.label})",
-            BannerSeverity.SUCCESS,
-          )
+        val dto = if (res.success && res.output.isNotBlank()) {
+          UcpProtocol.parseWebOpenUrlResultJson(res.output)
         } else {
-          bannerController.show(
-            res.error.ifBlank { "Failed to open ${link.title}" },
-            BannerSeverity.ERROR,
-          )
+          null
+        }
+        val opened = res.success && dto?.opened != false
+        if (opened) {
+          _uiState.update { it.copy(pendingLaunchLink = null, launchError = null) }
+          val message = if (dto != null && dto.browser.isNotBlank() && dto.browser != "google-chrome") {
+            val actualMode = WebOpenMode.fromWire(dto.openMode).label
+            "Opened ${link.title} · Default Browser ($actualMode)"
+          } else {
+            "Opened ${link.title} · $profileLabel (${chosenMode.label})"
+          }
+          bannerController.show(message, BannerSeverity.SUCCESS)
+        } else {
+          val errMsg = res.error.ifBlank { "Failed to open ${link.title}" }
+          _uiState.update { it.copy(launchError = errMsg) }
+          bannerController.show(errMsg, BannerSeverity.ERROR)
         }
       } finally {
         _uiState.update { it.copy(isLaunching = false) }
@@ -236,6 +254,7 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun dismissEditorSheet() {
+    if (_uiState.value.isSaving) return
     _uiState.update { it.copy(isEditorOpen = false, editingLink = null) }
   }
 
@@ -246,7 +265,8 @@ class WebLinksViewModel @Inject constructor(
     badgeText: String,
     badgeColorHex: Long,
   ): String? {
-    val cleanTitle = title.trim()
+    if (_uiState.value.isSaving) return null
+    val cleanTitle = title.trim().take(MAX_LINK_TITLE_LEN)
     if (cleanTitle.isEmpty()) {
       return "Title is required"
     }
@@ -267,21 +287,42 @@ class WebLinksViewModel @Inject constructor(
       createdAtMs = existing?.createdAtMs ?: System.currentTimeMillis(),
     )
 
+    _uiState.update { it.copy(isSaving = true) }
     viewModelScope.launch {
-      webLinksRepository.upsertWebLink(link)
-      _uiState.update { it.copy(isEditorOpen = false, editingLink = null) }
-      bannerController.show(
-        if (existing != null) "Updated ${link.title}" else "Added ${link.title}",
-        BannerSeverity.SUCCESS,
-      )
+      try {
+        runCatching { webLinksRepository.upsertWebLink(link) }
+          .onSuccess {
+            _uiState.update { it.copy(isEditorOpen = false, editingLink = null) }
+            bannerController.show(
+              if (existing != null) "Updated ${link.title}" else "Added ${link.title}",
+              BannerSeverity.SUCCESS,
+            )
+          }
+          .onFailure { err ->
+            bannerController.show(
+              err.message?.takeIf { it.isNotBlank() } ?: "Failed to save ${link.title}",
+              BannerSeverity.ERROR,
+            )
+          }
+      } finally {
+        _uiState.update { it.copy(isSaving = false) }
+      }
     }
     return null
   }
 
   fun deleteLink(link: WebLink) {
     viewModelScope.launch {
-      webLinksRepository.deleteWebLink(link.id)
-      bannerController.show("Deleted ${link.title}", BannerSeverity.INFO)
+      runCatching { webLinksRepository.deleteWebLink(link.id) }
+        .onSuccess {
+          bannerController.show("Deleted ${link.title}", BannerSeverity.INFO)
+        }
+        .onFailure { err ->
+          bannerController.show(
+            err.message?.takeIf { it.isNotBlank() } ?: "Failed to delete ${link.title}",
+            BannerSeverity.ERROR,
+          )
+        }
     }
   }
 
@@ -356,6 +397,7 @@ class WebLinksViewModel @Inject constructor(
   companion object {
     const val SYSTEM_DEFAULT_BROWSER_SENTINEL = "__system_default__"
     const val LINK_REORDER_DEBOUNCE_MS = 120L
+    const val MAX_LINK_TITLE_LEN = 80
 
     fun resolveActiveProfileDir(storedPref: String, catalog: WebProfilesCatalog): String {
       if (storedPref == SYSTEM_DEFAULT_BROWSER_SENTINEL) return ""

@@ -223,6 +223,10 @@ func (b *ChromeWebBackend) OpenURL(_ context.Context, validURL, profileDir, open
 		}, nil
 	}
 
+	if openMode == WebOpenModeIncognito && chromeBin == "" {
+		return transport.WebOpenURLResultPayload{}, fmt.Errorf("incognito mode requires Google Chrome on Ubuntu")
+	}
+
 	if xdgOpen, err := b.lookPathFn("xdg-open"); err == nil && strings.TrimSpace(xdgOpen) != "" {
 		if err := b.launchCmdFn(xdgOpen, validURL); err == nil {
 			return transport.WebOpenURLResultPayload{
