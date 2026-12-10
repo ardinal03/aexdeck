@@ -97,18 +97,32 @@ func (b *DBusBatteryBackend) GetUPowerDevices(ctx context.Context, refresh bool)
 
 	snapshots := make([]UPowerDeviceSnapshot, 0, len(paths))
 	for _, devPath := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("upower device read canceled: %w", err)
+		}
 		if strings.HasSuffix(string(devPath), "/DisplayDevice") {
 			continue
 		}
 		devObj := conn.Object(upowerDest, devPath)
 		if refresh {
 			rCtx, cancel := context.WithTimeout(ctx, upowerDeviceRefreshTO)
-			_ = devObj.CallWithContext(rCtx, upowerDeviceIface+".Refresh", 0).Err
+			refreshErr := devObj.CallWithContext(rCtx, upowerDeviceIface+".Refresh", 0).Err
 			cancel()
+			if refreshErr != nil && !conn.Connected() {
+				b.resetConn(conn)
+				return nil, fmt.Errorf("upower connection lost during refresh: %w", refreshErr)
+			}
 		}
 
 		var props map[string]dbus.Variant
 		if err := devObj.CallWithContext(ctx, dbusPropsIface+".GetAll", 0, upowerDeviceIface).Store(&props); err != nil {
+			if !conn.Connected() {
+				b.resetConn(conn)
+				return nil, fmt.Errorf("upower connection lost: %w", err)
+			}
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("upower GetAll canceled: %w", ctx.Err())
+			}
 			continue
 		}
 

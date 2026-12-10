@@ -251,4 +251,24 @@ class PowerViewModelTest {
     assertEquals(false, vm.uiState.value.isSettingProfile)
     assertNull(vm.uiState.value.banner)
   }
+
+  @Test
+  fun refreshAllReportsBatteryOnlyErrorAndInitialBatteryFailureMarksUnavailable() = runTest(testDispatcher) {
+    batteryFlow.value = BatteryState(available = true, devices = emptyList(), synced = false)
+    coEvery { batteryRepo.getBattery() } returns MacroResult(success = false, error = "upower offline")
+    coEvery { batteryRepo.refreshBattery() } returns MacroResult(success = false, error = "battery rpc failed")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Initial battery fetch failure while connected must exit "Syncing..." into unavailable state.
+    assertEquals(false, vm.uiState.value.batteryState.available)
+    assertEquals(true, vm.uiState.value.batteryState.synced)
+
+    // refreshAll() with powerRes.success == true and batteryRes.success == false must show ERROR banner.
+    vm.refreshAll()
+    runCurrent()
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+    assertEquals("battery rpc failed", vm.uiState.value.banner?.message)
+  }
 }
