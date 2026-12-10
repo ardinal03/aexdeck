@@ -22,6 +22,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +37,7 @@ import timber.log.Timber
 interface DesktopNotificationPoster {
   fun post(notification: DesktopNotification)
   fun cancel(notificationId: Int)
+  fun cancelAll() = Unit
 }
 
 @Singleton
@@ -43,7 +45,7 @@ class AndroidDesktopNotificationPoster @Inject constructor(
   @ApplicationContext private val context: Context,
 ) : DesktopNotificationPoster {
 
-  private val nextId = AtomicInteger(NOTIFICATION_ID_MIN)
+  private val nextId = AtomicInteger(SEQUENTIAL_ID_MIN)
 
   override fun post(notification: DesktopNotification) {
     if (!canPostNotifications()) {
@@ -133,8 +135,35 @@ class AndroidDesktopNotificationPoster @Inject constructor(
 
   override fun cancel(notificationId: Int) {
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    runCatching { manager.cancel(notificationId) }
+    runCatching {
+      manager.cancel(notificationId)
+      val hasRemainingMirroredChild = manager.activeNotifications.any { sbn ->
+        sbn.id != SUMMARY_NOTIFICATION_ID &&
+          sbn.id != notificationId &&
+          isMirroredNotification(sbn.id, sbn.notification?.group)
+      }
+      if (!hasRemainingMirroredChild) {
+        manager.cancel(SUMMARY_NOTIFICATION_ID)
+      }
+    }
   }
+
+  override fun cancelAll() {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    runCatching {
+      manager.activeNotifications
+        .filter { sbn ->
+          sbn.id == SUMMARY_NOTIFICATION_ID || isMirroredNotification(sbn.id, sbn.notification?.group)
+        }
+        .forEach { sbn ->
+          manager.cancel(sbn.id)
+        }
+      manager.cancel(SUMMARY_NOTIFICATION_ID)
+    }
+  }
+
+  private fun isMirroredNotification(id: Int, group: String?): Boolean =
+    group == GROUP_KEY || id in NOTIFICATION_ID_MIN until NOTIFICATION_ID_MAX
 
   private fun canPostNotifications(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -156,16 +185,16 @@ class AndroidDesktopNotificationPoster @Inject constructor(
     manager.createNotificationChannel(channel)
   }
 
-  private fun resolveAndroidNotificationId(notification: DesktopNotification): Int {
+  internal fun resolveAndroidNotificationId(notification: DesktopNotification): Int {
     if (notification.replacesId > 0L) {
       val key = "${notification.appName.trim().lowercase()}:${notification.replacesId}"
-      val bucket = (key.hashCode() and 0x7fffffff) % NOTIFICATION_ID_SPAN
-      return NOTIFICATION_ID_MIN + bucket
+      val bucket = (key.hashCode() and 0x7fffffff) % REPLACEABLE_ID_SPAN
+      return REPLACEABLE_ID_MIN + bucket
     }
     val candidate = nextId.getAndIncrement()
     if (candidate >= NOTIFICATION_ID_MAX) {
-      nextId.set(NOTIFICATION_ID_MIN)
-      return NOTIFICATION_ID_MIN
+      nextId.set(SEQUENTIAL_ID_MIN)
+      return SEQUENTIAL_ID_MIN
     }
     return candidate
   }
@@ -174,9 +203,12 @@ class AndroidDesktopNotificationPoster @Inject constructor(
     const val CHANNEL_ID = "ucp_ubuntu_notifications"
     private const val GROUP_KEY = "com.ucp.client.UBUNTU_NOTIFICATIONS"
     private const val SUMMARY_NOTIFICATION_ID = 5100
-    private const val NOTIFICATION_ID_MIN = 5200
-    private const val NOTIFICATION_ID_SPAN = 40_000
-    private const val NOTIFICATION_ID_MAX = NOTIFICATION_ID_MIN + NOTIFICATION_ID_SPAN
+    internal const val REPLACEABLE_ID_MIN = 5200
+    internal const val REPLACEABLE_ID_SPAN = 20_000
+    internal const val SEQUENTIAL_ID_MIN = REPLACEABLE_ID_MIN + REPLACEABLE_ID_SPAN
+    private const val SEQUENTIAL_ID_SPAN = 20_000
+    private const val NOTIFICATION_ID_MIN = REPLACEABLE_ID_MIN
+    internal const val NOTIFICATION_ID_MAX = SEQUENTIAL_ID_MIN + SEQUENTIAL_ID_SPAN
     private const val MUTE_ACTION_REQUEST_OFFSET = 100_000
   }
 }
@@ -201,18 +233,25 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
 
   @Volatile
   private var latestPreferences: AppPreferences = AppPreferences()
+  private val preferencesReady = CompletableDeferred<Unit>()
 
   init {
     scope.launch {
-      preferencesRepository.preferences
-        .catch { emit(AppPreferences()) }
-        .collect { prefs ->
-          latestPreferences = prefs
-        }
+      try {
+        preferencesRepository.preferences
+          .catch { emit(AppPreferences()) }
+          .collect { prefs ->
+            latestPreferences = prefs
+            preferencesReady.complete(Unit)
+          }
+      } finally {
+        preferencesReady.complete(Unit)
+      }
     }
 
     scope.launch {
       tlsClient.notificationEvents.collect { incoming ->
+        preferencesReady.await()
         handleIncoming(incoming, latestPreferences)
       }
     }
@@ -240,12 +279,21 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
   override fun clearHistory() {
     _history.value = emptyList()
     _hasUnread.value = false
+    poster.cancelAll()
   }
 
   override fun removeAppFromHistory(appName: String) {
     val clean = appName.trim()
     if (clean.isEmpty()) return
-    _history.update { list -> list.filterNot { it.appName.equals(clean, ignoreCase = true) } }
+    var isEmpty = false
+    _history.update { list ->
+      val next = list.filterNot { it.appName.equals(clean, ignoreCase = true) }
+      isEmpty = next.isEmpty()
+      next
+    }
+    if (isEmpty) {
+      _hasUnread.value = false
+    }
   }
 
   override fun clearForHostChange() {

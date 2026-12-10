@@ -1,6 +1,7 @@
 package com.ucp.client.presentation.dashboard
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -36,6 +37,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ucp.client.domain.model.DesktopNotification
 import com.ucp.client.presentation.theme.UbuntuMonoFontFamily
 import com.ucp.client.presentation.theme.UcpColors
@@ -65,16 +74,23 @@ fun NotificationHistorySheet(
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val haptics = LocalHapticFeedback.current
   val sortedMutedApps = mutedApps.sortedBy { it.lowercase() }
-  val isSystemPermissionDenied = !NotificationManagerCompat.from(context).areNotificationsEnabled() ||
-    (
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        ContextCompat.checkSelfPermission(
-          context,
-          Manifest.permission.POST_NOTIFICATIONS,
-        ) != PackageManager.PERMISSION_GRANTED
-      )
+  var isSystemPermissionDenied by remember(context) {
+    mutableStateOf(isSystemNotificationPermissionDenied(context))
+  }
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        isSystemPermissionDenied = isSystemNotificationPermissionDenied(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -429,3 +445,13 @@ private fun formatNotificationRelativeTime(
     else -> "${delta / 86_400L}d ago"
   }
 }
+
+private fun isSystemNotificationPermissionDenied(context: Context): Boolean =
+  !NotificationManagerCompat.from(context).areNotificationsEnabled() ||
+    (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.POST_NOTIFICATIONS,
+        ) != PackageManager.PERMISSION_GRANTED
+      )

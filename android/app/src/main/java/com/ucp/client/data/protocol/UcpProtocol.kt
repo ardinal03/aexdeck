@@ -1,6 +1,7 @@
 package com.ucp.client.data.protocol
 
 import java.net.URI
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -10,6 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 
 object UcpProtocol {
+  private val fallbackNotificationSeq = AtomicLong(0L)
+
   const val VERSION = "ucp-1"
   const val TIMESTAMP_WINDOW_SECONDS = 300L
   const val MAX_ARTWORK_URL_LENGTH = 2048
@@ -863,7 +866,7 @@ object UcpProtocol {
         else -> "normal"
       }
       raw.copy(
-        id = raw.id.trim().ifBlank { "notif-${System.currentTimeMillis()}" },
+        id = raw.id.trim().ifBlank { "notif-${System.currentTimeMillis()}-${fallbackNotificationSeq.incrementAndGet()}" },
         appName = appName,
         summary = summary,
         body = body,

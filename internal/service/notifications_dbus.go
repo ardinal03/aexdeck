@@ -236,6 +236,7 @@ type GSettingsDNDChecker struct {
 	cachedAt time.Time
 	dnd      bool
 	hasCache bool
+	queryFn  func(ctx context.Context) (string, error)
 }
 
 func NewGSettingsDNDChecker() *GSettingsDNDChecker {
@@ -249,24 +250,40 @@ func (g *GSettingsDNDChecker) IsDoNotDisturb(ctx context.Context) bool {
 		g.mu.Unlock()
 		return val
 	}
+	query := g.queryFn
 	g.mu.Unlock()
 
-	cmdCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
-	out, err := exec.CommandContext(
-		cmdCtx,
-		"gsettings",
-		"get",
-		"org.gnome.desktop.notifications",
-		"show-banners",
-	).Output()
+	var (
+		out string
+		err error
+	)
+	if query != nil {
+		out, err = query(ctx)
+	} else {
+		cmdCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		defer cancel()
+		var raw []byte
+		raw, err = exec.CommandContext(
+			cmdCtx,
+			"gsettings",
+			"get",
+			"org.gnome.desktop.notifications",
+			"show-banners",
+		).Output()
+		out = string(raw)
+	}
 	if err != nil {
-		// Fail open: do not drop notifications if gsettings is unavailable.
+		// Fail open and cache fallback for dndCacheTTL to avoid subprocess storms on non-GNOME sessions.
+		g.mu.Lock()
+		g.dnd = false
+		g.cachedAt = time.Now()
+		g.hasCache = true
+		g.mu.Unlock()
 		return false
 	}
 
 	// GNOME DND is ON when show-banners is "false".
-	dndActive := strings.EqualFold(strings.TrimSpace(string(out)), "false")
+	dndActive := strings.EqualFold(strings.TrimSpace(out), "false")
 	g.mu.Lock()
 	g.dnd = dndActive
 	g.cachedAt = time.Now()
