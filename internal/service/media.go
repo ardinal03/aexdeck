@@ -113,6 +113,7 @@ type artworkCacheEntry struct {
 // MediaController manages active MPRIS media sessions, playback actions, seek bounds,
 // artwork resolution/caching, and synchronized media_state broadcasts independently of VolumeController.
 type MediaController struct {
+	cbMu            sync.Mutex
 	mu              sync.Mutex
 	backend         MediaBackend
 	onChange        func(transport.MediaStatePayload)
@@ -123,6 +124,8 @@ type MediaController struct {
 	selectedBusName string
 	manualSelection bool
 	activeSeq       uint64
+	stateSeq        uint64
+	publishedSeq    uint64
 	lastPublished   *transport.MediaStatePayload
 
 	// Hybrid artwork cache: artwork_id -> original source URL & encoded thumbnail
@@ -211,8 +214,10 @@ func newHardenedArtworkHTTPClient() *http.Client {
 			if scheme != "http" && scheme != "https" {
 				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
 			}
-			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && scheme != "https" {
-				return fmt.Errorf("blocked https downgrade redirect to %q", req.URL.Scheme)
+			for _, prev := range via {
+				if strings.EqualFold(prev.URL.Scheme, "https") && scheme != "https" {
+					return fmt.Errorf("blocked https downgrade redirect to %q", req.URL.Scheme)
+				}
 			}
 			return nil
 		},
@@ -243,13 +248,10 @@ func isPublicArtworkIP(ip net.IP) bool {
 func (c *MediaController) GetState(ctx context.Context) transport.MediaStatePayload {
 	c.mu.Lock()
 	state := c.syncLocked(ctx)
-	changed := c.markPublishedLocked(state)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(state)
-	}
+	c.publishIfLatest(seq, state)
 	return state
 }
 
@@ -257,13 +259,10 @@ func (c *MediaController) GetState(ctx context.Context) transport.MediaStatePayl
 func (c *MediaController) SyncNow(ctx context.Context) transport.MediaStatePayload {
 	c.mu.Lock()
 	state := c.syncLocked(ctx)
-	changed := c.markPublishedLocked(state)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(state)
-	}
+	c.publishIfLatest(seq, state)
 	return state
 }
 
@@ -425,13 +424,10 @@ func (c *MediaController) SelectPlayer(ctx context.Context, busName string) (tra
 	c.manualSelection = true
 
 	state := c.buildPayloadLocked()
-	changed := c.markPublishedLocked(state)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(state)
-	}
+	c.publishIfLatest(seq, state)
 	return state, nil
 }
 
@@ -592,10 +588,29 @@ func (c *MediaController) markUnavailable() {
 	c.selectedBusName = ""
 	c.manualSelection = false
 	state := c.buildPayloadLocked()
-	changed := c.markPublishedLocked(state)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
+	c.publishIfLatest(seq, state)
+}
+
+func (c *MediaController) nextSeqLocked() uint64 {
+	c.stateSeq++
+	return c.stateSeq
+}
+
+func (c *MediaController) publishIfLatest(seq uint64, state transport.MediaStatePayload) {
+	c.cbMu.Lock()
+	defer c.cbMu.Unlock()
+	c.mu.Lock()
+	if seq < c.publishedSeq {
+		c.mu.Unlock()
+		return
+	}
+	changed := c.markPublishedLocked(state)
+	c.publishedSeq = seq
+	cb := c.onChange
+	c.mu.Unlock()
 	if changed && cb != nil {
 		cb(state)
 	}

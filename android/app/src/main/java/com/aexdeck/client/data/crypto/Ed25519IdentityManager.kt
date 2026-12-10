@@ -121,7 +121,7 @@ internal class AndroidKeystoreSecretStore(
           throw IllegalStateException("Failed to decrypt Keystore entry: $key")
         }
     }
-    raw
+    throw IllegalStateException("Unexpected unencrypted Keystore entry: $key")
   }
 
   override fun putString(key: String, value: String) = synchronized(lock) {

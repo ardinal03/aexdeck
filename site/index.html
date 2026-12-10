@@ -365,7 +365,7 @@
             </p>
             <div class="bento-foot">
               <span class="mini-pill">Chrome Profiles</span>
-              <span class="mini-pill">Room v3 DB</span>
+              <span class="mini-pill">Room DB</span>
               <span class="mini-pill">App Window</span>
             </div>
           </article>
@@ -407,7 +407,7 @@
             </div>
             <div class="arch-layers">
               <div class="arch-layer">7 Adaptive Screens · <code>AexDeckTactilePillSlider</code> · Bento Deck</div>
-              <div class="arch-layer">Hilt DI + Room v3 (non-destructive migrations) + Coil Icon Cache</div>
+              <div class="arch-layer">Hilt DI + Room (non-destructive migrations) + Coil Icon Cache</div>
               <div class="arch-layer">Native Android Keystore <code>AES-256-GCM</code> Ed25519 Identity</div>
             </div>
           </div>
@@ -442,8 +442,8 @@
           <div class="sec-card">
             <h4>🔑 Mutual Ed25519 Pinning</h4>
             <p>
-              Both sides verify Ed25519 signatures bound to TLS session parameters and single-use challenge nonces after
-              interactive GTK3 desktop approval.
+              Both sides verify mutual Ed25519 signatures over single-use 64-hex challenge nonces and timestamps
+              inside a TLS 1.2+ transport after interactive GTK3 desktop approval.
             </p>
           </div>
           <div class="sec-card">

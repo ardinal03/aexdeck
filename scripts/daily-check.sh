@@ -32,7 +32,7 @@ go vet ./...
 step "2/6 Security invariants & ShellCheck"
 ./.agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck scripts/*.sh .agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
+  shellcheck scripts/*.sh .agents/skills/*/scripts/*.sh
 else
   echo "[SKIP] shellcheck not installed (install with: sudo apt-get install -y shellcheck)"
 fi

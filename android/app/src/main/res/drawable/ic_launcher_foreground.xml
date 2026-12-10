@@ -3,54 +3,60 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Hardware Deck 3x2 console inside adaptive safe zone -->
-    <path
-        android:fillColor="#FF131B2B"
-        android:strokeColor="#FF2A3954"
-        android:strokeWidth="1.8"
-        android:pathData="M31,27 h46 a10,10 0 0 1 10,10 v34 a10,10 0 0 1 -10,10 h-46 a10,10 0 0 1 -10,-10 v-34 a10,10 0 0 1 10,-10 z" />
-    <!-- Top status LED + strip -->
-    <path
-        android:fillColor="#FF10B981"
-        android:pathData="M29,34 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
-    <path
-        android:fillColor="#FF2A3954"
-        android:pathData="M35.5,33 h11 a1,1 0 0 1 1,1 v0 a1,1 0 0 1 -1,1 h-11 a1,1 0 0 1 -1,-1 v0 a1,1 0 0 1 1,-1 z" />
-    <!-- Row 1 keys -->
-    <path
-        android:fillColor="#FF4F8CFF"
-        android:pathData="M31,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.2"
-        android:pathData="M51,41 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF38BDF8"
-        android:pathData="M51,48 h6 a1,1 0 0 1 0,2 h-6 a1,1 0 0 1 0,-2 z" />
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.2"
-        android:pathData="M67,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF4F8CFF"
-        android:pathData="M72,49 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
-    <!-- Row 2 keys -->
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.2"
-        android:pathData="M31,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF38BDF8"
-        android:pathData="M51,59 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.2"
-        android:pathData="M67,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#FF10B981"
-        android:pathData="M72,67 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+    <!-- Hardware Deck 3x2 console scaled within 33dp adaptive safe zone & 36dp circle/splash mask -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <path
+            android:fillColor="#FF131B2B"
+            android:strokeColor="#FF2A3954"
+            android:strokeWidth="1.8"
+            android:pathData="M31,27 h46 a10,10 0 0 1 10,10 v34 a10,10 0 0 1 -10,10 h-46 a10,10 0 0 1 -10,-10 v-34 a10,10 0 0 1 10,-10 z" />
+        <!-- Top status LED + strip -->
+        <path
+            android:fillColor="#FF10B981"
+            android:pathData="M29,34 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+        <path
+            android:fillColor="#FF2A3954"
+            android:pathData="M35.5,33 h11 a1,1 0 0 1 1,1 v0 a1,1 0 0 1 -1,1 h-11 a1,1 0 0 1 -1,-1 v0 a1,1 0 0 1 1,-1 z" />
+        <!-- Row 1 keys -->
+        <path
+            android:fillColor="#FF4F8CFF"
+            android:pathData="M31,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF1E293B"
+            android:strokeColor="#FF334155"
+            android:strokeWidth="1.2"
+            android:pathData="M51,41 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF38BDF8"
+            android:pathData="M51,48 h6 a1,1 0 0 1 0,2 h-6 a1,1 0 0 1 0,-2 z" />
+        <path
+            android:fillColor="#FF1E293B"
+            android:strokeColor="#FF334155"
+            android:strokeWidth="1.2"
+            android:pathData="M67,41 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF4F8CFF"
+            android:pathData="M72,49 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+        <!-- Row 2 keys -->
+        <path
+            android:fillColor="#FF1E293B"
+            android:strokeColor="#FF334155"
+            android:strokeWidth="1.2"
+            android:pathData="M31,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF38BDF8"
+            android:pathData="M51,59 h6 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF1E293B"
+            android:strokeColor="#FF334155"
+            android:strokeWidth="1.2"
+            android:pathData="M67,59 h10 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-10 a4,4 0 0 1 -4,-4 v-8 a4,4 0 0 1 4,-4 z" />
+        <path
+            android:fillColor="#FF10B981"
+            android:pathData="M72,67 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+    </group>
 </vector>

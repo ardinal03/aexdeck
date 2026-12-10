@@ -230,7 +230,7 @@ class AexDeckTlsClient internal constructor(
       val expectedHostId = host.hostId.trim()
       val tlsSocket = openTlsSocket(host.address, host.tcpPort)
       val abortedAfterOpen = synchronized(socketStateLock) {
-        if (intentionalDisconnect) {
+        if (intentionalDisconnect || networkResetAbort) {
           _state.value = ConnectionState.Disconnected
           true
         } else {
@@ -387,7 +387,7 @@ class AexDeckTlsClient internal constructor(
     tlsSocket.soTimeout = 0
     tlsSocket.keepAlive = true
     val published = synchronized(socketStateLock) {
-      if (intentionalDisconnect || socket !== tlsSocket || tlsSocket.isClosed) {
+      if (intentionalDisconnect || networkResetAbort || socket !== tlsSocket || tlsSocket.isClosed) {
         false
       } else {
         lastConnectedAtMs = System.currentTimeMillis()
@@ -988,7 +988,7 @@ class AexDeckTlsClient internal constructor(
         if (boundSocket != null) {
           rawSocket = boundSocket
           synchronized(socketStateLock) {
-            if (intentionalDisconnect) {
+            if (intentionalDisconnect || networkResetAbort) {
               runCatching { boundSocket.close() }
               throw IOException("Disconnected")
             }
@@ -1000,7 +1000,7 @@ class AexDeckTlsClient internal constructor(
           boundSocket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
           tlsSocket = sslContext.socketFactory.createSocket(boundSocket, address, port, true) as SSLSocket
           synchronized(socketStateLock) {
-            if (intentionalDisconnect) {
+            if (intentionalDisconnect || networkResetAbort) {
               runCatching { tlsSocket.close() }
               throw IOException("Disconnected")
             }
@@ -1013,7 +1013,7 @@ class AexDeckTlsClient internal constructor(
         val created = sslContext.socketFactory.createSocket() as SSLSocket
         tlsSocket = created
         synchronized(socketStateLock) {
-          if (intentionalDisconnect) {
+          if (intentionalDisconnect || networkResetAbort) {
             runCatching { created.close() }
             throw IOException("Disconnected")
           }

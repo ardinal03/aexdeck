@@ -128,14 +128,14 @@ func (m *Manager) checkAndRefreshNetwork(fp string) {
 		return
 	}
 
+	if oldMDNS != nil {
+		oldMDNS.Stop()
+	}
+
 	select {
 	case <-m.stopCh:
 		return
 	default:
-	}
-
-	if oldMDNS != nil {
-		oldMDNS.Stop()
 	}
 
 	if startMDNS != nil {

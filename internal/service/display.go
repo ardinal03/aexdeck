@@ -123,8 +123,11 @@ type DisplayController struct {
 	stateDir           string
 	onChange           func(transport.DisplayStatePayload)
 	synced             bool
+	syncSeq            uint64
+	appliedSeq         uint64
 	mutationSeq        uint64
 	nightLightMutSeq   uint64
+	nightLightWriteSeq uint64
 	displayMutSeq      map[string]uint64
 	currentState       transport.DisplayStatePayload
 	lastPublished      *transport.DisplayStatePayload
@@ -247,6 +250,8 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 	}
 
 	c.mu.Lock()
+	c.syncSeq++
+	gen := c.syncSeq
 	startSeq := c.mutationSeq
 	prevExternal := make(map[string]transport.DisplayInfoPayload)
 	for _, d := range c.currentState.Displays {
@@ -436,23 +441,51 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 	}
 
 	c.mu.Lock()
-	// Preserve any newer brightness mutations (built-in or external) that completed
-	// while syncState / DetectExternal was in flight.
-	if c.mutationSeq != startSeq {
-		curByID := make(map[string]int, len(c.currentState.Displays))
+	if gen < c.appliedSeq {
+		if !probedExternal {
+			current := cloneDisplayState(c.currentState)
+			c.mu.Unlock()
+			return current
+		}
+		// A slower external-probe Refresh finished after a newer fast sync:
+		// preserve fresher NightLight & built-in displays while merging newly probed external displays.
+		curByID := make(map[string]transport.DisplayInfoPayload, len(c.currentState.Displays))
 		for _, d := range c.currentState.Displays {
-			curByID[d.ID] = d.Brightness
+			curByID[d.ID] = d
 		}
 		for i := range nextState.Displays {
-			id := nextState.Displays[i].ID
-			if c.displayMutSeq[id] > startSeq {
-				if newerBrightness, ok := curByID[id]; ok {
-					nextState.Displays[i].Brightness = newerBrightness
+			d := nextState.Displays[i]
+			if d.IsBuiltin {
+				if fresher, ok := curByID[d.ID]; ok {
+					nextState.Displays[i] = fresher
+				}
+			} else if c.displayMutSeq[d.ID] > startSeq {
+				if fresher, ok := curByID[d.ID]; ok {
+					nextState.Displays[i].Brightness = fresher.Brightness
 				}
 			}
 		}
-		if c.nightLightMutSeq > startSeq {
-			nextState.NightLight = c.currentState.NightLight
+		nextState.NightLight = c.currentState.NightLight
+	} else {
+		c.appliedSeq = gen
+		// Preserve any newer brightness mutations (built-in or external) that completed
+		// while syncState / DetectExternal was in flight.
+		if c.mutationSeq != startSeq {
+			curByID := make(map[string]int, len(c.currentState.Displays))
+			for _, d := range c.currentState.Displays {
+				curByID[d.ID] = d.Brightness
+			}
+			for i := range nextState.Displays {
+				id := nextState.Displays[i].ID
+				if c.displayMutSeq[id] > startSeq {
+					if newerBrightness, ok := curByID[id]; ok {
+						nextState.Displays[i].Brightness = newerBrightness
+					}
+				}
+			}
+			if c.nightLightMutSeq > startSeq {
+				nextState.NightLight = c.currentState.NightLight
+			}
 		}
 	}
 	c.currentState = cloneDisplayState(nextState)
@@ -737,24 +770,30 @@ func (c *DisplayController) SetNightLight(
 			}
 		}
 	}
+	c.mu.Lock()
+	c.nightLightWriteSeq++
+	myWriteSeq := c.nightLightWriteSeq
+	c.mu.Unlock()
 	c.nightLightMu.Unlock()
 
 	// Re-read state cleanly and reflect the newly requested values immediately even if
 	// GNOME's D-Bus NightLightActive property takes a few milliseconds to transition.
 	c.SyncFast(ctx)
 	c.mu.Lock()
-	c.mutationSeq++
-	c.nightLightMutSeq = c.mutationSeq
-	if enabled != nil {
-		c.currentState.NightLight.Enabled = *enabled
-		if *enabled {
-			c.currentState.NightLight.Active = true
-		} else {
-			c.currentState.NightLight.Active = false
+	if myWriteSeq == c.nightLightWriteSeq {
+		c.mutationSeq++
+		c.nightLightMutSeq = c.mutationSeq
+		if enabled != nil {
+			c.currentState.NightLight.Enabled = *enabled
+			if *enabled {
+				c.currentState.NightLight.Active = true
+			} else {
+				c.currentState.NightLight.Active = false
+			}
 		}
-	}
-	if temperature != nil {
-		c.currentState.NightLight.Temperature = clampInt(*temperature, nightLightMinTemp, nightLightMaxTemp)
+		if temperature != nil {
+			c.currentState.NightLight.Temperature = clampInt(*temperature, nightLightMinTemp, nightLightMaxTemp)
+		}
 	}
 	c.mu.Unlock()
 

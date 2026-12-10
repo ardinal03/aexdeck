@@ -64,6 +64,7 @@ type HwmonBackend interface {
 // live CPU/GPU thermal readings, and confirmed suspend/restart/shutdown actions.
 type PowerController struct {
 	opMu             sync.Mutex
+	cbMu             sync.Mutex
 	mu               sync.Mutex
 	powerBackend     PowerBackend
 	hwmonBackend     HwmonBackend
@@ -408,6 +409,8 @@ func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport
 		return current
 	}
 
+	c.cbMu.Lock()
+	defer c.cbMu.Unlock()
 	c.mu.Lock()
 	if gen < c.appliedSeq {
 		current := clonePowerState(c.currentState)

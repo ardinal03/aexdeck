@@ -32,6 +32,7 @@ type VolumeBackend interface {
 // VolumeController coordinates system volume level and mute state while keeping
 // internal volume and mute properties distinct per docs/volume-control-spec.md.
 type VolumeController struct {
+	cbMu              sync.Mutex
 	mu                sync.Mutex
 	backend           VolumeBackend
 	lastNonZeroVolume int
@@ -40,6 +41,8 @@ type VolumeController struct {
 	cachedMuted       bool
 	cachedSinkName    string
 	cacheUpdatedAt    time.Time
+	stateSeq          uint64
+	publishedSeq      uint64
 	lastPublished     *transport.VolumeStatePayload
 	onChange          func(transport.VolumeStatePayload)
 }
@@ -73,11 +76,9 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 
 	c.mu.Lock()
 	if c.backend == nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, fmt.Errorf("audio service unavailable")
 	}
 	var (
@@ -95,14 +96,9 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 	} else {
 		curVol, curMuted, sinkName, err = c.backend.GetState(ctx)
 		if err != nil {
-			c.hasCachedState = false
-			unavail := c.unavailableStateLocked()
-			changed := c.markPublishedLocked(unavail)
-			cb := c.onChange
+			unavail, seq := c.markUnavailableLocked()
 			c.mu.Unlock()
-			if changed && cb != nil {
-				cb(unavail)
-			}
+			c.publishIfLatest(seq, unavail)
 			return unavail, fmt.Errorf("audio service unavailable: %w", err)
 		}
 		curVol = clampVolume(curVol)
@@ -114,21 +110,17 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		}
 		if curVol != 0 {
 			if err := c.backend.SetVolume(ctx, 0); err != nil {
-				unavail, changed, cb := c.markUnavailableLocked()
+				unavail, seq := c.markUnavailableLocked()
 				c.mu.Unlock()
-				if changed && cb != nil {
-					cb(unavail)
-				}
+				c.publishIfLatest(seq, unavail)
 				return unavail, fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
 		if !curMuted {
 			if err := c.backend.SetMute(ctx, true); err != nil {
-				unavail, changed, cb := c.markUnavailableLocked()
+				unavail, seq := c.markUnavailableLocked()
 				c.mu.Unlock()
-				if changed && cb != nil {
-					cb(unavail)
-				}
+				c.publishIfLatest(seq, unavail)
 				return unavail, fmt.Errorf("failed to activate mute: %w", err)
 			}
 		}
@@ -136,21 +128,17 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		c.lastNonZeroVolume = clamped
 		if curMuted {
 			if err := c.backend.SetMute(ctx, false); err != nil {
-				unavail, changed, cb := c.markUnavailableLocked()
+				unavail, seq := c.markUnavailableLocked()
 				c.mu.Unlock()
-				if changed && cb != nil {
-					cb(unavail)
-				}
+				c.publishIfLatest(seq, unavail)
 				return unavail, fmt.Errorf("failed to deactivate mute: %w", err)
 			}
 		}
 		if curVol != clamped {
 			if err := c.backend.SetVolume(ctx, clamped); err != nil {
-				unavail, changed, cb := c.markUnavailableLocked()
+				unavail, seq := c.markUnavailableLocked()
 				c.mu.Unlock()
-				if changed && cb != nil {
-					cb(unavail)
-				}
+				c.publishIfLatest(seq, unavail)
 				return unavail, fmt.Errorf("failed to set volume: %w", err)
 			}
 		}
@@ -165,74 +153,58 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 		SinkName:          sinkName,
 		LastNonZeroVolume: c.lastNonZeroVolume,
 	}
-	changed := c.markPublishedLocked(next)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(next)
-	}
+	c.publishIfLatest(seq, next)
 	return next, nil
 }
 
 func (c *VolumeController) SetMute(ctx context.Context, targetMuted bool) (transport.VolumeStatePayload, error) {
 	c.mu.Lock()
 	if c.backend == nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, fmt.Errorf("audio service unavailable")
 	}
 	curVol, curMuted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, fmt.Errorf("audio service unavailable: %w", err)
 	}
 	curVol = clampVolume(curVol)
 
 	next, err := c.applyMuteLocked(ctx, targetMuted, curVol, curMuted, sinkName)
 	if err != nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, err
 	}
 	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
-	changed := c.markPublishedLocked(next)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(next)
-	}
+	c.publishIfLatest(seq, next)
 	return next, nil
 }
 
 func (c *VolumeController) ToggleMute(ctx context.Context) (transport.VolumeStatePayload, error) {
 	c.mu.Lock()
 	if c.backend == nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, fmt.Errorf("audio service unavailable")
 	}
 	curVol, curMuted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, fmt.Errorf("audio service unavailable: %w", err)
 	}
 	curVol = clampVolume(curVol)
@@ -240,21 +212,16 @@ func (c *VolumeController) ToggleMute(ctx context.Context) (transport.VolumeStat
 
 	next, err := c.applyMuteLocked(ctx, !effectivelyMuted, curVol, curMuted, sinkName)
 	if err != nil {
-		unavail, changed, cb := c.markUnavailableLocked()
+		unavail, seq := c.markUnavailableLocked()
 		c.mu.Unlock()
-		if changed && cb != nil {
-			cb(unavail)
-		}
+		c.publishIfLatest(seq, unavail)
 		return unavail, err
 	}
 	c.updateCacheLocked(next.Volume, next.Muted, next.SinkName)
-	changed := c.markPublishedLocked(next)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(next)
-	}
+	c.publishIfLatest(seq, next)
 	return next, nil
 }
 
@@ -317,13 +284,10 @@ func (c *VolumeController) SyncNow(ctx context.Context) transport.VolumeStatePay
 	if err != nil {
 		state = c.unavailableStateLocked()
 	}
-	changed := c.markPublishedLocked(state)
-	cb := c.onChange
+	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
-	if changed && cb != nil {
-		cb(state)
-	}
+	c.publishIfLatest(seq, state)
 	return state
 }
 
@@ -436,11 +400,32 @@ func (c *VolumeController) updateCacheLocked(volume int, muted bool, sinkName st
 	c.cacheUpdatedAt = time.Now()
 }
 
-func (c *VolumeController) markUnavailableLocked() (transport.VolumeStatePayload, bool, func(transport.VolumeStatePayload)) {
+func (c *VolumeController) nextSeqLocked() uint64 {
+	c.stateSeq++
+	return c.stateSeq
+}
+
+func (c *VolumeController) publishIfLatest(seq uint64, state transport.VolumeStatePayload) {
+	c.cbMu.Lock()
+	defer c.cbMu.Unlock()
+	c.mu.Lock()
+	if seq < c.publishedSeq {
+		c.mu.Unlock()
+		return
+	}
+	changed := c.markPublishedLocked(state)
+	c.publishedSeq = seq
+	cb := c.onChange
+	c.mu.Unlock()
+	if changed && cb != nil {
+		cb(state)
+	}
+}
+
+func (c *VolumeController) markUnavailableLocked() (transport.VolumeStatePayload, uint64) {
 	c.hasCachedState = false
 	unavail := c.unavailableStateLocked()
-	changed := c.markPublishedLocked(unavail)
-	return unavail, changed, c.onChange
+	return unavail, c.nextSeqLocked()
 }
 
 func (c *VolumeController) unavailableStateLocked() transport.VolumeStatePayload {

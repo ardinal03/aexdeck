@@ -379,6 +379,7 @@ func (m *Manager) expirePendingPairing(deviceID string, target *PendingPairing) 
 		return
 	}
 	delete(m.pendingPairings, deviceID)
+	onExpired := m.callbacks.OnPendingPairingExpired
 	m.wg.Add(1)
 	m.mu.Unlock()
 	defer m.wg.Done()
@@ -399,6 +400,9 @@ func (m *Manager) expirePendingPairing(deviceID string, target *PendingPairing) 
 	close(done)
 	<-stopWatchDone
 	_ = target.Conn.Close()
+	if onExpired != nil {
+		onExpired(deviceID)
+	}
 }
 
 func (m *Manager) authenticateChallenge(conn transport.Conn, clientPubKey []byte) error {
@@ -529,6 +533,7 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 		RemoteAddr:      pending.RemoteAddr,
 		Conn:            pending.Conn,
 		ConnectedAt:     time.Now(),
+		Reconnectable:   true,
 	}
 
 	if !m.registerSession(sess) {

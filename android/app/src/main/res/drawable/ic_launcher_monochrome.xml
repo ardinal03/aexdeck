@@ -3,18 +3,24 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Monochrome 3x2 Hardware Deck silhouette for themed icons -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="3.2"
-        android:pathData="M31,29 h46 a9,9 0 0 1 9,9 v32 a9,9 0 0 1 -9,9 h-46 a9,9 0 0 1 -9,-9 v-32 a9,9 0 0 1 9,-9 z" />
-    <!-- Row 1 keys -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M31,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M49,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M67,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
-    <!-- Row 2 keys -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M31,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M49,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M67,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+    <!-- Monochrome 3x2 Hardware Deck silhouette scaled within 33dp adaptive safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="3.2"
+            android:pathData="M31,29 h46 a9,9 0 0 1 9,9 v32 a9,9 0 0 1 -9,9 h-46 a9,9 0 0 1 -9,-9 v-32 a9,9 0 0 1 9,-9 z" />
+        <!-- Row 1 keys -->
+        <path android:fillColor="#FFFFFFFF" android:pathData="M31,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M49,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M67,39 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+        <!-- Row 2 keys -->
+        <path android:fillColor="#FFFFFFFF" android:pathData="M31,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M49,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M67,56 h10 a3,3 0 0 1 3,3 v7 a3,3 0 0 1 -3,3 h-10 a3,3 0 0 1 -3,-3 v-7 a3,3 0 0 1 3,-3 z" />
+    </group>
 </vector>

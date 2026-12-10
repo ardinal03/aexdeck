@@ -195,7 +195,7 @@ class AppSessionViewModel @Inject constructor(
           delay(NETWORK_SWITCH_DEBOUNCE_MS)
           val udpPort = runCatching {
             preferencesRepository.preferences.first().udpDiscoveryPort
-          }.getOrNull()
+          }.onFailure { if (it is CancellationException) throw it }.getOrNull()
           if (udpPort != null) {
             startWakeListener(udpPort)
           }
@@ -250,14 +250,14 @@ class AppSessionViewModel @Inject constructor(
       try {
         val expectedTcpPort = runCatching {
           preferencesRepository.preferences.first().defaultTcpPort
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         val recent = runCatching {
           if (expectedTcpPort != null) {
             savedHostRepository.observeSavedHosts().first().firstOrNull { it.tcpPort == expectedTcpPort }
           } else {
             null
           }
-        }.getOrNull() ?: savedHostRepository.getMostRecentHost() ?: return@launch
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: savedHostRepository.getMostRecentHost() ?: return@launch
         if (recent.hostId.isBlank()) {
           Timber.w("Skipping smart auto-reconnect (%s): saved host %s:%d has blank hostId", reason, recent.address, recent.tcpPort)
           return@launch
@@ -299,10 +299,12 @@ class AppSessionViewModel @Inject constructor(
           // Fallback: if the host's IP changed via DHCP, discover by pinned hostId.
           val udpPort = runCatching {
             preferencesRepository.preferences.first().udpDiscoveryPort
-          }.getOrNull()
+          }.onFailure { if (it is CancellationException) throw it }.getOrNull()
           if (udpPort != null && !manualDisconnectFlag && connectionRepository.isLocalNetworkAvailable.value) {
             val discovered = withTimeoutOrNull(4_000L) {
-              runCatching { discoverHostsUseCase(udpPort) }.getOrDefault(emptyList())
+              runCatching { discoverHostsUseCase(udpPort) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
             }?.firstOrNull { it.hostId == recent.hostId }
             if (discovered != null &&
               (discovered.address != recent.address || discovered.tcpPort != recent.tcpPort) &&

@@ -299,7 +299,9 @@ func (m *GalaxyBudsBatteryMonitor) runSession(ctx context.Context, sess *galaxyB
 
 		if gotValidFrame {
 			m.mu.Lock()
-			m.channelCache[sess.mac] = ch
+			if ctx.Err() == nil && m.sessions[sess.mac] == sess {
+				m.channelCache[sess.mac] = ch
+			}
 			m.mu.Unlock()
 		} else {
 			if fromCache {
