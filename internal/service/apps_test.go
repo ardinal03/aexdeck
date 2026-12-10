@@ -950,3 +950,52 @@ func TestLaunchDesktopAppUnifiedReadinessAndFallback(t *testing.T) {
 		t.Fatalf("expected no launcher commands invoked on canceled context, got: %v", cmdCalls)
 	}
 }
+
+func TestAppsControllerIconValidationCancelNoPoisonAndNilBackend(t *testing.T) {
+	// Invalid icon IDs must be rejected before hitting backend.
+	if isValidIconID("") || isValidIconID("../etc/passwd") || isValidIconID(strings.Repeat("a", 65)) {
+		t.Fatalf("expected invalid icon IDs to be rejected")
+	}
+	if !isValidIconID("abc_123-XYZ") {
+		t.Fatalf("expected valid icon ID to pass")
+	}
+
+	// Nil backend must return errors cleanly without panicking.
+	nilCtrl := NewAppsController(nil)
+	if _, err := nilCtrl.GetIcon(context.Background(), "valid_id"); err == nil {
+		t.Fatalf("expected GetIcon error on nil backend")
+	}
+	if _, err := nilCtrl.Launch(context.Background(), "firefox.desktop"); err == nil {
+		t.Fatalf("expected Launch error on nil backend")
+	}
+
+	// Canceled ctx during icon rasterize must NOT permanently poison iconFailed.
+	failCancel := true
+	fake := &fakeAppsBackend{
+		apps: []DiscoveredDesktopApp{
+			{DesktopID: "firefox.desktop", Name: "Firefox", IconID: "icon-ff", IconPath: "/tmp/ff.png"},
+		},
+		rasterizeFn: func(_ string, _ int) ([]byte, error) {
+			if failCancel {
+				return nil, context.Canceled
+			}
+			return []byte{0x89, 'P', 'N', 'G'}, nil
+		},
+	}
+	ctrl := NewAppsController(fake)
+	if _, err := ctrl.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ctrl.GetIcon(canceledCtx, "icon-ff"); err == nil {
+		t.Fatalf("expected GetIcon to fail on canceled context")
+	}
+
+	// Subsequent call with live context must succeed (not permanently poisoned in iconFailed).
+	failCancel = false
+	if payload, err := ctrl.GetIcon(context.Background(), "icon-ff"); err != nil || payload.IconID != "icon-ff" {
+		t.Fatalf("expected GetIcon to recover after canceled call, got payload=%+v err=%v", payload, err)
+	}
+}

@@ -51,12 +51,19 @@ type appIconCacheEntry struct {
 	dataBase64 string
 }
 
+type iconInFlightCall struct {
+	done    chan struct{}
+	payload transport.AppIconPayload
+	err     error
+}
+
 // AppsController manages allowlisted Ubuntu desktop application discovery,
 // cached icon rasterization, and safe launching.
 type AppsController struct {
 	backend AppsBackend
 	nowFn   func() time.Time
 
+	refreshMu      sync.Mutex
 	mu             sync.Mutex
 	catalogLoaded  bool
 	catalogUpdated time.Time
@@ -66,18 +73,22 @@ type AppsController struct {
 	iconCache      map[string]appIconCacheEntry
 	iconCacheOrder []string
 	iconFailed     map[string]bool
+	iconInFlight   map[string]*iconInFlightCall
 	lastLaunchAt   map[string]time.Time
+	inFlightLaunch map[string]bool
 }
 
 func NewAppsController(backend AppsBackend) *AppsController {
 	return &AppsController{
-		backend:      backend,
-		nowFn:        time.Now,
-		appsByID:     make(map[string]DiscoveredDesktopApp),
-		iconSources:  make(map[string]string),
-		iconCache:    make(map[string]appIconCacheEntry),
-		iconFailed:   make(map[string]bool),
-		lastLaunchAt: make(map[string]time.Time),
+		backend:        backend,
+		nowFn:          time.Now,
+		appsByID:       make(map[string]DiscoveredDesktopApp),
+		iconSources:    make(map[string]string),
+		iconCache:      make(map[string]appIconCacheEntry),
+		iconFailed:     make(map[string]bool),
+		iconInFlight:   make(map[string]*iconInFlightCall),
+		lastLaunchAt:   make(map[string]time.Time),
+		inFlightLaunch: make(map[string]bool),
 	}
 }
 
@@ -92,11 +103,28 @@ func (c *AppsController) GetCatalog(ctx context.Context) (transport.AppsCatalogP
 	}
 	c.mu.Unlock()
 
-	return c.Refresh(ctx)
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	c.mu.Lock()
+	if c.catalogLoaded && c.nowFn().Sub(c.catalogUpdated) < appsCatalogCacheTTL {
+		out := cloneAppsCatalog(c.catalog)
+		c.mu.Unlock()
+		return out, nil
+	}
+	c.mu.Unlock()
+
+	return c.refreshLocked(ctx)
 }
 
 // Refresh rescans XDG .desktop entries, GNOME favorites, and icon metadata.
 func (c *AppsController) Refresh(ctx context.Context) (transport.AppsCatalogPayload, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	return c.refreshLocked(ctx)
+}
+
+func (c *AppsController) refreshLocked(ctx context.Context) (transport.AppsCatalogPayload, error) {
 	if c.backend == nil {
 		return transport.AppsCatalogPayload{Available: false, Apps: []transport.AppEntryPayload{}}, fmt.Errorf("apps backend unavailable")
 	}
@@ -194,11 +222,28 @@ func (c *AppsController) Refresh(ctx context.Context) (transport.AppsCatalogPayl
 	return out, nil
 }
 
+func isValidIconID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // GetIcon rasterizes and caches the 96x96 PNG icon for the requested icon_id.
 func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.AppIconPayload, error) {
 	id := strings.TrimSpace(iconID)
-	if id == "" {
-		return transport.AppIconPayload{}, fmt.Errorf("icon_id is required")
+	if !isValidIconID(id) {
+		return transport.AppIconPayload{}, fmt.Errorf("invalid icon_id")
+	}
+	if c.backend == nil {
+		return transport.AppIconPayload{}, fmt.Errorf("apps backend unavailable")
 	}
 
 	c.mu.Lock()
@@ -215,6 +260,15 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 		c.mu.Unlock()
 		return transport.AppIconPayload{}, fmt.Errorf("icon %q failed to rasterize", id)
 	}
+	if existing, ok := c.iconInFlight[id]; ok {
+		c.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.payload, existing.err
+		case <-ctx.Done():
+			return transport.AppIconPayload{}, ctx.Err()
+		}
+	}
 	sourcePath := c.iconSources[id]
 	loaded := c.catalogLoaded
 	c.mu.Unlock()
@@ -230,12 +284,47 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 		return transport.AppIconPayload{}, fmt.Errorf("icon %q not found", id)
 	}
 
+	c.mu.Lock()
+	if cached, ok := c.iconCache[id]; ok {
+		c.touchIconOrderLocked(id)
+		c.mu.Unlock()
+		return transport.AppIconPayload{
+			IconID:     cached.iconID,
+			MimeType:   cached.mimeType,
+			DataBase64: cached.dataBase64,
+		}, nil
+	}
+	if existing, ok := c.iconInFlight[id]; ok {
+		c.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.payload, existing.err
+		case <-ctx.Done():
+			return transport.AppIconPayload{}, ctx.Err()
+		}
+	}
+	call := &iconInFlightCall{done: make(chan struct{})}
+	c.iconInFlight[id] = call
+	c.mu.Unlock()
+
+	finish := func(payload transport.AppIconPayload, err error) (transport.AppIconPayload, error) {
+		call.payload = payload
+		call.err = err
+		c.mu.Lock()
+		delete(c.iconInFlight, id)
+		c.mu.Unlock()
+		close(call.done)
+		return payload, err
+	}
+
 	pngBytes, err := c.backend.RasterizeIconPNG(ctx, sourcePath, appIconTargetSize)
 	if err != nil {
-		c.mu.Lock()
-		c.iconFailed[id] = true
-		c.mu.Unlock()
-		return transport.AppIconPayload{}, fmt.Errorf("rasterize icon %q: %w", id, err)
+		if ctx.Err() == nil {
+			c.mu.Lock()
+			c.iconFailed[id] = true
+			c.mu.Unlock()
+		}
+		return finish(transport.AppIconPayload{}, fmt.Errorf("rasterize icon %q: %w", id, err))
 	}
 	if len(pngBytes) > appIconMaxBytes {
 		if smaller, smallErr := c.backend.RasterizeIconPNG(ctx, sourcePath, appIconFallbackSize); smallErr == nil && len(smaller) > 0 {
@@ -243,10 +332,12 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 		}
 	}
 	if len(pngBytes) == 0 || len(pngBytes) > appIconMaxBytes {
-		c.mu.Lock()
-		c.iconFailed[id] = true
-		c.mu.Unlock()
-		return transport.AppIconPayload{}, fmt.Errorf("icon %q exceeds size cap (%d bytes)", id, len(pngBytes))
+		if ctx.Err() == nil {
+			c.mu.Lock()
+			c.iconFailed[id] = true
+			c.mu.Unlock()
+		}
+		return finish(transport.AppIconPayload{}, fmt.Errorf("icon %q exceeds size cap (%d bytes)", id, len(pngBytes)))
 	}
 
 	entry := appIconCacheEntry{
@@ -259,11 +350,11 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 	c.putIconCacheLocked(id, entry)
 	c.mu.Unlock()
 
-	return transport.AppIconPayload{
+	return finish(transport.AppIconPayload{
 		IconID:     entry.iconID,
 		MimeType:   entry.mimeType,
 		DataBase64: entry.dataBase64,
-	}, nil
+	}, nil)
 }
 
 // Launch strictly validates desktop_id against the allowlisted discovered catalog
@@ -272,6 +363,9 @@ func (c *AppsController) Launch(ctx context.Context, desktopID string) (transpor
 	id := strings.TrimSpace(desktopID)
 	if !isValidDesktopID(id) {
 		return transport.AppLaunchResultPayload{}, fmt.Errorf("invalid desktop_id")
+	}
+	if c.backend == nil {
+		return transport.AppLaunchResultPayload{}, fmt.Errorf("apps backend unavailable")
 	}
 
 	c.mu.Lock()
@@ -293,6 +387,10 @@ func (c *AppsController) Launch(ctx context.Context, desktopID string) (transpor
 
 	now := c.nowFn()
 	c.mu.Lock()
+	if c.inFlightLaunch[id] {
+		c.mu.Unlock()
+		return transport.AppLaunchResultPayload{}, fmt.Errorf("application %q is already launching", id)
+	}
 	if prev, exists := c.lastLaunchAt[id]; exists && now.Sub(prev) < appLaunchDebounce {
 		c.mu.Unlock()
 		return transport.AppLaunchResultPayload{
@@ -301,13 +399,17 @@ func (c *AppsController) Launch(ctx context.Context, desktopID string) (transpor
 			Launched:  true,
 		}, nil
 	}
-	c.lastLaunchAt[id] = now
+	c.inFlightLaunch[id] = true
 	c.mu.Unlock()
 
-	if err := c.backend.LaunchDesktopApp(ctx, app); err != nil {
-		c.mu.Lock()
-		delete(c.lastLaunchAt, id)
-		c.mu.Unlock()
+	err := c.backend.LaunchDesktopApp(ctx, app)
+	c.mu.Lock()
+	delete(c.inFlightLaunch, id)
+	if err == nil {
+		c.lastLaunchAt[id] = c.nowFn()
+	}
+	c.mu.Unlock()
+	if err != nil {
 		return transport.AppLaunchResultPayload{}, fmt.Errorf("launch %s: %w", app.Name, err)
 	}
 

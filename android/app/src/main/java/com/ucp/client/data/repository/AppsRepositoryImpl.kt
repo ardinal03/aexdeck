@@ -21,7 +21,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.encodeToJsonElement
@@ -37,8 +39,10 @@ class AppsRepositoryImpl @Inject constructor(
   override val appsCatalog: StateFlow<AppsCatalogState> = _appsCatalog.asStateFlow()
 
   private val cacheLock = Any()
+  private val diskCacheLock = Any()
+  private val fetchAppsMutex = Mutex()
   private val memCache = LinkedHashMap<String, ByteArray>(MAX_MEM_ICON_ENTRIES, 0.75f, true)
-  private val negativeCache = HashSet<String>()
+  private val negativeCache = LinkedHashSet<String>()
   private val inFlightIcons = HashMap<String, CompletableDeferred<ByteArray?>>()
   // Serialize icon fetches to at most 1 waiting on UcpTlsClient.ioMutex so
   // interactive launch / volume / media commands stay responsive.
@@ -48,14 +52,14 @@ class AppsRepositoryImpl @Inject constructor(
     File(context.cacheDir, "app_icons").apply { mkdirs() }
   }
 
-  override suspend fun fetchApps(forceRefresh: Boolean): Result<AppsCatalogState> {
+  override suspend fun fetchApps(forceRefresh: Boolean): Result<AppsCatalogState> = fetchAppsMutex.withLock {
     val action = if (forceRefresh) "apps_refresh" else "apps_list"
     val res = tlsClient.sendMacro(macroId = action.replace('_', '-'), action = action)
     if (!res.success) {
-      return Result.failure(IllegalStateException(res.error.ifBlank { "Failed to load Ubuntu apps" }))
+      return@withLock Result.failure(IllegalStateException(res.error.ifBlank { "Failed to load Ubuntu apps" }))
     }
     val dto = UcpProtocol.parseAppsCatalogJson(res.output)
-      ?: return Result.failure(IllegalStateException("Invalid apps catalog response"))
+      ?: return@withLock Result.failure(IllegalStateException("Invalid apps catalog response"))
     val state = AppsCatalogState(
       available = dto.available,
       updatedAtSec = dto.updatedAt,
@@ -73,13 +77,11 @@ class AppsRepositoryImpl @Inject constructor(
       },
       synced = true,
     )
-    if (forceRefresh) {
-      synchronized(cacheLock) {
-        negativeCache.clear()
-      }
+    synchronized(cacheLock) {
+      negativeCache.clear()
     }
     _appsCatalog.value = state
-    return Result.success(state)
+    return@withLock Result.success(state)
   }
 
   override suspend fun launchApp(desktopId: String): MacroResult {
@@ -195,29 +197,35 @@ class AppsRepositoryImpl @Inject constructor(
         if (fetched != null && fetched.size <= MAX_DISK_ICON_BYTES) {
           putMemCache(cleanId, fetched)
           withContext(ioDispatcher) {
-            runCatching {
-              val out = File(iconCacheDir, "$cleanId.png")
-              val tmp = File.createTempFile("$cleanId.", ".tmp", iconCacheDir)
-              try {
-                tmp.writeBytes(fetched)
-                if (!tmp.renameTo(out)) {
-                  if (out.exists()) {
-                    out.delete()
-                  }
+            synchronized(diskCacheLock) {
+              runCatching {
+                val out = File(iconCacheDir, "$cleanId.png")
+                val tmp = File.createTempFile("$cleanId.", ".tmp", iconCacheDir)
+                try {
+                  tmp.writeBytes(fetched)
                   if (!tmp.renameTo(out)) {
-                    tmp.delete()
+                    if (out.exists()) {
+                      out.delete()
+                    }
+                    if (!tmp.renameTo(out)) {
+                      tmp.delete()
+                    }
                   }
+                } catch (e: Throwable) {
+                  tmp.delete()
+                  throw e
                 }
-              } catch (e: Throwable) {
-                tmp.delete()
-                throw e
+                pruneDiskCache()
               }
-              pruneDiskCache()
             }
           }
         } else if (isExplicitlyMissing) {
           synchronized(cacheLock) {
             negativeCache.add(cleanId)
+            while (negativeCache.size > MAX_NEGATIVE_CACHE_ENTRIES) {
+              val eldest = negativeCache.firstOrNull() ?: break
+              negativeCache.remove(eldest)
+            }
           }
         }
         deferred.complete(fetched)
@@ -282,6 +290,7 @@ class AppsRepositoryImpl @Inject constructor(
 
   private companion object {
     const val MAX_MEM_ICON_ENTRIES = 96
+    const val MAX_NEGATIVE_CACHE_ENTRIES = 256
     const val MAX_DISK_ICON_FILES = 128
     const val MAX_DISK_ICON_BYTES = 128L * 1024L
   }

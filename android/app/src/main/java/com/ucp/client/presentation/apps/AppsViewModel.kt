@@ -18,6 +18,7 @@ import com.ucp.client.presentation.common.BannerSeverity
 import com.ucp.client.presentation.common.InAppBanner
 import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -146,6 +147,8 @@ class AppsViewModel @Inject constructor(
   }
 
   private val activeIconJobs = HashMap<String, Job>()
+  private val pinningDesktopIds = HashSet<String>()
+  private var loadJob: Job? = null
 
   fun dismissBanner() {
     bannerController.dismiss()
@@ -154,6 +157,9 @@ class AppsViewModel @Inject constructor(
   init {
     viewModelScope.launch {
       appsRepository.appsCatalog.collect { catalog ->
+        val validIconIds = catalog.apps.mapNotNullTo(HashSet()) { app ->
+          app.iconId.takeIf { it.isNotBlank() }
+        }
         val cachedIcons = buildMap {
           for (app in catalog.apps) {
             if (app.iconId.isNotBlank()) {
@@ -162,9 +168,11 @@ class AppsViewModel @Inject constructor(
           }
         }
         _uiState.update { current ->
+          val retained = current.iconBytesById.filterKeys { it in validIconIds }
+          val merged = capIconMap(retained + cachedIcons)
           current.copy(
             catalog = catalog,
-            iconBytesById = if (cachedIcons.isEmpty()) current.iconBytesById else current.iconBytesById + cachedIcons,
+            iconBytesById = merged,
           )
         }
       }
@@ -183,39 +191,45 @@ class AppsViewModel @Inject constructor(
   }
 
   private fun loadInitial() {
-    viewModelScope.launch {
+    if (loadJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       val alreadySynced = appsRepository.appsCatalog.value.synced
       if (!alreadySynced) {
         _uiState.update { it.copy(isLoading = true, errorMessage = "") }
       }
-      val result = getAppsUseCase()
-      result.fold(
-        onSuccess = {
-          _uiState.update { it.copy(isLoading = false, errorMessage = "") }
-        },
-        onFailure = { err ->
-          val msg = err.message ?: "Unable to load Ubuntu applications"
-          if (_uiState.value.catalog.apps.isEmpty()) {
-            bannerController.dismiss()
-            _uiState.update {
-              it.copy(
-                isLoading = false,
-                errorMessage = msg,
-              )
+      try {
+        val result = getAppsUseCase()
+        result.fold(
+          onSuccess = {
+            _uiState.update { it.copy(errorMessage = "") }
+          },
+          onFailure = { err ->
+            val msg = err.message ?: "Unable to load Ubuntu applications"
+            if (_uiState.value.catalog.apps.isEmpty()) {
+              bannerController.dismiss()
+              _uiState.update { it.copy(errorMessage = msg) }
+            } else {
+              bannerController.show(msg, BannerSeverity.ERROR)
             }
-          } else {
-            _uiState.update { it.copy(isLoading = false) }
-            bannerController.show(msg, BannerSeverity.ERROR)
-          }
-        },
-      )
+          },
+        )
+      } finally {
+        if (loadJob === coroutineContext[Job]) {
+          loadJob = null
+          _uiState.update { it.copy(isLoading = false) }
+        }
+      }
     }
+    loadJob = job
+    job.start()
   }
 
   fun refresh() {
     if (_uiState.value.isRefreshing) return
+    loadJob?.cancel()
+    loadJob = null
     viewModelScope.launch {
-      _uiState.update { it.copy(isRefreshing = true, errorMessage = "") }
+      _uiState.update { it.copy(isRefreshing = true, isLoading = false, errorMessage = "") }
       if (_uiState.value.banner?.severity == BannerSeverity.ERROR) {
         bannerController.dismiss()
       }
@@ -246,7 +260,7 @@ class AppsViewModel @Inject constructor(
   }
 
   fun onSearchQueryChange(query: String) {
-    _uiState.update { it.copy(searchQuery = query) }
+    _uiState.update { it.copy(searchQuery = query.take(MAX_SEARCH_QUERY_LEN)) }
   }
 
   fun onSelectCategory(category: AppCategory) {
@@ -264,7 +278,7 @@ class AppsViewModel @Inject constructor(
 
     appsRepository.getCachedAppIconSync(cleanId)?.let { bytes ->
       _uiState.update { current ->
-        current.copy(iconBytesById = current.iconBytesById + (cleanId to bytes))
+        current.copy(iconBytesById = capIconMap(current.iconBytesById + (cleanId to bytes)))
       }
       return
     }
@@ -275,7 +289,7 @@ class AppsViewModel @Inject constructor(
         val bytes = getAppIconUseCase(cleanId)
         if (bytes != null && bytes.isNotEmpty()) {
           _uiState.update { current ->
-            current.copy(iconBytesById = current.iconBytesById + (cleanId to bytes))
+            current.copy(iconBytesById = capIconMap(current.iconBytesById + (cleanId to bytes)))
           }
         }
       } finally {
@@ -299,7 +313,7 @@ class AppsViewModel @Inject constructor(
           null
         }
         val label = parsed?.name?.ifBlank { app.name } ?: app.name
-        if (result.success) {
+        if (result.success && parsed?.launched != false) {
           bannerController.show(
             message = "Launched $label",
             severity = BannerSeverity.SUCCESS,
@@ -317,27 +331,46 @@ class AppsViewModel @Inject constructor(
   }
 
   fun togglePin(app: DesktopApp) {
-    val currentlyPinned = app.desktopId in _uiState.value.pinnedDesktopIds
+    val desktopId = app.desktopId.trim()
+    if (desktopId.isEmpty() || !pinningDesktopIds.add(desktopId)) return
+    val currentlyPinned = desktopId in _uiState.value.pinnedDesktopIds
     viewModelScope.launch {
-      if (currentlyPinned) {
-        unpinAppTileUseCase(app.desktopId)
-        bannerController.show(
-          message = "Unpinned ${app.name} from Macro Deck",
-          severity = BannerSeverity.INFO,
-        )
-      } else {
-        pinAppTileUseCase(app)
-        bannerController.show(
-          message = "Pinned ${app.name} to Macro Deck",
-          severity = BannerSeverity.SUCCESS,
-        )
+      try {
+        if (currentlyPinned) {
+          unpinAppTileUseCase(desktopId)
+          bannerController.show(
+            message = "Unpinned ${app.name} from Macro Deck",
+            severity = BannerSeverity.INFO,
+          )
+        } else {
+          pinAppTileUseCase(app)
+          bannerController.show(
+            message = "Pinned ${app.name} to Macro Deck",
+            severity = BannerSeverity.SUCCESS,
+          )
+        }
+      } finally {
+        pinningDesktopIds.remove(desktopId)
       }
     }
   }
 
+  private fun capIconMap(map: Map<String, ByteArray>): Map<String, ByteArray> {
+    if (map.size <= MAX_UI_ICON_ENTRIES) return map
+    return map.entries.toList().takeLast(MAX_UI_ICON_ENTRIES).associate { it.key to it.value }
+  }
+
   override fun onCleared() {
     super.onCleared()
+    loadJob?.cancel()
+    loadJob = null
     activeIconJobs.values.forEach { it.cancel() }
     activeIconJobs.clear()
+    pinningDesktopIds.clear()
+  }
+
+  private companion object {
+    const val MAX_SEARCH_QUERY_LEN = 100
+    const val MAX_UI_ICON_ENTRIES = 96
   }
 }

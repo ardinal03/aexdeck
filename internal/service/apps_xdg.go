@@ -253,7 +253,10 @@ func (b *XDGAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopA
 		}
 
 		var desktopFiles []string
-		_ = filepath.WalkDir(dir.path, func(p string, d fs.DirEntry, walkErr error) error {
+		walkErr := filepath.WalkDir(dir.path, func(p string, d fs.DirEntry, walkErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if walkErr != nil {
 				return nil
 			}
@@ -272,8 +275,14 @@ func (b *XDGAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopA
 			}
 			return nil
 		})
+		if walkErr != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 
 		for _, fullPath := range desktopFiles {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			rel, err := filepath.Rel(dir.path, fullPath)
 			if err != nil {
 				continue
