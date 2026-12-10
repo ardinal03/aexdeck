@@ -7,13 +7,13 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.ucp.client.**$$serializer { *; }
--keep class com.ucp.client.data.protocol.UcpProtocol$** { *; }
--keep class com.ucp.client.presentation.navigation.** { *; }
--keepclassmembers class com.ucp.client.** {
+-keep,includedescriptorclasses class com.aexdeck.client.**$$serializer { *; }
+-keep class com.aexdeck.client.data.protocol.AexDeckProtocol$** { *; }
+-keep class com.aexdeck.client.presentation.navigation.** { *; }
+-keepclassmembers class com.aexdeck.client.** {
     *** Companion;
 }
--keepclasseswithmembers class com.ucp.client.** {
+-keepclasseswithmembers class com.aexdeck.client.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

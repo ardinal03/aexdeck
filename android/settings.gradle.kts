@@ -14,5 +14,5 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "UcpClient"
+rootProject.name = "AEXDeckClient"
 include(":app")

@@ -20,28 +20,28 @@ fun signingProp(propKey: String, envKey: String): String? =
     ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
     ?: localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
 
-val releaseStoreFile = signingProp("ucp.signing.storeFile", "UCP_KEYSTORE_PATH")
-val releaseStorePassword = signingProp("ucp.signing.storePassword", "UCP_KEYSTORE_PASSWORD")
-val releaseKeyAlias = signingProp("ucp.signing.keyAlias", "UCP_KEY_ALIAS")
-val releaseKeyPassword = signingProp("ucp.signing.keyPassword", "UCP_KEY_PASSWORD")
+val releaseStoreFile = signingProp("aexdeck.signing.storeFile", "AEXDECK_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("aexdeck.signing.storePassword", "AEXDECK_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("aexdeck.signing.keyAlias", "AEXDECK_KEY_ALIAS")
+val releaseKeyPassword = signingProp("aexdeck.signing.keyPassword", "AEXDECK_KEY_PASSWORD")
 val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
   !releaseStorePassword.isNullOrBlank() &&
   !releaseKeyAlias.isNullOrBlank() &&
   !releaseKeyPassword.isNullOrBlank()
 
-val ucpVersionName = (findProperty("ucpVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.2.0"
-val ucpVersionCode = (findProperty("ucpVersionCode") as String?)?.toIntOrNull() ?: 10200
+val aexdeckVersionName = (findProperty("aexdeckVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.0.0"
+val aexdeckVersionCode = (findProperty("aexdeckVersionCode") as String?)?.toIntOrNull() ?: 20000
 
 android {
-  namespace = "com.ucp.client"
+  namespace = "com.aexdeck.client"
   compileSdk = 37
 
   defaultConfig {
-    applicationId = "com.ucp.client"
+    applicationId = "com.aexdeck.client"
     minSdk = 24
     targetSdk = 35
-    versionCode = ucpVersionCode
-    versionName = ucpVersionName
+    versionCode = aexdeckVersionCode
+    versionName = aexdeckVersionName
   }
 
   signingConfigs {

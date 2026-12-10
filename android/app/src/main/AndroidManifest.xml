@@ -10,7 +10,7 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
   <application
-    android:name=".UcpApplication"
+    android:name=".AexDeckApplication"
     android:allowBackup="false"
     android:dataExtractionRules="@xml/data_extraction_rules"
     android:fullBackupContent="false"
@@ -18,13 +18,13 @@
     android:label="@string/app_name"
     android:roundIcon="@mipmap/ic_launcher"
     android:supportsRtl="true"
-    android:theme="@style/Theme.UcpClient.Splash"
+    android:theme="@style/Theme.AexDeckClient.Splash"
     android:usesCleartextTraffic="false"
     tools:targetApi="s">
     <activity
       android:name=".MainActivity"
       android:exported="true"
-      android:theme="@style/Theme.UcpClient.Splash">
+      android:theme="@style/Theme.AexDeckClient.Splash">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
@@ -32,7 +32,7 @@
     </activity>
 
     <service
-      android:name=".service.UcpConnectionService"
+      android:name=".service.AexDeckConnectionService"
       android:exported="false"
       android:foregroundServiceType="connectedDevice" />
 

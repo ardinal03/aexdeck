@@ -1,0 +1,1534 @@
+package com.aexdeck.client.presentation.dashboard
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.aexdeck.client.data.local.AexDeckDatabase
+import com.aexdeck.client.data.protocol.AexDeckProtocol
+import com.aexdeck.client.domain.model.AppsCatalogState
+import com.aexdeck.client.domain.model.AudioState
+import com.aexdeck.client.domain.model.BatteryState
+import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.DisplayState
+import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.MacroTile
+import com.aexdeck.client.domain.model.MediaState
+import com.aexdeck.client.domain.model.PowerProfile
+import com.aexdeck.client.domain.model.PowerState
+import com.aexdeck.client.domain.model.VolumeState
+import com.aexdeck.client.domain.repository.AppsRepository
+import com.aexdeck.client.domain.repository.AudioRepository
+import com.aexdeck.client.domain.repository.BatteryRepository
+import com.aexdeck.client.domain.repository.ConnectionRepository
+import com.aexdeck.client.domain.repository.DisplayRepository
+import com.aexdeck.client.domain.repository.MacroRepository
+import com.aexdeck.client.domain.repository.MediaRepository
+import com.aexdeck.client.domain.repository.NotificationMirrorRepository
+import com.aexdeck.client.domain.repository.PowerRepository
+import com.aexdeck.client.domain.repository.PreferencesRepository
+import com.aexdeck.client.domain.usecase.DisconnectHostUseCase
+import com.aexdeck.client.domain.usecase.GetAppIconUseCase
+import com.aexdeck.client.domain.usecase.GetAppsUseCase
+import com.aexdeck.client.domain.usecase.GetAudioStateUseCase
+import com.aexdeck.client.domain.usecase.GetBatteryStateUseCase
+import com.aexdeck.client.domain.usecase.GetDisplayStateUseCase
+import com.aexdeck.client.domain.usecase.GetMediaArtworkUseCase
+import com.aexdeck.client.domain.usecase.GetPowerStateUseCase
+import com.aexdeck.client.domain.usecase.LaunchAppUseCase
+import com.aexdeck.client.domain.usecase.MediaNextUseCase
+import com.aexdeck.client.domain.usecase.MediaPreviousUseCase
+import com.aexdeck.client.domain.usecase.MediaSeekRelativeUseCase
+import com.aexdeck.client.domain.usecase.PingHostUseCase
+import com.aexdeck.client.domain.usecase.RefreshBatteryStateUseCase
+import com.aexdeck.client.domain.usecase.RefreshMediaUseCase
+import com.aexdeck.client.domain.usecase.RefreshVolumeUseCase
+import com.aexdeck.client.domain.usecase.SelectMediaPlayerUseCase
+import com.aexdeck.client.domain.usecase.SendMacroUseCase
+import com.aexdeck.client.domain.usecase.SetFanModeUseCase
+import com.aexdeck.client.domain.usecase.SetNightLightUseCase
+import com.aexdeck.client.domain.usecase.SetPowerProfileUseCase
+import com.aexdeck.client.domain.usecase.SetVolumeUseCase
+import com.aexdeck.client.domain.usecase.ToggleMediaPlayPauseUseCase
+import com.aexdeck.client.domain.usecase.ToggleMicMuteUseCase
+import com.aexdeck.client.domain.usecase.ToggleMuteUseCase
+import com.aexdeck.client.domain.usecase.UnpinAppTileUseCase
+import com.aexdeck.client.presentation.common.BannerSeverity
+import com.aexdeck.client.presentation.common.InAppBannerController
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import javax.inject.Inject
+
+@HiltViewModel
+class DashboardViewModel @Inject constructor(
+  private val connectionRepository: ConnectionRepository,
+  private val macroRepository: MacroRepository,
+  private val mediaRepository: MediaRepository,
+  private val displayRepository: DisplayRepository,
+  private val batteryRepository: BatteryRepository,
+  private val powerRepository: PowerRepository,
+  private val audioRepository: AudioRepository,
+  private val appsRepository: AppsRepository,
+  private val notificationMirrorRepository: NotificationMirrorRepository,
+  private val preferencesRepository: PreferencesRepository,
+  private val pingHostUseCase: PingHostUseCase,
+  private val disconnectHostUseCase: DisconnectHostUseCase,
+  private val sendMacroUseCase: SendMacroUseCase,
+  private val refreshVolumeUseCase: RefreshVolumeUseCase,
+  private val setVolumeUseCase: SetVolumeUseCase,
+  private val toggleMuteUseCase: ToggleMuteUseCase,
+  private val refreshMediaUseCase: RefreshMediaUseCase,
+  private val toggleMediaPlayPauseUseCase: ToggleMediaPlayPauseUseCase,
+  private val mediaNextUseCase: MediaNextUseCase,
+  private val mediaPreviousUseCase: MediaPreviousUseCase,
+  private val mediaSeekRelativeUseCase: MediaSeekRelativeUseCase,
+  private val selectMediaPlayerUseCase: SelectMediaPlayerUseCase,
+  private val getMediaArtworkUseCase: GetMediaArtworkUseCase,
+  private val getDisplayStateUseCase: GetDisplayStateUseCase,
+  private val getBatteryStateUseCase: GetBatteryStateUseCase,
+  private val refreshBatteryStateUseCase: RefreshBatteryStateUseCase,
+  private val getPowerStateUseCase: GetPowerStateUseCase,
+  private val setPowerProfileUseCase: SetPowerProfileUseCase,
+  private val setFanModeUseCase: SetFanModeUseCase,
+  private val setNightLightUseCase: SetNightLightUseCase,
+  private val getAudioStateUseCase: GetAudioStateUseCase,
+  private val toggleMicMuteUseCase: ToggleMicMuteUseCase,
+  private val getAppsUseCase: GetAppsUseCase,
+  private val launchAppUseCase: LaunchAppUseCase,
+  private val getAppIconUseCase: GetAppIconUseCase,
+  private val unpinAppTileUseCase: UnpinAppTileUseCase,
+) : ViewModel() {
+
+  private val _uiState = MutableStateFlow(
+    DashboardUiState(
+      connectionState = connectionRepository.connectionState.value,
+      isLocalNetworkAvailable = connectionRepository.isLocalNetworkAvailable.value,
+      volumeState = macroRepository.volumeState.value,
+      mediaState = mediaRepository.mediaState.value,
+      displayState = displayRepository.displayState.value,
+      batteryState = batteryRepository.batteryState.value,
+      powerState = powerRepository.powerState.value,
+      audioState = audioRepository.audioState.value,
+      appsCatalog = appsRepository.appsCatalog.value,
+      notificationHistory = notificationMirrorRepository.history.value,
+      hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
+    ),
+  )
+  val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
+  val pendingOpenNotificationHistory: StateFlow<Boolean> =
+    notificationMirrorRepository.pendingOpenHistorySheet
+
+  fun consumeOpenNotificationHistoryRequest() {
+    notificationMirrorRepository.consumeOpenHistorySheetRequest()
+  }
+
+  private val bannerController = InAppBannerController(viewModelScope) { banner ->
+    _uiState.update { current ->
+      current.copy(
+        banner = banner,
+        lastMessage = banner?.message.orEmpty(),
+      )
+    }
+  }
+
+  fun dismissBanner() {
+    bannerController.dismiss()
+  }
+
+  private var volumeDispatchJob: Job? = null
+  private var volumeSettleJob: Job? = null
+  private var volumeRefreshJob: Job? = null
+  private var muteToggleJob: Job? = null
+  private var micMuteJob: Job? = null
+  private var nightLightToggleJob: Job? = null
+  private var fanToggleJob: Job? = null
+  private var powerProfileJob: Job? = null
+  private var macroTileJob: Job? = null
+  private var batterySyncJob: Job? = null
+  private var batteryRefreshJob: Job? = null
+  private var paceGateJob: Job? = null
+  private var wakeDispatchWait: CompletableDeferred<Unit>? = null
+
+  private var mediaArtworkJob: Job? = null
+  private var mediaRefreshJob: Job? = null
+  private var mediaPlayPauseJob: Job? = null
+  private var mediaSelectPlayerJob: Job? = null
+  private var seekDebounceJob: Job? = null
+  private var seekDispatchJob: Job? = null
+  private var seekBadgeClearJob: Job? = null
+  private var pendingSeekDeltaSec: Int = 0
+  private var queuedSeekDeltaSec: Int = 0
+  private var seekTrackFingerprint: String = ""
+  private var lastLoadedArtworkId: String = ""
+  private var fallbackAttemptedArtworkId: String = ""
+
+  private var desiredVolume: Int? = null
+  private var lastConfirmedVolume: Int? = macroRepository.volumeState.value
+    .takeIf { it.synced }
+    ?.displayVolume
+  private var isSliderPressed: Boolean = false
+  private var isVolumeInteractionLocked: Boolean = false
+  private var interactionGeneration: Long = 0L
+  private val activeAppIconJobs = HashMap<String, Job>()
+  private val unpinningTileIds = HashSet<String>()
+  private var reorderPersistJob: Job? = null
+  private var expectedReorderedTileIds: List<String>? = null
+
+  init {
+    viewModelScope.launch {
+      macroRepository.ensureDefaultTiles()
+      macroRepository.observeMacroTiles().collect { tiles ->
+        val effectiveTiles = reconcileObservedTilesWithPendingReorder(tiles)
+        _uiState.update { current ->
+          val updatedTiles = applyDynamicTileSubtitles(effectiveTiles, current.displayState, current.appsCatalog)
+          val hasPinned = updatedTiles.any { it.isPinnedApp }
+          current.copy(
+            macroTiles = updatedTiles.toImmutableList(),
+            isEditDeckMode = if (hasPinned) current.isEditDeckMode else false,
+          )
+        }
+        ensurePinnedTileIconsLoaded(effectiveTiles)
+      }
+    }
+
+    viewModelScope.launch {
+      connectionRepository.connectionState.collect { state ->
+        if (state !is ConnectionState.Connected) {
+          resetVolumeInteractionState()
+          resetMediaInteractionState()
+          nightLightToggleJob?.cancel()
+          nightLightToggleJob = null
+          fanToggleJob?.cancel()
+          fanToggleJob = null
+          powerProfileJob?.cancel()
+          powerProfileJob = null
+          macroTileJob?.cancel()
+          macroTileJob = null
+          batterySyncJob?.cancel()
+          batterySyncJob = null
+          batteryRefreshJob?.cancel()
+          batteryRefreshJob = null
+          activeAppIconJobs.values.forEach { it.cancel() }
+          activeAppIconJobs.clear()
+          bannerController.dismiss()
+          appsRepository.clearSessionCache()
+        }
+        _uiState.update { current ->
+          current.copy(
+            connectionState = state,
+            lastPingMs = if (state is ConnectionState.Connected) current.lastPingMs else null,
+            isDraggingVolume = if (state is ConnectionState.Connected) current.isDraggingVolume else false,
+            selectedBatteryDeviceId = if (state is ConnectionState.Connected) current.selectedBatteryDeviceId else null,
+            isRefreshingBattery = if (state is ConnectionState.Connected) current.isRefreshingBattery else false,
+            isTogglingFan = if (state is ConnectionState.Connected) current.isTogglingFan else false,
+            isCyclingPowerProfile = if (state is ConnectionState.Connected) current.isCyclingPowerProfile else false,
+            isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
+            executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
+            appIconBytesById = if (state is ConnectionState.Connected) current.appIconBytesById else emptyMap(),
+            isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
+          )
+        }
+        if (state is ConnectionState.Connected) {
+          refreshVolume()
+          refreshMedia()
+          syncDisplaySummary()
+          syncBatterySummary()
+          syncPowerSummary()
+          syncAudioSummary()
+          syncAppsSummary()
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      connectionRepository.isLocalNetworkAvailable.collect { available ->
+        _uiState.update { it.copy(isLocalNetworkAvailable = available) }
+      }
+    }
+
+    viewModelScope.launch {
+      macroRepository.volumeState.collect { remoteVolume ->
+        // Prevent external Ubuntu audio events or delayed echoes from fighting active slider drags
+        // or the post-release settle window.
+        if (isVolumeInteractionLocked) return@collect
+        lastConfirmedVolume = remoteVolume.displayVolume
+        _uiState.update { current ->
+          current.copy(volumeState = remoteVolume)
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      mediaRepository.mediaState.collect { remoteMedia ->
+        val nextFingerprint = mediaTrackFingerprint(remoteMedia)
+        if (
+          !remoteMedia.hasActivePlayer ||
+          !remoteMedia.canSeek ||
+          (seekTrackFingerprint.isNotEmpty() && nextFingerprint != seekTrackFingerprint)
+        ) {
+          cancelPendingMediaSeek()
+        }
+        _uiState.update { current ->
+          current.copy(mediaState = remoteMedia)
+        }
+        syncMediaArtwork(remoteMedia)
+      }
+    }
+
+    viewModelScope.launch {
+      displayRepository.displayState.collect { remoteDisplay ->
+        _uiState.update { current ->
+          current.copy(
+            displayState = remoteDisplay,
+            macroTiles = applyDynamicTileSubtitles(
+              current.macroTiles,
+              remoteDisplay,
+              current.appsCatalog,
+            ).toImmutableList(),
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      appsRepository.appsCatalog.collect { remoteApps ->
+        _uiState.update { current ->
+          current.copy(
+            appsCatalog = remoteApps,
+            macroTiles = applyDynamicTileSubtitles(
+              current.macroTiles,
+              current.displayState,
+              remoteApps,
+            ).toImmutableList(),
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      batteryRepository.batteryState.collect { remoteBattery ->
+        _uiState.update { current ->
+          val nextSelected = current.selectedBatteryDeviceId?.takeIf { selectedId ->
+            remoteBattery.devices.any { it.id == selectedId }
+          }
+          current.copy(
+            batteryState = remoteBattery,
+            selectedBatteryDeviceId = nextSelected,
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      audioRepository.audioState.collect { remoteAudio ->
+        _uiState.update { it.copy(audioState = remoteAudio) }
+      }
+    }
+
+    viewModelScope.launch {
+      powerRepository.powerState.collect { remotePower ->
+        _uiState.update { it.copy(powerState = remotePower) }
+      }
+    }
+
+    viewModelScope.launch {
+      preferencesRepository.preferences.collect { prefs ->
+        _uiState.update { current ->
+          current.copy(
+            keepScreenAwake = prefs.keepScreenAwake,
+            keepScreenAwakeMinBatteryPercent = prefs.keepScreenAwakeMinBatteryPercent,
+            notificationsEnabled = prefs.notificationsEnabled,
+            mutedNotificationApps = prefs.mutedNotificationApps,
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      notificationMirrorRepository.history.collect { items ->
+        _uiState.update { it.copy(notificationHistory = items) }
+      }
+    }
+
+    viewModelScope.launch {
+      notificationMirrorRepository.hasUnread.collect { unread ->
+        _uiState.update { it.copy(hasUnreadNotifications = unread) }
+      }
+    }
+  }
+
+  private fun syncDisplaySummary() {
+    viewModelScope.launch {
+      getDisplayStateUseCase()
+    }
+  }
+
+  private fun syncBatterySummary() {
+    if (batterySyncJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val result = getBatteryStateUseCase()
+        if (!result.success &&
+          !batteryRepository.batteryState.value.synced &&
+          _uiState.value.connectionState is ConnectionState.Connected
+        ) {
+          _uiState.update { current ->
+            current.copy(
+              batteryState = current.batteryState.copy(available = false, synced = true),
+            )
+          }
+        }
+      } finally {
+        if (batterySyncJob === coroutineContext[Job]) {
+          batterySyncJob = null
+        }
+      }
+    }
+    batterySyncJob = job
+    job.start()
+  }
+
+  fun selectBatteryDevice(deviceId: String) {
+    _uiState.update { current ->
+      val next = when {
+        current.selectedBatteryDeviceId == deviceId -> null
+        current.batteryState.devices.any { it.id == deviceId } -> deviceId
+        else -> null
+      }
+      current.copy(selectedBatteryDeviceId = next)
+    }
+  }
+
+  fun clearSelectedBatteryDevice() {
+    if (_uiState.value.selectedBatteryDeviceId != null) {
+      _uiState.update { it.copy(selectedBatteryDeviceId = null) }
+    }
+  }
+
+  fun refreshBattery() {
+    if (_uiState.value.isRefreshingBattery || batteryRefreshJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      _uiState.update { it.copy(isRefreshingBattery = true) }
+      try {
+        val result = refreshBatteryStateUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (!result.success) {
+          val isUnsupported = result.error.contains("not allowlisted", ignoreCase = true)
+          _uiState.update { current ->
+            current.copy(
+              batteryState = if (isUnsupported || !batteryRepository.batteryState.value.synced) {
+                current.batteryState.copy(available = false, synced = true)
+              } else {
+                current.batteryState
+              },
+            )
+          }
+          bannerController.show(
+            message = result.error.ifBlank { "Unable to refresh battery status" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (batteryRefreshJob === coroutineContext[Job]) {
+          batteryRefreshJob = null
+          _uiState.update { it.copy(isRefreshingBattery = false) }
+        }
+      }
+    }
+    batteryRefreshJob = job
+    job.start()
+  }
+
+  private fun syncAppsSummary() {
+    viewModelScope.launch {
+      getAppsUseCase()
+      ensurePinnedTileIconsLoaded(_uiState.value.macroTiles)
+    }
+  }
+
+  private fun syncAudioSummary() {
+    viewModelScope.launch {
+      getAudioStateUseCase()
+    }
+  }
+
+  private fun syncPowerSummary() {
+    viewModelScope.launch {
+      getPowerStateUseCase()
+    }
+  }
+
+  fun toggleFanMode() {
+    val current = _uiState.value
+    if (current.isTogglingFan || fanToggleJob?.isActive == true) return
+    val fan = current.powerState.fan
+    if (!fan.supported) return
+    if (fan.setupRequired) {
+      bannerController.show(
+        message = "Run sudo ./scripts/setup-fan-control.sh on Ubuntu to enable fan control",
+        severity = BannerSeverity.INFO,
+      )
+      return
+    }
+    val nextMode = if (fan.isMaxBoost) FanMode.AUTO else FanMode.MAX
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      _uiState.update { it.copy(isTogglingFan = true) }
+      try {
+        val res = setFanModeUseCase(nextMode)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          bannerController.show(
+            message = "Fan mode: ${nextMode.label}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle fan mode" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (fanToggleJob === coroutineContext[Job]) {
+          fanToggleJob = null
+          _uiState.update { it.copy(isTogglingFan = false) }
+        }
+      }
+    }
+    fanToggleJob = job
+    job.start()
+  }
+
+  fun setKeepScreenAwake(enabled: Boolean) {
+    _uiState.update { it.copy(keepScreenAwake = enabled) }
+    viewModelScope.launch {
+      preferencesRepository.setKeepScreenAwake(enabled)
+    }
+  }
+
+  fun setKeepScreenAwakeMinBatteryPercent(percent: Int) {
+    _uiState.update { it.copy(keepScreenAwakeMinBatteryPercent = percent) }
+    viewModelScope.launch {
+      preferencesRepository.setKeepScreenAwakeMinBatteryPercent(percent)
+    }
+  }
+
+  fun setNotificationsEnabled(enabled: Boolean) {
+    _uiState.update { it.copy(notificationsEnabled = enabled) }
+    viewModelScope.launch {
+      preferencesRepository.setNotificationsEnabled(enabled)
+    }
+  }
+
+  fun muteNotificationApp(appName: String) {
+    val clean = appName.trim()
+    if (clean.isEmpty()) return
+    notificationMirrorRepository.removeAppFromHistory(clean)
+    viewModelScope.launch {
+      preferencesRepository.setNotificationAppMuted(clean, true)
+      bannerController.show(
+        message = "Muted $clean notifications",
+        severity = BannerSeverity.INFO,
+      )
+    }
+  }
+
+  fun unmuteNotificationApp(appName: String) {
+    val clean = appName.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch {
+      preferencesRepository.setNotificationAppMuted(clean, false)
+      bannerController.show(
+        message = "Unmuted $clean notifications",
+        severity = BannerSeverity.INFO,
+      )
+    }
+  }
+
+  fun markNotificationsRead() {
+    notificationMirrorRepository.markAllRead()
+  }
+
+  fun clearNotificationHistory() {
+    notificationMirrorRepository.clearHistory()
+  }
+
+  fun toggleNightLight() {
+    val current = _uiState.value
+    if (current.isTogglingNightLight || nightLightToggleJob?.isActive == true) return
+    val nightLight = current.displayState.nightLight
+    if (!nightLight.supported) return
+    val nextEnabled = !(nightLight.enabled || nightLight.active)
+    nightLightToggleJob = viewModelScope.launch {
+      _uiState.update { it.copy(isTogglingNightLight = true) }
+      try {
+        val res = setNightLightUseCase(enabled = nextEnabled)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          bannerController.show(
+            message = if (nextEnabled) "Night Light enabled" else "Night Light disabled",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle Night Light" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (nightLightToggleJob === coroutineContext[Job]) {
+          nightLightToggleJob = null
+          _uiState.update { it.copy(isTogglingNightLight = false) }
+        }
+      }
+    }
+  }
+
+  fun cyclePowerProfile() {
+    val current = _uiState.value
+    if (current.isCyclingPowerProfile || powerProfileJob?.isActive == true) return
+    val nextProfile = nextPowerProfile(current.powerState) ?: return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      _uiState.update { it.copy(isCyclingPowerProfile = true) }
+      try {
+        val res = setPowerProfileUseCase(nextProfile)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          bannerController.show(
+            message = "Power profile: ${nextProfile.label}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to switch power profile" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (powerProfileJob === coroutineContext[Job]) {
+          powerProfileJob = null
+          _uiState.update { it.copy(isCyclingPowerProfile = false) }
+        }
+      }
+    }
+    powerProfileJob = job
+    job.start()
+  }
+
+  fun toggleMicMute() {
+    if (micMuteJob?.isActive == true) return
+    micMuteJob = viewModelScope.launch {
+      try {
+        val res = toggleMicMuteUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          val muted = audioRepository.audioState.value.micMuted
+          bannerController.show(
+            message = if (muted) "Microphone muted" else "Microphone unmuted",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle microphone mute" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (micMuteJob === coroutineContext[Job]) {
+          micMuteJob = null
+        }
+      }
+    }
+  }
+
+  private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
+    val activeIconIds = tiles.filter { it.isPinnedApp }
+      .mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
+    _uiState.update { current ->
+      val pruned = current.appIconBytesById.filterKeys { it in activeIconIds }
+      if (pruned.size != current.appIconBytesById.size) {
+        current.copy(appIconBytesById = pruned)
+      } else {
+        current
+      }
+    }
+    for (tile in tiles) {
+      if (!tile.isPinnedApp) continue
+      val iconId = tile.iconId.trim()
+      if (iconId.isEmpty()) continue
+      if (_uiState.value.appIconBytesById.containsKey(iconId)) continue
+
+      val cached = appsRepository.getCachedAppIconSync(iconId)
+      if (cached != null) {
+        _uiState.update { current ->
+          current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
+        }
+        continue
+      }
+
+      if (activeAppIconJobs[iconId]?.isActive == true) continue
+      val job = viewModelScope.launch {
+        try {
+          val bytes = getAppIconUseCase(iconId)
+          if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
+            _uiState.update { current ->
+              current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
+            }
+          }
+        } finally {
+          activeAppIconJobs.remove(iconId)
+        }
+      }
+      if (job.isActive) {
+        activeAppIconJobs[iconId] = job
+      }
+    }
+  }
+
+  private fun capIconMap(map: Map<String, ByteArray>): Map<String, ByteArray> {
+    if (map.size <= MAX_UI_ICON_ENTRIES) return map
+    return map.entries.toList().takeLast(MAX_UI_ICON_ENTRIES).associate { it.key to it.value }
+  }
+
+  fun toggleEditDeckMode() {
+    _uiState.update { current ->
+      if (!current.hasPinnedApps) {
+        current.copy(isEditDeckMode = false)
+      } else {
+        current.copy(isEditDeckMode = !current.isEditDeckMode)
+      }
+    }
+  }
+
+  fun exitEditDeckMode() {
+    if (_uiState.value.isEditDeckMode) {
+      _uiState.update { it.copy(isEditDeckMode = false) }
+    }
+  }
+
+  fun unpinTile(tile: MacroTile) {
+    if (!tile.isPinnedApp) return
+    val desktopId = tile.desktopId.trim()
+    if (desktopId.isEmpty() || !unpinningTileIds.add(tile.id)) return
+    reorderPersistJob?.cancel()
+    reorderPersistJob = null
+    expectedReorderedTileIds = null
+    viewModelScope.launch {
+      try {
+        unpinAppTileUseCase(desktopId)
+        bannerController.show(
+          message = "Unpinned ${tile.title}",
+          severity = BannerSeverity.INFO,
+        )
+      } finally {
+        unpinningTileIds.remove(tile.id)
+      }
+    }
+  }
+
+  private fun applyDynamicTileSubtitles(
+    tiles: List<MacroTile>,
+    displayState: DisplayState,
+    appsCatalog: AppsCatalogState,
+  ): List<MacroTile> {
+    val liveDisplaySubtitle = displayState.dashboardSubtitle()
+    val liveAppsSubtitle = appsCatalog.dashboardSubtitle()
+    return tiles.map { tile ->
+      when {
+        tile.id == AexDeckDatabase.DISPLAY_TILE_ID || tile.action == AexDeckDatabase.ACTION_OPEN_DISPLAY ->
+          tile.copy(subtitle = liveDisplaySubtitle)
+        tile.id == AexDeckDatabase.APPS_TILE_ID || tile.action == AexDeckDatabase.ACTION_OPEN_APPS ->
+          tile.copy(subtitle = liveAppsSubtitle)
+        else -> tile
+      }
+    }
+  }
+
+  fun ping() {
+    viewModelScope.launch {
+      val result = pingHostUseCase()
+      result.fold(
+        onSuccess = { rttMs ->
+          _uiState.update { it.copy(lastPingMs = rttMs) }
+          bannerController.show(
+            message = "Pong received (${rttMs} ms)",
+            severity = BannerSeverity.SUCCESS,
+          )
+        },
+        onFailure = { err ->
+          bannerController.show(
+            message = "Ping failed: ${err.message}",
+            severity = BannerSeverity.ERROR,
+          )
+        },
+      )
+    }
+  }
+
+  fun disconnect() {
+    viewModelScope.launch {
+      resetVolumeInteractionState()
+      resetMediaInteractionState()
+      nightLightToggleJob?.cancel()
+      nightLightToggleJob = null
+      fanToggleJob?.cancel()
+      fanToggleJob = null
+      powerProfileJob?.cancel()
+      powerProfileJob = null
+      macroTileJob?.cancel()
+      macroTileJob = null
+      batterySyncJob?.cancel()
+      batterySyncJob = null
+      batteryRefreshJob?.cancel()
+      batteryRefreshJob = null
+      activeAppIconJobs.values.forEach { it.cancel() }
+      activeAppIconJobs.clear()
+      _uiState.update {
+        it.copy(
+          isDraggingVolume = false,
+          isTogglingNightLight = false,
+          isTogglingFan = false,
+          isCyclingPowerProfile = false,
+          isRefreshingBattery = false,
+          executingTileId = null,
+          appIconBytesById = emptyMap(),
+        )
+      }
+      disconnectHostUseCase()
+    }
+  }
+
+  fun lockScreen() {
+    val existing = _uiState.value.macroTiles.firstOrNull {
+      it.action == LOCK_SCREEN_ACTION || it.id == LOCK_SCREEN_TILE_ID
+    }
+    val tile = existing ?: MacroTile(
+      id = LOCK_SCREEN_TILE_ID,
+      title = "Lock Screen",
+      subtitle = "Instant Ubuntu lock",
+      action = LOCK_SCREEN_ACTION,
+      iconKey = "lock",
+      position = 0,
+      enabled = true,
+    )
+    executeTile(tile)
+  }
+
+  fun executeTile(tile: MacroTile) {
+    if (!tile.enabled || tile.action.isBlank()) {
+      bannerController.show(
+        message = "${tile.title} is coming soon",
+        severity = BannerSeverity.INFO,
+      )
+      return
+    }
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      _uiState.update { it.copy(executingTileId = tile.id) }
+      try {
+        if (tile.isPinnedApp) {
+          val res = launchAppUseCase(tile.desktopId)
+          if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+          val parsed = if (res.success && res.output.isNotBlank()) {
+            AexDeckProtocol.parseAppLaunchResultJson(res.output)
+          } else {
+            null
+          }
+          val launched = res.success && parsed?.launched != false
+          val message = when {
+            launched -> "Launched ${parsed?.name?.ifBlank { tile.title } ?: tile.title}"
+            res.error.contains("not found", ignoreCase = true) ->
+              "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
+            else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
+          }
+          bannerController.show(
+            message = message,
+            severity = if (launched) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+          )
+          return@launch
+        }
+
+        val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        bannerController.show(
+          message = if (res.success) {
+            "${tile.title} executed"
+          } else {
+            "${tile.title} failed: ${res.error}"
+          },
+          severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+        )
+      } finally {
+        if (macroTileJob === coroutineContext[Job]) {
+          macroTileJob = null
+          _uiState.update { current ->
+            if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+          }
+        }
+      }
+    }
+    macroTileJob = job
+    job.start()
+  }
+
+  fun reorderTiles(fromIndex: Int, toIndex: Int) {
+    val current = _uiState.value.macroTiles.toMutableList()
+    if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+    val moved = current.removeAt(fromIndex)
+    current.add(toIndex, moved)
+    commitReorderedTiles(current)
+  }
+
+  fun reorderPinnedApps(fromPinnedIndex: Int, toPinnedIndex: Int) {
+    val current = _uiState.value.macroTiles
+    val pinnedIndices = current.indices.filter { current[it].isPinnedApp }
+    if (
+      fromPinnedIndex !in pinnedIndices.indices ||
+      toPinnedIndex !in pinnedIndices.indices ||
+      fromPinnedIndex == toPinnedIndex
+    ) {
+      return
+    }
+    val pinnedList = pinnedIndices.map { current[it] }.toMutableList()
+    val moved = pinnedList.removeAt(fromPinnedIndex)
+    pinnedList.add(toPinnedIndex, moved)
+
+    val merged = current.toMutableList()
+    pinnedIndices.forEachIndexed { idx, fullIdx ->
+      merged[fullIdx] = pinnedList[idx]
+    }
+    commitReorderedTiles(merged)
+  }
+
+  private fun commitReorderedTiles(ordered: List<MacroTile>) {
+    val reindexed = ordered.mapIndexed { idx, tile -> tile.copy(position = idx) }
+    val orderedIds = reindexed.map { it.id }
+    expectedReorderedTileIds = orderedIds
+    _uiState.update { it.copy(macroTiles = reindexed.toImmutableList()) }
+
+    reorderPersistJob?.cancel()
+    reorderPersistJob = viewModelScope.launch {
+      delay(TILE_REORDER_DEBOUNCE_MS)
+      try {
+        macroRepository.reorderMacroTiles(orderedIds)
+      } finally {
+        if (expectedReorderedTileIds == orderedIds) {
+          expectedReorderedTileIds = null
+        }
+        if (reorderPersistJob === coroutineContext[Job]) {
+          reorderPersistJob = null
+        }
+      }
+    }
+  }
+
+  private fun reconcileObservedTilesWithPendingReorder(tiles: List<MacroTile>): List<MacroTile> {
+    val expected = expectedReorderedTileIds ?: return tiles
+    val observedIds = tiles.map { it.id }
+    if (observedIds == expected) {
+      expectedReorderedTileIds = null
+      return tiles
+    }
+    if (observedIds.size == expected.size && observedIds.toSet() == expected.toSet()) {
+      val byId = tiles.associateBy { it.id }
+      return expected.mapIndexedNotNull { idx, id ->
+        byId[id]?.copy(position = idx)
+      }
+    }
+    reorderPersistJob?.cancel()
+    reorderPersistJob = null
+    expectedReorderedTileIds = null
+    return tiles
+  }
+
+  fun refreshVolume() {
+    if (volumeRefreshJob?.isActive == true) return
+    volumeRefreshJob = viewModelScope.launch {
+      try {
+        val res = refreshVolumeUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          _uiState.update {
+            it.copy(volumeState = it.volumeState.copy(available = false, synced = true))
+          }
+        }
+      } finally {
+        if (volumeRefreshJob === coroutineContext[Job]) {
+          volumeRefreshJob = null
+        }
+      }
+    }
+  }
+
+  fun refreshMedia() {
+    if (mediaRefreshJob?.isActive == true) return
+    mediaRefreshJob = viewModelScope.launch {
+      try {
+        val res = refreshMediaUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          _uiState.update {
+            it.copy(mediaState = it.mediaState.copy(available = false, hasActivePlayer = false, synced = true))
+          }
+        }
+      } finally {
+        if (mediaRefreshJob === coroutineContext[Job]) {
+          mediaRefreshJob = null
+        }
+      }
+    }
+  }
+
+  fun toggleMediaPlayPause() {
+    val media = _uiState.value.mediaState
+    if (!media.available) {
+      refreshMedia()
+      return
+    }
+    if (!media.hasActivePlayer || !media.canTogglePlayPause) return
+    if (mediaPlayPauseJob?.isActive == true) return
+
+    mediaPlayPauseJob = viewModelScope.launch {
+      try {
+        val res = toggleMediaPlayPauseUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Media play/pause failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaPlayPauseJob === coroutineContext[Job]) {
+          mediaPlayPauseJob = null
+        }
+      }
+    }
+  }
+
+  fun mediaNext() {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canGoNext) return
+    cancelPendingMediaSeek()
+
+    viewModelScope.launch {
+      val res = mediaNextUseCase()
+      if (!res.success) {
+        bannerController.show(
+          message = "Next track failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
+      }
+    }
+  }
+
+  fun mediaPrevious() {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canGoPrevious) return
+    cancelPendingMediaSeek()
+
+    viewModelScope.launch {
+      val res = mediaPreviousUseCase()
+      if (!res.success) {
+        bannerController.show(
+          message = "Previous track failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
+      }
+    }
+  }
+
+  fun mediaRewind10s() {
+    accumulateMediaSeek(-MEDIA_SEEK_STEP_SECONDS)
+  }
+
+  fun mediaForward10s() {
+    accumulateMediaSeek(MEDIA_SEEK_STEP_SECONDS)
+  }
+
+  private fun accumulateMediaSeek(deltaSeconds: Int) {
+    val media = _uiState.value.mediaState
+    if (!media.hasActivePlayer || !media.canSeek) return
+
+    seekBadgeClearJob?.cancel()
+    seekBadgeClearJob = null
+    seekTrackFingerprint = mediaTrackFingerprint(media)
+    pendingSeekDeltaSec = (pendingSeekDeltaSec + deltaSeconds)
+      .coerceIn(-MAX_MEDIA_SEEK_DELTA_SECONDS, MAX_MEDIA_SEEK_DELTA_SECONDS)
+
+    if (pendingSeekDeltaSec == 0) {
+      // Opposite taps netted back to 0s -> cancel burst with zero RPCs sent.
+      seekDebounceJob?.cancel()
+      seekDebounceJob = null
+      _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+      return
+    }
+
+    val displayDelta = pendingSeekDeltaSec
+    _uiState.update { current ->
+      current.copy(
+        pendingMediaSeekSeconds = displayDelta,
+        mediaSeekPulseKey = current.mediaSeekPulseKey + 1,
+      )
+    }
+
+    seekDebounceJob?.cancel()
+    seekDebounceJob = viewModelScope.launch {
+      delay(MEDIA_SEEK_DEBOUNCE_MS)
+      val commitSec = pendingSeekDeltaSec
+      pendingSeekDeltaSec = 0
+      seekDebounceJob = null
+      if (commitSec == 0) return@launch
+
+      queuedSeekDeltaSec = (queuedSeekDeltaSec + commitSec)
+        .coerceIn(-MAX_MEDIA_SEEK_DELTA_SECONDS, MAX_MEDIA_SEEK_DELTA_SECONDS)
+      ensureMediaSeekDispatchLoopRunning()
+    }
+  }
+
+  private fun ensureMediaSeekDispatchLoopRunning() {
+    if (seekDispatchJob?.isActive == true) return
+    seekDispatchJob = viewModelScope.launch {
+      try {
+        while (queuedSeekDeltaSec != 0) {
+          val batchSec = queuedSeekDeltaSec
+          queuedSeekDeltaSec = 0
+          val res = mediaSeekRelativeUseCase(batchSec.toLong() * 1_000_000L)
+          if (!res.success && connectionRepository.connectionState.value is ConnectionState.Connected) {
+            bannerController.show(
+              message = "Seek failed: ${res.error}",
+              severity = BannerSeverity.ERROR,
+            )
+          }
+        }
+      } finally {
+        if (seekDispatchJob === coroutineContext[Job]) {
+          seekDispatchJob = null
+        }
+      }
+
+      // Hold the committed delta briefly for clean visual fade-out unless a new burst started.
+      if (pendingSeekDeltaSec == 0 && queuedSeekDeltaSec == 0) {
+        seekBadgeClearJob?.cancel()
+        seekBadgeClearJob = viewModelScope.launch {
+          delay(MEDIA_SEEK_BADGE_HOLD_MS)
+          if (pendingSeekDeltaSec == 0 && queuedSeekDeltaSec == 0) {
+            _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+          }
+          seekBadgeClearJob = null
+        }
+      }
+    }
+  }
+
+  private fun cancelPendingMediaSeek() {
+    seekDebounceJob?.cancel()
+    seekDebounceJob = null
+    seekDispatchJob?.cancel()
+    seekDispatchJob = null
+    seekBadgeClearJob?.cancel()
+    seekBadgeClearJob = null
+    pendingSeekDeltaSec = 0
+    queuedSeekDeltaSec = 0
+    seekTrackFingerprint = ""
+    if (_uiState.value.pendingMediaSeekSeconds != 0) {
+      _uiState.update { it.copy(pendingMediaSeekSeconds = 0) }
+    }
+  }
+
+  private fun mediaTrackFingerprint(media: MediaState): String =
+    "${media.playerId}|${media.title}|${media.artist}"
+
+  fun selectMediaPlayer(playerId: String) {
+    if (playerId.isBlank() || playerId == _uiState.value.mediaState.playerId) return
+    if (mediaSelectPlayerJob?.isActive == true) return
+    cancelPendingMediaSeek()
+
+    mediaSelectPlayerJob = viewModelScope.launch {
+      try {
+        val res = selectMediaPlayerUseCase(playerId)
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Switch player failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaSelectPlayerJob === coroutineContext[Job]) {
+          mediaSelectPlayerJob = null
+        }
+      }
+    }
+  }
+
+  fun onMediaArtworkUrlLoadFailed(artworkId: String) {
+    if (artworkId.isBlank() || artworkId == fallbackAttemptedArtworkId) return
+    val current = _uiState.value.mediaState
+    if (current.artworkId != artworkId) return
+    fallbackAttemptedArtworkId = artworkId
+    fetchMediaArtworkFromHost(artworkId)
+  }
+
+  private fun syncMediaArtwork(media: MediaState) {
+    val id = media.artworkId
+    if (!media.hasActivePlayer || id.isBlank()) {
+      mediaArtworkJob?.cancel()
+      mediaArtworkJob = null
+      lastLoadedArtworkId = ""
+      fallbackAttemptedArtworkId = ""
+      if (
+        _uiState.value.mediaArtworkBytes != null ||
+        _uiState.value.mediaArtworkBytesId.isNotEmpty() ||
+        _uiState.value.failedArtworkId.isNotEmpty()
+      ) {
+        _uiState.update {
+          it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+        }
+      }
+      return
+    }
+
+    if (id == lastLoadedArtworkId) return
+    lastLoadedArtworkId = id
+    fallbackAttemptedArtworkId = ""
+    if (_uiState.value.failedArtworkId.isNotEmpty()) {
+      _uiState.update { it.copy(failedArtworkId = "") }
+    }
+
+    if (media.artworkInline || media.artworkUrl.isBlank()) {
+      fetchMediaArtworkFromHost(id)
+    } else {
+      mediaArtworkJob?.cancel()
+      mediaArtworkJob = null
+      _uiState.update {
+        it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+      }
+    }
+  }
+
+  private fun fetchMediaArtworkFromHost(artworkId: String) {
+    mediaArtworkJob?.cancel()
+    mediaArtworkJob = viewModelScope.launch {
+      val art = getMediaArtworkUseCase(artworkId)
+      if (_uiState.value.mediaState.artworkId != artworkId) return@launch
+      if (art != null && art.bytes.isNotEmpty()) {
+        _uiState.update {
+          it.copy(
+            mediaArtworkBytes = art.bytes,
+            mediaArtworkBytesId = artworkId,
+            failedArtworkId = "",
+          )
+        }
+      } else {
+        _uiState.update {
+          it.copy(
+            mediaArtworkBytes = null,
+            mediaArtworkBytesId = "",
+            failedArtworkId = artworkId,
+          )
+        }
+      }
+    }
+  }
+
+  private fun resetMediaInteractionState() {
+    cancelPendingMediaSeek()
+    mediaArtworkJob?.cancel()
+    mediaArtworkJob = null
+    mediaRefreshJob?.cancel()
+    mediaRefreshJob = null
+    mediaPlayPauseJob?.cancel()
+    mediaPlayPauseJob = null
+    mediaSelectPlayerJob?.cancel()
+    mediaSelectPlayerJob = null
+    lastLoadedArtworkId = ""
+    fallbackAttemptedArtworkId = ""
+    if (
+      _uiState.value.mediaArtworkBytes != null ||
+      _uiState.value.mediaArtworkBytesId.isNotEmpty() ||
+      _uiState.value.failedArtworkId.isNotEmpty()
+    ) {
+      _uiState.update {
+        it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+      }
+    }
+  }
+
+  fun onVolumeSliderChange(rawLevel: Int) {
+    val level = rawLevel.coerceIn(0, 100)
+
+    // Cancel any pending post-release settle timer immediately so an earlier drag can never
+    // unlock or overwrite the new drag with a stale remote snapshot.
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+
+    interactionGeneration++
+    isSliderPressed = true
+    isVolumeInteractionLocked = true
+    desiredVolume = level
+
+    _uiState.update { current ->
+      val currentVol = current.volumeState
+      val confirmedNonZero = lastConfirmedVolume?.takeIf { it > 0 }
+      val nextLastNonZero = when {
+        level > 0 -> level
+        confirmedNonZero != null -> confirmedNonZero
+        currentVol.volume > 0 -> currentVol.volume
+        else -> currentVol.lastNonZeroVolume
+      }
+      current.copy(
+        isDraggingVolume = true,
+        volumeState = currentVol.copy(
+          volume = level,
+          muted = level == 0,
+          lastNonZeroVolume = nextLastNonZero,
+          synced = true,
+        ),
+      )
+    }
+
+    ensureVolumeDispatchLoopRunning()
+  }
+
+  fun onVolumeSliderChangeFinished() {
+    if (!isSliderPressed && !isVolumeInteractionLocked) return
+    val settledLevel = _uiState.value.volumeState.displayVolume
+    isSliderPressed = false
+    desiredVolume = settledLevel
+
+    // Wake up any coalesce wait immediately so the final settled value dispatches right away
+    // without cancelling an in-flight RPC on the TLS stream.
+    wakeDispatchWait?.complete(Unit)
+
+    if (volumeDispatchJob?.isActive == true) {
+      return
+    }
+
+    if (settledLevel != lastConfirmedVolume) {
+      ensureVolumeDispatchLoopRunning()
+    } else {
+      desiredVolume = null
+      scheduleVolumeSettle(interactionGeneration)
+    }
+  }
+
+  fun toggleVolumeMute() {
+    val current = _uiState.value.volumeState
+    if (!current.available) {
+      refreshVolume()
+      return
+    }
+
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+    val generation = ++interactionGeneration
+    isSliderPressed = false
+    desiredVolume = null
+    wakeDispatchWait?.complete(Unit)
+    isVolumeInteractionLocked = true
+
+    val currentlyMuted = current.muted || current.volume == 0
+    val optimisticNext = if (currentlyMuted) {
+      val restore = current.lastNonZeroVolume.takeIf { it > 0 } ?: DEFAULT_FALLBACK_VOLUME
+      current.copy(volume = restore, muted = false, lastNonZeroVolume = restore, synced = true)
+    } else {
+      val saved = current.volume.takeIf { it > 0 } ?: current.lastNonZeroVolume
+      current.copy(muted = true, lastNonZeroVolume = saved, synced = true)
+    }
+    _uiState.update { it.copy(isDraggingVolume = false, volumeState = optimisticNext) }
+
+    val inFlightVolumeDispatch = volumeDispatchJob
+    muteToggleJob?.cancel()
+    muteToggleJob = viewModelScope.launch {
+      inFlightVolumeDispatch?.join()
+      if (generation != interactionGeneration) return@launch
+      val res = toggleMuteUseCase()
+      if (generation != interactionGeneration) return@launch
+      if (!res.success) {
+        isVolumeInteractionLocked = false
+        bannerController.show(
+          message = "Volume toggle failed: ${res.error}",
+          severity = BannerSeverity.ERROR,
+        )
+        refreshVolume()
+      } else {
+        val remote = macroRepository.volumeState.value
+        if (res.output.isNotBlank() && remote.synced) {
+          lastConfirmedVolume = remote.displayVolume
+          _uiState.update { it.copy(volumeState = remote) }
+        } else {
+          lastConfirmedVolume = optimisticNext.displayVolume
+        }
+        scheduleVolumeSettle(generation)
+      }
+      muteToggleJob = null
+    }
+  }
+
+  private fun ensureVolumeDispatchLoopRunning() {
+    if (volumeDispatchJob?.isActive == true) return
+    volumeDispatchJob = viewModelScope.launch {
+      var lastDispatchFailed = false
+      var lastDispatchError = ""
+      while (true) {
+        // If a previous dispatch happened within the minimum pace interval and the user is still
+        // dragging, wait only for the remaining pace window (waking immediately on release).
+        val activeGate = paceGateJob
+        if (activeGate != null && activeGate.isActive && isSliderPressed) {
+          val wakeSignal = CompletableDeferred<Unit>()
+          wakeDispatchWait = wakeSignal
+          try {
+            select<Unit> {
+              activeGate.onJoin { }
+              wakeSignal.onAwait { }
+            }
+          } finally {
+            if (wakeDispatchWait === wakeSignal) {
+              wakeDispatchWait = null
+            }
+          }
+        }
+
+        val target = desiredVolume ?: break
+        desiredVolume = null
+
+        if (target == lastConfirmedVolume) {
+          lastDispatchFailed = false
+          lastDispatchError = ""
+          continue
+        }
+
+        // Dispatch immediately on the leading edge (0ms artificial wait), while running the
+        // minimum interval gate concurrently with the RPC. Fast RTTs stay smoothly paced without
+        // flooding pactl, and slower RTTs (>= 25ms) send the next coalesced target with 0ms wait.
+        paceGateJob?.cancel()
+        paceGateJob = viewModelScope.launch { delay(VOLUME_MIN_DISPATCH_INTERVAL_MS) }
+
+        val res = setVolumeUseCase(target)
+        if (res.success) {
+          lastConfirmedVolume = target
+          lastDispatchFailed = false
+          lastDispatchError = ""
+          val remote = macroRepository.volumeState.value
+          if (res.output.isNotBlank() && remote.synced && remote.displayVolume == target) {
+            _uiState.update { current ->
+              if (current.volumeState.displayVolume == target) {
+                current.copy(
+                  volumeState = current.volumeState.copy(
+                    lastNonZeroVolume = remote.lastNonZeroVolume,
+                    sinkName = remote.sinkName.ifBlank { current.volumeState.sinkName },
+                  ),
+                )
+              } else {
+                current
+              }
+            }
+          }
+        } else {
+          lastDispatchFailed = true
+          lastDispatchError = res.error
+        }
+      }
+
+      if (!isSliderPressed && muteToggleJob?.isActive != true) {
+        if (lastDispatchFailed) {
+          isVolumeInteractionLocked = false
+          _uiState.update { it.copy(isDraggingVolume = false) }
+          if (_uiState.value.connectionState is ConnectionState.Connected) {
+            bannerController.show(
+              message = lastDispatchError.ifBlank { "Failed to update volume" },
+              severity = BannerSeverity.ERROR,
+            )
+          }
+          refreshVolume()
+        } else {
+          scheduleVolumeSettle(interactionGeneration)
+        }
+      }
+    }
+  }
+
+  private fun scheduleVolumeSettle(expectedGeneration: Long) {
+    volumeSettleJob?.cancel()
+    volumeSettleJob = viewModelScope.launch {
+      delay(VOLUME_SETTLE_GRACE_MS)
+      if (expectedGeneration != interactionGeneration || isSliderPressed) return@launch
+      isVolumeInteractionLocked = false
+      _uiState.update { current ->
+        val remote = macroRepository.volumeState.value
+        val reconciled = if (
+          remote.synced &&
+          (!remote.available || remote.displayVolume == current.volumeState.displayVolume)
+        ) {
+          remote
+        } else {
+          current.volumeState
+        }
+        current.copy(
+          isDraggingVolume = false,
+          volumeState = reconciled,
+        )
+      }
+      volumeSettleJob = null
+    }
+  }
+
+  private fun resetVolumeInteractionState() {
+    volumeDispatchJob?.cancel()
+    volumeDispatchJob = null
+    volumeSettleJob?.cancel()
+    volumeSettleJob = null
+    volumeRefreshJob?.cancel()
+    volumeRefreshJob = null
+    muteToggleJob?.cancel()
+    muteToggleJob = null
+    micMuteJob?.cancel()
+    micMuteJob = null
+    paceGateJob?.cancel()
+    paceGateJob = null
+    wakeDispatchWait?.cancel()
+    wakeDispatchWait = null
+    desiredVolume = null
+    lastConfirmedVolume = null
+    isSliderPressed = false
+    isVolumeInteractionLocked = false
+    interactionGeneration++
+  }
+
+  companion object {
+    const val LOCK_SCREEN_TILE_ID = "macro-lock-screen"
+    const val LOCK_SCREEN_ACTION = "lock_screen"
+    private const val VOLUME_MIN_DISPATCH_INTERVAL_MS = 25L
+    const val VOLUME_SETTLE_GRACE_MS = 220L
+    const val DEFAULT_FALLBACK_VOLUME = 50
+    const val MEDIA_SEEK_STEP_SECONDS = 10
+    const val MAX_MEDIA_SEEK_DELTA_SECONDS = 3_600
+    const val MEDIA_SEEK_DEBOUNCE_MS = 380L
+    const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
+    const val TILE_REORDER_DEBOUNCE_MS = 120L
+    private const val MAX_UI_ICON_ENTRIES = 96
+
+    private val PROFILE_CYCLE_ORDER = listOf(
+      PowerProfile.POWER_SAVER,
+      PowerProfile.BALANCED,
+      PowerProfile.PERFORMANCE,
+    )
+
+    fun nextPowerProfile(powerState: PowerState): PowerProfile? {
+      if (!powerState.profileAvailable) return null
+      val orderedAvailable = PROFILE_CYCLE_ORDER.filter { it in powerState.availableProfiles }
+      if (orderedAvailable.size < 2) return null
+      val currentIndex = orderedAvailable.indexOf(powerState.activeProfile)
+      return if (currentIndex < 0) {
+        orderedAvailable.first()
+      } else {
+        orderedAvailable[(currentIndex + 1) % orderedAvailable.size]
+      }
+    }
+  }
+}
