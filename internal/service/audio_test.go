@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 type fakeAudioBackend struct {

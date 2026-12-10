@@ -12,7 +12,7 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 const defaultHwmonRoot = "/sys/class/hwmon"

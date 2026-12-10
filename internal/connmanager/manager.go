@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode"
 
-	"ubuntu-control-panel/internal/discovery"
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/discovery"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
 )
 
 const (

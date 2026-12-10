@@ -9,15 +9,15 @@ import (
 
 const (
 	// AppIconName is the unified freedesktop / AppIndicator icon identifier.
-	AppIconName          = "ubuntu-control-panel"
-	systemHicolorSVGPath = "/usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg"
+	AppIconName          = "aexdeck"
+	systemHicolorSVGPath = "/usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
 )
 
 var (
-	//go:embed assets/ubuntu-control-panel.svg
+	//go:embed assets/aexdeck.svg
 	embeddedIconSVG []byte
 
-	//go:embed assets/ubuntu-control-panel-128.png
+	//go:embed assets/aexdeck-128.png
 	embeddedIconPNG []byte
 )
 

@@ -1,5 +1,5 @@
 # ==========================================
-# Ubuntu Control Panel - Root .gitignore
+# AEXDeck - Root .gitignore
 # ==========================================
 
 # Task & AI Agent Artifacts (keep .agents/skills/ tracked in Git)
@@ -42,9 +42,9 @@ packaging/root/
 # ------------------------------------------
 # Go / Backend
 # ------------------------------------------
-/ubuntu-control-panel
+/aexdeck
 backend/bin/
-backend/ubuntu-control-panel
+backend/aexdeck
 *.exe
 *.exe?
 *.dll

@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 const (
@@ -264,10 +264,10 @@ func pruneTimestamps(list []time.Time, cutoff time.Time) []time.Time {
 func isSelfLoopNotification(appName, desktopEntry string) bool {
 	app := strings.ToLower(strings.TrimSpace(appName))
 	entry := strings.ToLower(strings.TrimSpace(desktopEntry))
-	if strings.Contains(app, "ubuntu control panel") || strings.Contains(app, "ubuntu-control-panel") {
+	if strings.Contains(app, "aexdeck") {
 		return true
 	}
-	if strings.Contains(entry, "ubuntu-control-panel") {
+	if strings.Contains(entry, "aexdeck") {
 		return true
 	}
 	return false

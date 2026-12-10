@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"ubuntu-control-panel/internal/discovery"
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/discovery"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
 )
 
 var transportPriority = []transport.TransportType{
@@ -321,7 +321,7 @@ func (m *Manager) sendWakeLoop(ctx context.Context, dev identity.Device, udpPort
 			Type:            "connect_req",
 			ProtocolVersion: transport.ProtocolVersion,
 			HostID:          m.hostIdentity.ID,
-			HostName:        "Ubuntu Control Panel",
+			HostName:        "AEXDeck",
 			TargetDeviceID:  dev.ID,
 			TCPPort:         tcpPort,
 			Timestamp:       ts,
@@ -479,7 +479,7 @@ func (m *Manager) authenticateOutbound(ctx context.Context, conn transport.Conn,
 	req := transport.HandshakeRequest{
 		ProtocolVersion: transport.ProtocolVersion,
 		DeviceID:        m.hostIdentity.ID,
-		DeviceName:      "Ubuntu Control Panel",
+		DeviceName:      "AEXDeck",
 		PublicKeyBase64: identity.EncodePublicKey(m.hostIdentity.PublicKey),
 		Timestamp:       timestamp,
 	}

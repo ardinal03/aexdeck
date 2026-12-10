@@ -9,11 +9,11 @@ import (
 	"sync"
 	"syscall"
 
-	"ubuntu-control-panel/internal/buildinfo"
-	"ubuntu-control-panel/internal/config"
-	"ubuntu-control-panel/internal/desktop"
-	"ubuntu-control-panel/internal/service"
-	"ubuntu-control-panel/internal/singleinstance"
+	"aexdeck/internal/buildinfo"
+	"aexdeck/internal/config"
+	"aexdeck/internal/desktop"
+	"aexdeck/internal/service"
+	"aexdeck/internal/singleinstance"
 )
 
 const maxLogFileBytes int64 = 5 * 1024 * 1024 // 5 MiB
@@ -172,9 +172,9 @@ func parseCLIArgs(args []string) cliOptions {
 func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "%s\n\n", buildinfo.Summary())
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  ubuntu-control-panel [flags]            Start desktop tray daemon")
-	fmt.Fprintln(w, "  ubuntu-control-panel doctor             Inspect Ubuntu prerequisites & permissions")
-	fmt.Fprintln(w, "  ubuntu-control-panel --version          Print version and build metadata")
+	fmt.Fprintln(w, "  aexdeck [flags]            Start desktop tray daemon")
+	fmt.Fprintln(w, "  aexdeck doctor             Inspect Ubuntu prerequisites & permissions")
+	fmt.Fprintln(w, "  aexdeck --version          Print version and build metadata")
 	fmt.Fprintln(w, "\nFlags:")
 	fmt.Fprintln(w, "  --debug                                 Enable verbose debug logging")
 	fmt.Fprintln(w, "  -h, --help                              Show this help message")
@@ -202,7 +202,7 @@ func run(args []string) int {
 		return runDoctor(os.Stdout, cfg, defaultDoctorDeps())
 	}
 
-	debug := opts.debug || cfg.Development || os.Getenv("UCP_DEBUG") == "1"
+	debug := opts.debug || cfg.Development || os.Getenv("AEXDECK_DEBUG") == "1"
 	logCloser := setupLogging(cfg.LogFile, debug)
 	var closeLogOnce sync.Once
 	closeLog := func() {
@@ -214,7 +214,7 @@ func run(args []string) int {
 	}
 	defer closeLog()
 
-	slog.Info("starting ubuntu-control-panel",
+	slog.Info("starting aexdeck",
 		"version", buildinfo.Version,
 		"commit", buildinfo.Commit,
 		"development", cfg.Development,

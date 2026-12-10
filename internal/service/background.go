@@ -23,13 +23,13 @@ import (
 	"time"
 	"unicode"
 
-	"ubuntu-control-panel/internal/buildinfo"
-	"ubuntu-control-panel/internal/connmanager"
-	"ubuntu-control-panel/internal/desktop"
-	"ubuntu-control-panel/internal/discovery"
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
-	"ubuntu-control-panel/internal/transport/ip"
+	"aexdeck/internal/buildinfo"
+	"aexdeck/internal/connmanager"
+	"aexdeck/internal/desktop"
+	"aexdeck/internal/discovery"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
+	"aexdeck/internal/transport/ip"
 )
 
 type Background struct {
@@ -90,7 +90,7 @@ func isValidLocalCertificate(certPath, keyPath string, now time.Time) bool {
 
 func writePrivateFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".ucp-tmp-*")
+	f, err := os.CreateTemp(dir, ".aexdeck-tmp-*")
 	if err != nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func ensureCertificate(dir string) (string, string, error) {
 	}
 	template := x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "Ubuntu Control Panel"},
+		Subject:      pkix.Name{CommonName: "AEXDeck"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
@@ -423,7 +423,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			HostID  string `json:"host_id"`
 		}{
 			Status:  "running",
-			Service: "ubuntu-control-panel",
+			Service: "aexdeck",
 			Version: buildinfo.Version,
 			HostID:  hostIdent.ID,
 		})
@@ -445,7 +445,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	}()
 
 	// 6. Start Discovery Engine (mDNS + UDP Fallback)
-	instanceName := "Ubuntu Control Panel"
+	instanceName := "AEXDeck"
 	if development {
 		instanceName += " Development"
 	}

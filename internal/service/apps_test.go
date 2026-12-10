@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 type fakeAppsBackend struct {
@@ -146,7 +146,7 @@ func TestXDGAppsDiscoveryFilteringAndMasking(t *testing.T) {
 	maskedBin := writeTestExecutable(t, binDir, "masked-app")
 	kdeBin := writeTestExecutable(t, binDir, "im-config")
 	ibusBin := writeTestExecutable(t, binDir, "ibus-setup")
-	ucpBin := writeTestExecutable(t, binDir, "ubuntu-control-panel")
+	aexdeckBin := writeTestExecutable(t, binDir, "aexdeck")
 	infoBin := writeTestExecutable(t, binDir, "info")
 
 	localDir := filepath.Join(tmp, "local-apps")
@@ -238,10 +238,10 @@ Categories=Settings;
 `)
 
 	// Self-launch entry must be excluded
-	writeTestFile(t, filepath.Join(sysDir, "ubuntu-control-panel.desktop"), `[Desktop Entry]
+	writeTestFile(t, filepath.Join(sysDir, "aexdeck.desktop"), `[Desktop Entry]
 Type=Application
-Name=Ubuntu Control Panel
-Exec=`+ucpBin+`
+Name=AEXDeck
+Exec=`+aexdeckBin+`
 Categories=Utility;
 `)
 

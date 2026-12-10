@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 func TestChromeWebBackendDiscoverProfilesSortingAndParsing(t *testing.T) {

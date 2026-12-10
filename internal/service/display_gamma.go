@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 const (

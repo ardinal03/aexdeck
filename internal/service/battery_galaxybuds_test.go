@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 func buildTestGalaxyBudsFrame(msgID byte, payload []byte) []byte {

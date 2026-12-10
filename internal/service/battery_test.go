@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 type fakeBatteryBackend struct {

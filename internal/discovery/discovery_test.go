@@ -19,7 +19,7 @@ func TestUDPFallbackDiscovery(t *testing.T) {
 	udpPort := udpListener.LocalAddr().(*net.UDPAddr).Port
 	_ = udpListener.Close()
 
-	responder, err := StartUDPResponder("127.0.0.1", udpPort, hostID, tcpPort, "Ubuntu Control Panel Development")
+	responder, err := StartUDPResponder("127.0.0.1", udpPort, hostID, tcpPort, "AEXDeck Development")
 	if err != nil {
 		t.Fatalf("StartUDPResponder failed: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestUDPFallbackDiscovery(t *testing.T) {
 		t.Fatalf("failed to unmarshal discovery response: %v", err)
 	}
 
-	if resp.Type != "discover_resp" || resp.Service != "aexdeck" || resp.HostID != hostID || resp.HostName != "Ubuntu Control Panel Development" || resp.TCPPort != tcpPort || resp.ProtocolVersion != "aexdeck-1" {
+	if resp.Type != "discover_resp" || resp.Service != "aexdeck" || resp.HostID != hostID || resp.HostName != "AEXDeck Development" || resp.TCPPort != tcpPort || resp.ProtocolVersion != "aexdeck-1" {
 		t.Fatalf("unexpected discovery response: %+v", resp)
 	}
 }
@@ -101,7 +101,7 @@ func TestSendConnectRequestAndSigningPayload(t *testing.T) {
 		Type:            "connect_req",
 		ProtocolVersion: "aexdeck-1",
 		HostID:          "host-abc",
-		HostName:        "Ubuntu Control Panel",
+		HostName:        "AEXDeck",
 		TargetDeviceID:  "dev-xyz",
 		TCPPort:         18443,
 		Timestamp:       1700000000,

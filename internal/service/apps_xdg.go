@@ -27,7 +27,7 @@ const (
 	dbusActivateTimeout        = 3 * time.Second
 	appLaunchReadyTimeout      = 3 * time.Second
 	appLaunchReadyPollInterval = 100 * time.Millisecond
-	selfDesktopID              = "ubuntu-control-panel.desktop"
+	selfDesktopID              = "aexdeck.desktop"
 	desktopEntryMaxReadBytes   = 1 << 20         // 1 MiB cap for .desktop & index.theme
 	appIconMaxRasterInputBytes = 4 * 1024 * 1024 // 4 MiB cap for raster icons
 	appIconMaxSVGInputBytes    = 1 * 1024 * 1024 // 1 MiB cap for SVG icons
@@ -478,7 +478,7 @@ var genericAppTokenDenylist = map[string]bool{
 	"node":                 true,
 	"electron":             true,
 	"xdg-open":             true,
-	"ubuntu-control-panel": true,
+	"aexdeck": true,
 }
 
 var genericParentDirDenylist = map[string]bool{

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 type fakeDNDChecker struct {
@@ -54,14 +54,14 @@ func TestNotificationControllerFiltersAndSanitizes(t *testing.T) {
 
 	// 2. Self-loop filter.
 	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
-		AppName: "Ubuntu Control Panel",
+		AppName: "AEXDeck",
 		Summary: "Connected",
 	}); ok {
 		t.Fatalf("expected self-loop notification to be filtered")
 	}
 	if _, ok := ctrl.HandleRaw(context.Background(), RawDesktopNotification{
 		AppName:      "Daemon",
-		DesktopEntry: "ubuntu-control-panel",
+		DesktopEntry: "aexdeck",
 		Summary:      "Connected",
 	}); ok {
 		t.Fatalf("expected self-loop desktop-entry notification to be filtered")
@@ -245,8 +245,8 @@ func TestParseGtkAddNotificationMessage(t *testing.T) {
 }
 
 func TestLiveHostResourcesAndNotificationMonitor(t *testing.T) {
-	if os.Getenv("UCP_LIVE_TEST") != "1" {
-		t.Skip("set UCP_LIVE_TEST=1 to run live host probe")
+	if os.Getenv("AEXDECK_LIVE_TEST") != "1" {
+		t.Skip("set AEXDECK_LIVE_TEST=1 to run live host probe")
 	}
 
 	// 1. Live System Resources probe (2 reads spaced 1.1s apart)

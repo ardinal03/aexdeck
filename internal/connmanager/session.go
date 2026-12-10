@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 func (m *Manager) registerSession(sess *Session) bool {

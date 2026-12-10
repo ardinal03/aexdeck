@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	PEMBlockHostPrivateKey = "UBUNTU CONTROL PANEL PRIVATE KEY"
+	PEMBlockHostPrivateKey = "AEXDECK PRIVATE KEY"
 	maxHostKeyFileBytes    = 64 * 1024
 	maxKnownDevicesBytes   = 4 * 1024 * 1024
 )
@@ -121,7 +121,7 @@ func readFileStrict(path string, maxBytes int64) ([]byte, error) {
 
 func writeFileAtomicStrict(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".ucp-tmp-*")
+	f, err := os.CreateTemp(dir, ".aexdeck-tmp-*")
 	if err != nil {
 		return err
 	}

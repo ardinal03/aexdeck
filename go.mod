@@ -1,4 +1,4 @@
-module ubuntu-control-panel
+module aexdeck
 
 go 1.26.0
 

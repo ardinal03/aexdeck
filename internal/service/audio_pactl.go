@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 // PactlAudioBackend queries and controls PipeWire/PulseAudio sinks, sources,
