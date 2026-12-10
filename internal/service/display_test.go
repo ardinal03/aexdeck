@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 type fakeDisplaySystemBackend struct {
@@ -568,8 +568,8 @@ func TestSysfsBacklightFallbackSafeFloor(t *testing.T) {
 }
 
 func TestLiveDBusDisplayBackendReadOnly(t *testing.T) {
-	if os.Getenv("UCP_LIVE_DISPLAY_TEST") != "1" {
-		t.Skip("set UCP_LIVE_DISPLAY_TEST=1 to run live read-only GNOME D-Bus verification")
+	if os.Getenv("AEXDECK_LIVE_DISPLAY_TEST") != "1" {
+		t.Skip("set AEXDECK_LIVE_DISPLAY_TEST=1 to run live read-only GNOME D-Bus verification")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), displayRefreshTimeout)
 	defer cancel()

@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/discovery"
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
-	"ubuntu-control-panel/internal/transport/ip"
+	"aexdeck/internal/discovery"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
+	"aexdeck/internal/transport/ip"
 )
 
 func generateTestLoopbackTLSConfig(t *testing.T) *tls.Config {
@@ -34,7 +34,7 @@ func generateTestLoopbackTLSConfig(t *testing.T) *tls.Config {
 	}
 	tmpl := x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "ucp-test"},
+		Subject:      pkix.Name{CommonName: "aexdeck-test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,

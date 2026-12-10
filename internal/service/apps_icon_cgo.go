@@ -5,7 +5,7 @@ package service
 #include <stdlib.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
-static int ucp_rasterize_icon_png(
+static int aexdeck_rasterize_icon_png(
 	const char *path,
 	int max_size,
 	char **out_buf,
@@ -76,7 +76,7 @@ func rasterizeIconFileToPNG(path string, maxSize int) ([]byte, error) {
 	var outLen C.size_t
 	var outErr *C.char
 
-	rc := C.ucp_rasterize_icon_png(cPath, C.int(maxSize), &outBuf, &outLen, &outErr)
+	rc := C.aexdeck_rasterize_icon_png(cPath, C.int(maxSize), &outBuf, &outLen, &outErr)
 	if outErr != nil {
 		defer C.g_free(C.gpointer(outErr))
 	}

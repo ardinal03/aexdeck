@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
 )
 
 func (m *Manager) handleIncomingConn(conn transport.Conn) {

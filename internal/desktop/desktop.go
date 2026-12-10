@@ -7,14 +7,14 @@ package desktop
 #include <gtk/gtk.h>
 #include <libayatana-appindicator/app-indicator.h>
 
-static AppIndicator* ucp_indicator;
+static AppIndicator* aexdeck_indicator;
 
-static void ucp_set_menu(AppIndicator *indicator, uintptr_t menu) {
+static void aexdeck_set_menu(AppIndicator *indicator, uintptr_t menu) {
 	app_indicator_set_menu(indicator, GTK_MENU((void*)menu));
 }
 
-static void ucp_set_default_window_icon(const unsigned char *png_bytes, size_t png_len) {
-	gtk_window_set_default_icon_name("ubuntu-control-panel");
+static void aexdeck_set_default_window_icon(const unsigned char *png_bytes, size_t png_len) {
+	gtk_window_set_default_icon_name("aexdeck");
 	if (!png_bytes || png_len == 0) {
 		return;
 	}
@@ -38,26 +38,26 @@ static void ucp_set_default_window_icon(const unsigned char *png_bytes, size_t p
 	g_object_unref(loader);
 }
 
-static void ucp_create(const char *id, uintptr_t menu, const char *theme_path) {
+static void aexdeck_create(const char *id, uintptr_t menu, const char *theme_path) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 	if (theme_path && theme_path[0] != '\0') {
-		ucp_indicator = app_indicator_new_with_path(id, "ubuntu-control-panel", APP_INDICATOR_CATEGORY_APPLICATION_STATUS, theme_path);
+		aexdeck_indicator = app_indicator_new_with_path(id, "aexdeck", APP_INDICATOR_CATEGORY_APPLICATION_STATUS, theme_path);
 	} else {
-		ucp_indicator = app_indicator_new(id, "ubuntu-control-panel", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+		aexdeck_indicator = app_indicator_new(id, "aexdeck", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
 	}
 #pragma GCC diagnostic pop
-	if (ucp_indicator) {
-		app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_ACTIVE);
-		ucp_set_menu(ucp_indicator, menu);
+	if (aexdeck_indicator) {
+		app_indicator_set_status(aexdeck_indicator, APP_INDICATOR_STATUS_ACTIVE);
+		aexdeck_set_menu(aexdeck_indicator, menu);
 	}
 }
 
-static void ucp_destroy(void) {
-	if (ucp_indicator) {
-		app_indicator_set_status(ucp_indicator, APP_INDICATOR_STATUS_PASSIVE);
-		g_object_unref(ucp_indicator);
-		ucp_indicator = NULL;
+static void aexdeck_destroy(void) {
+	if (aexdeck_indicator) {
+		app_indicator_set_status(aexdeck_indicator, APP_INDICATOR_STATUS_PASSIVE);
+		g_object_unref(aexdeck_indicator);
+		aexdeck_indicator = NULL;
 	}
 }
 */
@@ -76,8 +76,8 @@ import (
 	"github.com/gotk3/gotk3/glib"
 	"github.com/gotk3/gotk3/gtk"
 
-	"ubuntu-control-panel/internal/connmanager"
-	"ubuntu-control-panel/internal/identity"
+	"aexdeck/internal/connmanager"
+	"aexdeck/internal/identity"
 )
 
 type Desktop struct {
@@ -156,7 +156,7 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 
 	gtk.Init(nil)
 	if len(embeddedIconPNG) > 0 {
-		C.ucp_set_default_window_icon((*C.uchar)(unsafe.Pointer(&embeddedIconPNG[0])), C.size_t(len(embeddedIconPNG)))
+		C.aexdeck_set_default_window_icon((*C.uchar)(unsafe.Pointer(&embeddedIconPNG[0])), C.size_t(len(embeddedIconPNG)))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Desktop{
@@ -214,7 +214,7 @@ func (d *Desktop) createWindow() error {
 	if err != nil {
 		return fmt.Errorf("window init: %w", err)
 	}
-	window.SetTitle("Ubuntu Control Panel")
+	window.SetTitle("AEXDeck")
 	window.SetDefaultSize(680, 480)
 	d.window = window
 
@@ -615,7 +615,7 @@ func (d *Desktop) createTray(runtimeName string) {
 		cThemePath = C.CString(themePath)
 		defer C.free(unsafe.Pointer(cThemePath))
 	}
-	C.ucp_create(id, C.uintptr_t(menu.Native()), cThemePath)
+	C.aexdeck_create(id, C.uintptr_t(menu.Native()), cThemePath)
 }
 
 func (d *Desktop) quit() {
@@ -625,7 +625,7 @@ func (d *Desktop) quit() {
 			d.cancel()
 		}
 		dismissAllPairingDialogsOnGTKThread()
-		C.ucp_destroy()
+		C.aexdeck_destroy()
 		d.trayMenu = nil
 		if d.window != nil {
 			d.window.Destroy()

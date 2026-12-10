@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 const (

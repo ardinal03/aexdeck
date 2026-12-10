@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 func TestEnsureCertificateRenewsExpiredOrCorrupted(t *testing.T) {

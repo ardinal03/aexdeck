@@ -62,7 +62,7 @@ func TestBackgroundServiceLifecycle(t *testing.T) {
 	if err := json.Unmarshal(body, &status); err != nil {
 		t.Fatalf("expected valid JSON from status endpoint: %v", err)
 	}
-	if status["status"] != "running" || status["service"] != "ubuntu-control-panel" || status["host_id"] == "" {
+	if status["status"] != "running" || status["service"] != "aexdeck" || status["host_id"] == "" {
 		t.Fatalf("unexpected status JSON: %+v", status)
 	}
 }

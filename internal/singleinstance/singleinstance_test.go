@@ -11,7 +11,7 @@ import (
 
 func TestSingleInstanceAcquireAndTryOpen(t *testing.T) {
 	tmpDir := t.TempDir()
-	runtimeName := "test-ucp"
+	runtimeName := "test-aexdeck"
 
 	// Initial TryOpen should fail (no instance running)
 	if TryOpen(tmpDir, runtimeName) {
@@ -64,7 +64,7 @@ func TestSingleInstanceAcquireAndTryOpen(t *testing.T) {
 
 func TestSingleInstanceDoubleCloseAndStalledClient(t *testing.T) {
 	tmpDir := t.TempDir()
-	runtimeName := "test-ucp-double-close"
+	runtimeName := "test-aexdeck-double-close"
 
 	inst1, err := Acquire(tmpDir, runtimeName)
 	if err != nil {
@@ -111,7 +111,7 @@ func TestSingleInstanceDoubleCloseAndStalledClient(t *testing.T) {
 
 func TestSingleInstanceStaleSocketTakeoverAndOversizedPayload(t *testing.T) {
 	tmpDir := t.TempDir()
-	runtimeName := "test-ucp-stale"
+	runtimeName := "test-aexdeck-stale"
 
 	// Create a stale socket file with nobody listening and no flock held.
 	sock := socketPath(tmpDir, runtimeName)

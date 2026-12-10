@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Device represents a remote client device (e.g., Huawei phone) tracked by Ubuntu Control Panel.
+// Device represents a remote client device (e.g., Android phone) tracked by AEXDeck.
 type Device struct {
 	ID              string    `json:"id"`
 	Name            string    `json:"name"`

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"ubuntu-control-panel/internal/buildinfo"
-	"ubuntu-control-panel/internal/config"
+	"aexdeck/internal/buildinfo"
+	"aexdeck/internal/config"
 )
 
 type checkStatus string
@@ -217,7 +217,7 @@ func checkDDCUtil(deps doctorDeps) doctorCheck {
 			Name:   "External Display DDC",
 			Status: statusWarn,
 			Detail: fmt.Sprintf("found %d /dev/i2c-* buses, none writable by current user", len(devs)),
-			Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh",
+			Hint:   "Run: sudo /usr/share/aexdeck/scripts/setup-ddcutil.sh",
 		}
 	}
 	return doctorCheck{
@@ -249,7 +249,7 @@ func checkFanControl(deps doctorDeps) doctorCheck {
 		Name:   "Fan Boost (hwmon)",
 		Status: statusWarn,
 		Detail: fmt.Sprintf("detected %s but not writable by current user", matches[0]),
-		Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh",
+		Hint:   "Run: sudo /usr/share/aexdeck/scripts/setup-fan-control.sh",
 	}
 }
 
@@ -279,7 +279,7 @@ func checkBlueZBattery(deps doctorDeps) doctorCheck {
 		Name:   "Bluetooth Battery",
 		Status: statusWarn,
 		Detail: "BlueZ Experimental flag not enabled (optional, improves BT headset battery reporting)",
-		Hint:   "Run: sudo /usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh",
+		Hint:   "Run: sudo /usr/share/aexdeck/scripts/setup-bluez-battery.sh",
 	}
 }
 
@@ -321,7 +321,7 @@ func checkFirewall(deps doctorDeps, tcpPort, udpPort int) doctorCheck {
 	return doctorCheck{
 		Name:   "Firewall (UFW)",
 		Status: statusWarn,
-		Detail: "ufw active; verify LAN rules for Ubuntu Control Panel ports",
+		Detail: "ufw active; verify LAN rules for AEXDeck ports",
 		Hint:   fmt.Sprintf("Allow with: sudo ufw allow %d/tcp && sudo ufw allow %d/udp", tcpPort, udpPort),
 	}
 }

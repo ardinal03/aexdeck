@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 func selfSignedTLSConfig(t *testing.T) *tls.Config {

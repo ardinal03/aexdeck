@@ -8,7 +8,7 @@ import (
 )
 
 func TestEnsureHostIdentity(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "ucp-identity-test-*")
+	tempDir, err := os.MkdirTemp("", "aexdeck-identity-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
@@ -40,14 +40,14 @@ func TestSignAndVerify(t *testing.T) {
 		t.Fatalf("failed to generate key: %v", err)
 	}
 
-	msg := []byte("hello ubuntu control panel")
+	msg := []byte("hello aexdeck")
 	sig := Sign(priv, msg)
 
 	if !Verify(pub, msg, sig) {
 		t.Errorf("signature verification failed")
 	}
 
-	tamperedMsg := []byte("hello ubuntu control panel tampered")
+	tamperedMsg := []byte("hello aexdeck tampered")
 	if Verify(pub, tamperedMsg, sig) {
 		t.Errorf("signature verification should fail for tampered message")
 	}
@@ -71,7 +71,7 @@ func TestEncodeDecodePublicKey(t *testing.T) {
 }
 
 func TestStorePersistenceAndRemoval(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "ucp-store-test-*")
+	tempDir, err := os.MkdirTemp("", "aexdeck-store-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}

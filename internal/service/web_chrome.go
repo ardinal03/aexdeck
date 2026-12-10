@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"ubuntu-control-panel/internal/transport"
+	"aexdeck/internal/transport"
 )
 
 const (

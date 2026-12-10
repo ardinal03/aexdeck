@@ -24,17 +24,17 @@ type Config struct {
 }
 
 func Load() Config {
-	dev := os.Getenv("UCP_DEV") == "1"
-	name := "ubuntu-control-panel"
-	base := "ubuntu-control-panel"
+	dev := os.Getenv("AEXDECK_DEV") == "1"
+	name := "aexdeck"
+	base := "aexdeck"
 	if dev {
-		name = "ubuntu-control-panel-dev"
-		base = "ubuntu-control-panel-dev"
+		name = "aexdeck-dev"
+		base = "aexdeck-dev"
 	}
 
 	configRoot, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(configRoot) == "" {
-		configRoot = filepath.Join(os.TempDir(), fmt.Sprintf("ucp-%d", os.Getuid()), "config")
+		configRoot = filepath.Join(os.TempDir(), fmt.Sprintf("aexdeck-%d", os.Getuid()), "config")
 	}
 
 	dataRoot := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
@@ -42,7 +42,7 @@ func Load() Config {
 		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 			dataRoot = filepath.Join(home, ".local", "share")
 		} else {
-			dataRoot = filepath.Join(os.TempDir(), fmt.Sprintf("ucp-%d", os.Getuid()), "share")
+			dataRoot = filepath.Join(os.TempDir(), fmt.Sprintf("aexdeck-%d", os.Getuid()), "share")
 		}
 	}
 
@@ -57,7 +57,7 @@ func Load() Config {
 	if dev {
 		httpsPort = 18443
 	}
-	if value := strings.TrimSpace(os.Getenv("UCP_HTTPS_PORT")); value != "" {
+	if value := strings.TrimSpace(os.Getenv("AEXDECK_HTTPS_PORT")); value != "" {
 		if parsed, err := strconv.Atoi(value); err == nil && parsed >= minHTTPSPort && parsed <= maxHTTPSPort {
 			httpsPort = parsed
 		}

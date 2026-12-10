@@ -21,14 +21,14 @@ import (
 	"testing"
 	"time"
 
-	"ubuntu-control-panel/internal/discovery"
-	"ubuntu-control-panel/internal/identity"
-	"ubuntu-control-panel/internal/transport"
-	"ubuntu-control-panel/internal/transport/ip"
+	"aexdeck/internal/discovery"
+	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
+	"aexdeck/internal/transport/ip"
 )
 
 func TestPairingAndTrustedReconnect(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "ucp-cm-test-*")
+	tempDir, err := os.MkdirTemp("", "aexdeck-cm-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestPairingAndTrustedReconnect(t *testing.T) {
 }
 
 func TestMacroCommandExecution(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "ucp-macro-test-*")
+	tempDir, err := os.MkdirTemp("", "aexdeck-macro-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
@@ -340,7 +340,7 @@ func newSelfSignedTLSConfig(t *testing.T) *tls.Config {
 	}
 	tmpl := x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "test-ucp"},
+		Subject:      pkix.Name{CommonName: "test-aexdeck"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
@@ -382,7 +382,7 @@ func TestOutboundConnectOverTLS(t *testing.T) {
 	// Remote peer trusts host
 	_ = remoteStore.AddOrUpdate(identity.Device{
 		ID:              hostIdent.ID,
-		Name:            "Ubuntu Control Panel",
+		Name:            "AEXDeck",
 		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
 		Trusted:         true,
 	})
@@ -708,7 +708,7 @@ func TestTransportPriorityAndFailover(t *testing.T) {
 
 	_ = remoteStore.AddOrUpdate(identity.Device{
 		ID:              hostIdent.ID,
-		Name:            "Ubuntu Control Panel",
+		Name:            "AEXDeck",
 		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
 		Trusted:         true,
 	})
@@ -1502,7 +1502,7 @@ func TestUnexpectedInboundDropTriggersBoundedReconnect(t *testing.T) {
 
 	_ = remoteStore.AddOrUpdate(identity.Device{
 		ID:              hostIdent.ID,
-		Name:            "Ubuntu Control Panel",
+		Name:            "AEXDeck",
 		PublicKeyBase64: identity.EncodePublicKey(hostIdent.PublicKey),
 		Trusted:         true,
 	})

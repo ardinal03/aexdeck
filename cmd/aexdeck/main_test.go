@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"ubuntu-control-panel/internal/config"
+	"aexdeck/internal/config"
 )
 
 func TestParseCLIArgs(t *testing.T) {
@@ -103,8 +103,8 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 	var buf bytes.Buffer
 	code := runDoctor(&buf, config.Config{
 		HTTPSPort: 8443,
-		DataDir:   "/tmp/ucp",
-		LogFile:   "/tmp/ucp/application.log",
+		DataDir:   "/tmp/aexdeck",
+		LogFile:   "/tmp/aexdeck/application.log",
 	}, deps)
 
 	if code != 0 {
@@ -129,8 +129,8 @@ func TestRunDoctorMissingCriticalDeps(t *testing.T) {
 	code := runDoctor(&buf, config.Config{
 		Development: true,
 		HTTPSPort:   18443,
-		DataDir:     "/tmp/ucp-dev",
-		LogFile:     "/tmp/ucp-dev/application.log",
+		DataDir:     "/tmp/aexdeck-dev",
+		LogFile:     "/tmp/aexdeck-dev/application.log",
 	}, deps)
 
 	if code != 1 {

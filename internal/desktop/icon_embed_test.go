@@ -20,7 +20,7 @@ func TestEmbeddedAppIconsAndFallbackDirPermissions(t *testing.T) {
 	}
 
 	cacheBase := t.TempDir()
-	iconDir, err := prepareFallbackTrayIconDir(cacheBase, "ubuntu-control-panel-dev")
+	iconDir, err := prepareFallbackTrayIconDir(cacheBase, "aexdeck-dev")
 	if err != nil {
 		t.Fatalf("prepareFallbackTrayIconDir failed: %v", err)
 	}

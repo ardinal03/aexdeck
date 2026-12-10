@@ -11,5 +11,5 @@ var (
 
 // Summary returns a human-readable build identifier for CLI and diagnostics.
 func Summary() string {
-	return fmt.Sprintf("ubuntu-control-panel %s (commit %s, built %s)", Version, Commit, BuildDate)
+	return fmt.Sprintf("aexdeck %s (commit %s, built %s)", Version, Commit, BuildDate)
 }
