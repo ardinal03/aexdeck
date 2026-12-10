@@ -293,7 +293,17 @@ class UcpTlsClient internal constructor(
         }
         UcpProtocol.STATUS_PENDING_APPROVAL -> {
           Timber.i("Pairing pending approval on host %s", firstResp.hostId.take(10))
-          _state.value = ConnectionState.PendingApproval(host, firstResp.hostId)
+          val publishedPending = synchronized(socketStateLock) {
+            if (intentionalDisconnect || networkResetAbort || socket !== tlsSocket || tlsSocket.isClosed) {
+              false
+            } else {
+              _state.value = ConnectionState.PendingApproval(host, firstResp.hostId)
+              true
+            }
+          }
+          if (!publishedPending) {
+            throw IOException("Connection aborted before pending approval")
+          }
           tlsSocket.soTimeout = PENDING_APPROVAL_TIMEOUT_MS
           val finalResp = readAndVerifyHandshakeResponse(
             socket = tlsSocket,

@@ -515,6 +515,8 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 
 	if err := m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, ""); err != nil {
 		_ = pending.Conn.Close()
+		_ = m.store.SetTrusted(deviceID, false)
+		_ = m.store.RemoveIfUntrusted(deviceID)
 		return fmt.Errorf("failed to send pairing approval: %w", err)
 	}
 	setConnMaxMessageSize(pending.Conn, transport.MaxMessageSize)

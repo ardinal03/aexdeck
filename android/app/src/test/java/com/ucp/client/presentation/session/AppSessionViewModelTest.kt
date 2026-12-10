@@ -339,4 +339,23 @@ class AppSessionViewModelTest {
     coVerify(exactly = 1) { connectionRepo.dropStaleConnectionForNetworkChange() }
     coVerify(exactly = 1) { connectionRepo.connect(any(), true) }
   }
+
+  @Test
+  fun connectionStateCollectorSurvivesSavedHostPersistenceFailure() = runTest(testDispatcher) {
+    val host = DiscoveredHost("host-1", "192.168.1.10", 18443, "udp", "Ubuntu")
+    coEvery { savedHostRepo.saveConnectedHost(any(), any()) } throws java.io.IOException("disk full")
+
+    createViewModel()
+    advanceUntilIdle()
+
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    advanceUntilIdle()
+
+    // Collector must still be alive to handle the subsequent disconnect and clear caches.
+    connectionFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    verify(atLeast = 1) { appsRepo.clearSessionCache() }
+    verify(atLeast = 1) { webLinksRepo.clearSessionCache() }
+  }
 }

@@ -355,4 +355,49 @@ class PairingViewModelTest {
     advanceUntilIdle()
     assertTrue(vm.uiState.value.showPairingSheet)
   }
+
+  @Test
+  fun parseManualHostAddressRejectsOverlongWhitespaceAndInvalidHostnames() {
+    assertEquals(
+      ManualAddressParseResult.Valid("192.168.1.50", 8443),
+      parseManualHostAddress("192.168.1.50", 8443),
+    )
+    assertEquals(
+      ManualAddressParseResult.Valid("ubuntu-desk.local", 18443),
+      parseManualHostAddress("ubuntu-desk.local:18443", 8443),
+    )
+    assertEquals(
+      ManualAddressParseResult.Valid("::1", 8443),
+      parseManualHostAddress("[::1]:8443", 18443),
+    )
+
+    assertTrue(parseManualHostAddress("a".repeat(254), 8443) is ManualAddressParseResult.Invalid)
+    assertTrue(parseManualHostAddress("192.168.1.10 bad", 8443) is ManualAddressParseResult.Invalid)
+    assertTrue(parseManualHostAddress("host\nname", 8443) is ManualAddressParseResult.Invalid)
+    assertTrue(parseManualHostAddress("-badhost.local", 8443) is ManualAddressParseResult.Invalid)
+    assertTrue(parseManualHostAddress("bad..host", 8443) is ManualAddressParseResult.Invalid)
+    assertTrue(parseManualHostAddress("host/path", 8443) is ManualAddressParseResult.Invalid)
+  }
+
+  @Test
+  fun forgetSavedHostDisconnectsWhenEndpointIsActive() = runTest {
+    prefsFlow.emit(AppPreferences(devMode = false))
+    val activeHost = DiscoveredHost("host-1", "192.168.1.10", 8443, "saved", "Ubuntu")
+    connectionFlow.value = ConnectionState.Connected(activeHost, "host-1")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Forgetting a different saved host must not disconnect the active session.
+    vm.forgetSavedHost("192.168.1.99", 8443)
+    advanceUntilIdle()
+    coVerify(exactly = 0) { connectionRepo.disconnect() }
+    coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.99", 8443) }
+
+    // Forgetting the active endpoint must disconnect first and remove the saved host.
+    vm.forgetSavedHost("192.168.1.10", 8443)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { connectionRepo.disconnect() }
+    coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.10", 8443) }
+  }
 }
