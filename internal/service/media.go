@@ -211,6 +211,9 @@ func newHardenedArtworkHTTPClient() *http.Client {
 			if scheme != "http" && scheme != "https" {
 				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
 			}
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && scheme != "https" {
+				return fmt.Errorf("blocked https downgrade redirect to %q", req.URL.Scheme)
+			}
 			return nil
 		},
 	}
@@ -488,6 +491,9 @@ func (c *MediaController) GetArtwork(ctx context.Context, artworkID string) (tra
 
 // StartWatcher subscribes to D-Bus MPRIS signals and broadcasts synchronized media_state updates.
 func (c *MediaController) StartWatcher(ctx context.Context) {
+	if c.backend == nil {
+		return
+	}
 	c.mu.Lock()
 	c.watcherCtx = ctx
 	c.mu.Unlock()
@@ -611,12 +617,21 @@ func (c *MediaController) requireActivePlayerLocked(ctx context.Context) (MediaP
 }
 
 func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePayload {
+	if c.backend == nil {
+		c.available = false
+		c.players = make(map[string]*trackedMediaPlayer)
+		c.selectedBusName = ""
+		c.manualSelection = false
+		c.stopGraceTimerLocked()
+		return c.buildPayloadLocked()
+	}
 	busNames, err := c.backend.ListPlayers(ctx)
 	if err != nil {
 		c.available = false
 		c.players = make(map[string]*trackedMediaPlayer)
 		c.selectedBusName = ""
 		c.manualSelection = false
+		c.stopGraceTimerLocked()
 		return c.buildPayloadLocked()
 	}
 
@@ -625,6 +640,8 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 	seen := make(map[string]bool, len(busNames))
 	newlyPlaying := ""
 	var newlyPlayingSeq uint64
+	var minGraceRemaining time.Duration
+	hasTransient := false
 
 	for _, busName := range busNames {
 		if busName == "" {
@@ -677,7 +694,11 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 			if elapsed < mediaTransitionGrace {
 				existing.snapshot = prevStable
 				existing.observedAt = now
-				c.scheduleTransitionExpiryLocked(mediaTransitionGrace - elapsed)
+				rem := mediaTransitionGrace - elapsed
+				if !hasTransient || rem < minGraceRemaining {
+					minGraceRemaining = rem
+					hasTransient = true
+				}
 				continue
 			}
 		}
@@ -713,8 +734,21 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 		}
 	}
 
+	if hasTransient {
+		c.scheduleTransitionExpiryLocked(minGraceRemaining)
+	} else {
+		c.stopGraceTimerLocked()
+	}
+
 	c.selectSessionLocked(newlyPlaying)
 	return c.buildPayloadLocked()
+}
+
+func (c *MediaController) stopGraceTimerLocked() {
+	if c.graceTimer != nil {
+		c.graceTimer.Stop()
+		c.graceTimer = nil
+	}
 }
 
 func (c *MediaController) scheduleTransitionExpiryLocked(remaining time.Duration) {
@@ -909,10 +943,15 @@ func (c *MediaController) registerArtworkLocked(rawArtURL string) (artworkID, ar
 
 	lower := strings.ToLower(trimmed)
 	switch {
-	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
+	case strings.HasPrefix(lower, "https://"):
 		id := shortHash(trimmed)
 		c.putArtworkSourceLocked(id, trimmed)
 		return id, trimmed, false
+
+	case strings.HasPrefix(lower, "http://"):
+		id := shortHash(trimmed)
+		c.putArtworkSourceLocked(id, trimmed)
+		return id, "", true
 
 	case strings.HasPrefix(lower, "file://"):
 		var key string

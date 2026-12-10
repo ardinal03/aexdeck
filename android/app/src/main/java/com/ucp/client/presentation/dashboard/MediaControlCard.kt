@@ -81,6 +81,7 @@ fun MediaControlCard(
   mediaState: MediaState,
   artworkBytes: ByteArray?,
   artworkBytesId: String,
+  failedArtworkId: String = "",
   pendingSeekSeconds: Int,
   seekPulseKey: Int,
   onTogglePlayPause: () -> Unit,
@@ -137,6 +138,7 @@ fun MediaControlCard(
           mediaState = mediaState,
           artworkBytes = artworkBytes,
           artworkBytesId = artworkBytesId,
+          failedArtworkId = failedArtworkId,
           pendingSeekSeconds = pendingSeekSeconds,
           seekPulseKey = seekPulseKey,
           onTogglePlayPause = onTogglePlayPause,
@@ -253,6 +255,7 @@ private fun ActiveMediaContent(
   mediaState: MediaState,
   artworkBytes: ByteArray?,
   artworkBytesId: String,
+  failedArtworkId: String,
   pendingSeekSeconds: Int,
   seekPulseKey: Int,
   onTogglePlayPause: () -> Unit,
@@ -277,6 +280,7 @@ private fun ActiveMediaContent(
       artworkInline = mediaState.artworkInline,
       artworkBytes = artworkBytes,
       artworkBytesId = artworkBytesId,
+      failedArtworkId = failedArtworkId,
       pendingSeekSeconds = pendingSeekSeconds,
       seekPulseKey = seekPulseKey,
       onUrlLoadFailed = onArtworkUrlLoadFailed,
@@ -439,28 +443,35 @@ private fun MediaArtworkThumbnail(
   artworkInline: Boolean,
   artworkBytes: ByteArray?,
   artworkBytesId: String,
+  failedArtworkId: String,
   pendingSeekSeconds: Int,
   seekPulseKey: Int,
   onUrlLoadFailed: (String) -> Unit,
 ) {
   val context = LocalContext.current
+  val isArtworkFailed = artworkId.isNotBlank() && artworkId == failedArtworkId
   val hasMatchingBytes = artworkBytes != null && artworkBytes.isNotEmpty() && artworkBytesId == artworkId && artworkId.isNotBlank()
   val directModel: Any? = when {
+    isArtworkFailed -> null
     hasMatchingBytes -> artworkBytes
     !artworkInline && artworkUrl.isNotBlank() -> artworkUrl
     else -> null
   }
   var lastArtworkModel by remember { mutableStateOf<Any?>(null) }
   var lastDisplayedPainter by remember { mutableStateOf<Painter?>(null) }
-  LaunchedEffect(artworkId, directModel) {
-    if (artworkId.isBlank()) {
+  LaunchedEffect(artworkId, directModel, isArtworkFailed) {
+    if (artworkId.isBlank() || isArtworkFailed) {
       lastArtworkModel = null
       lastDisplayedPainter = null
     } else if (directModel != null) {
       lastArtworkModel = directModel
     }
   }
-  val effectiveModel = directModel ?: if (artworkId.isNotBlank()) lastArtworkModel else null
+  val effectiveModel = if (isArtworkFailed) {
+    null
+  } else {
+    directModel ?: if (artworkId.isNotBlank()) lastArtworkModel else null
+  }
 
   val isSeekOverlayVisible = pendingSeekSeconds != 0
   val lastDisplayedDelta = remember { mutableStateOf("") }

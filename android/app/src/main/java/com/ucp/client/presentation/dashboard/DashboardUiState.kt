@@ -39,6 +39,7 @@ data class DashboardUiState(
   val isRefreshingBattery: Boolean = false,
   val mediaArtworkBytes: ByteArray? = null,
   val mediaArtworkBytesId: String = "",
+  val failedArtworkId: String = "",
   val pendingMediaSeekSeconds: Int = 0,
   val mediaSeekPulseKey: Int = 0,
   val macroTiles: ImmutableList<MacroTile> = persistentListOf(),
@@ -84,6 +85,7 @@ data class DashboardUiState(
       isRefreshingBattery == other.isRefreshingBattery &&
       (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
       mediaArtworkBytesId == other.mediaArtworkBytesId &&
+      failedArtworkId == other.failedArtworkId &&
       pendingMediaSeekSeconds == other.pendingMediaSeekSeconds &&
       mediaSeekPulseKey == other.mediaSeekPulseKey &&
       macroTiles == other.macroTiles &&
@@ -119,6 +121,7 @@ data class DashboardUiState(
     result = 31 * result + isRefreshingBattery.hashCode()
     result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)
     result = 31 * result + mediaArtworkBytesId.hashCode()
+    result = 31 * result + failedArtworkId.hashCode()
     result = 31 * result + pendingMediaSeekSeconds
     result = 31 * result + mediaSeekPulseKey
     result = 31 * result + macroTiles.hashCode()

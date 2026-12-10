@@ -1287,4 +1287,107 @@ class DashboardViewModelTest {
     assertEquals(1, micMuteCalls)
     assertEquals(1, refreshCalls)
   }
+
+  @Test
+  fun mediaBlankUrlFetchesFromHostMarksFailedArtworkIdAndDisconnectClearsBytes() = runTest(testDispatcher) {
+    coEvery { mediaRepo.getArtwork("art-http-fail") } returns null
+    coEvery { mediaRepo.getArtwork("art-ok") } returns MediaArtwork(
+      artworkId = "art-ok",
+      mimeType = "image/jpeg",
+      bytes = byteArrayOf(1, 2, 3),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Non-inline track whose URL was sanitized to blank must fall back to host fetch; null marks failedArtworkId.
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "p1",
+      title = "Track 1",
+      artworkId = "art-http-fail",
+      artworkUrl = "",
+      artworkInline = false,
+      synced = true,
+    )
+    advanceUntilIdle()
+    assertEquals("art-http-fail", vm.uiState.value.failedArtworkId)
+    assertNull(vm.uiState.value.mediaArtworkBytes)
+
+    // Next track succeeds -> failedArtworkId clears and bytes populate.
+    mediaFlow.value = mediaFlow.value.copy(
+      title = "Track 2",
+      artworkId = "art-ok",
+      artworkInline = true,
+    )
+    advanceUntilIdle()
+    assertEquals("", vm.uiState.value.failedArtworkId)
+    assertEquals("art-ok", vm.uiState.value.mediaArtworkBytesId)
+    assertEquals(3, vm.uiState.value.mediaArtworkBytes?.size)
+
+    // Disconnect must clear mediaArtworkBytes & mediaArtworkBytesId.
+    connectionStateFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+    assertNull(vm.uiState.value.mediaArtworkBytes)
+    assertEquals("", vm.uiState.value.mediaArtworkBytesId)
+    assertEquals("", vm.uiState.value.failedArtworkId)
+  }
+
+  @Test
+  fun mediaControlsDeduplicateConcurrentTapsAndSeekClampsToBounds() = runTest(testDispatcher) {
+    var playPauseCalls = 0
+    var selectCalls = 0
+    var refreshCalls = 0
+    coEvery { mediaRepo.playPause() } coAnswers {
+      playPauseCalls++
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { mediaRepo.selectPlayer("p2") } coAnswers {
+      selectCalls++
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { mediaRepo.refreshMedia() } coAnswers {
+      refreshCalls++
+      delay(100)
+      MacroResult(success = true)
+    }
+
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "p1",
+      title = "Song",
+      canPlay = true,
+      canPause = true,
+      canSeek = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    refreshCalls = 0
+
+    // Double-taps while in-flight must each dispatch only once, without blocking each other.
+    vm.toggleMediaPlayPause()
+    vm.toggleMediaPlayPause()
+    vm.selectMediaPlayer("p2")
+    vm.selectMediaPlayer("p2")
+    vm.refreshMedia()
+    vm.refreshMedia()
+
+    // Spamming +10s seek beyond 3600s must clamp to MAX_MEDIA_SEEK_DELTA_SECONDS.
+    repeat(400) {
+      vm.mediaForward10s()
+    }
+    assertEquals(DashboardViewModel.MAX_MEDIA_SEEK_DELTA_SECONDS, vm.uiState.value.pendingMediaSeekSeconds)
+
+    advanceUntilIdle()
+
+    assertEquals(1, playPauseCalls)
+    assertEquals(1, selectCalls)
+    assertEquals(1, refreshCalls)
+  }
 }
