@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="24"
+  android:viewportHeight="24">
+  <!-- Status-bar monochrome silhouette of unified AEXDeck icon -->
+  <path
+    android:fillColor="#00000000"
+    android:pathData="M20.3,8.5A9.2,9.2 0 1,1 15.5,3.7"
+    android:strokeColor="#FFFFFF"
+    android:strokeLineCap="round"
+    android:strokeWidth="1.8" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M18.5,3.7A1.8,1.8 0 1,1 18.49,3.7Z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M7.6,7.4h3.2a1.1,1.1 0 0,1 1.1,1.1v2.6a1.1,1.1 0 0,1 -1.1,1.1h-3.2a1.1,1.1 0 0,1 -1.1,-1.1v-2.6a1.1,1.1 0 0,1 1.1,-1.1z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M13.2,7.4h3.2a1.1,1.1 0 0,1 1.1,1.1v2.6a1.1,1.1 0 0,1 -1.1,1.1h-3.2a1.1,1.1 0 0,1 -1.1,-1.1v-2.6a1.1,1.1 0 0,1 1.1,-1.1z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M7.6,12.8h3.2a1.1,1.1 0 0,1 1.1,1.1v2.6a1.1,1.1 0 0,1 -1.1,1.1h-3.2a1.1,1.1 0 0,1 -1.1,-1.1v-2.6a1.1,1.1 0 0,1 1.1,-1.1z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M13.2,12.8h3.2a1.1,1.1 0 0,1 1.1,1.1v2.6a1.1,1.1 0 0,1 -1.1,1.1h-3.2a1.1,1.1 0 0,1 -1.1,-1.1v-2.6a1.1,1.1 0 0,1 1.1,-1.1z" />
+</vector>

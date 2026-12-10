@@ -1,13 +1,13 @@
 <resources>
-  <style name="Theme.UcpClient" parent="android:Theme.Material.NoActionBar">
+  <style name="Theme.AexDeckClient" parent="android:Theme.Material.NoActionBar">
     <item name="android:windowBackground">#0D1017</item>
     <item name="android:statusBarColor">#0D1017</item>
     <item name="android:navigationBarColor">#0D1017</item>
   </style>
 
-  <style name="Theme.UcpClient.Splash" parent="Theme.SplashScreen">
+  <style name="Theme.AexDeckClient.Splash" parent="Theme.SplashScreen">
     <item name="windowSplashScreenBackground">#0D1017</item>
     <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
-    <item name="postSplashScreenTheme">@style/Theme.UcpClient</item>
+    <item name="postSplashScreenTheme">@style/Theme.AexDeckClient</item>
   </style>
 </resources>
