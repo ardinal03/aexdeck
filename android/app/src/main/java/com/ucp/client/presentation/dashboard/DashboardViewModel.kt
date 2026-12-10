@@ -150,6 +150,9 @@ class DashboardViewModel @Inject constructor(
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
   private var mediaArtworkJob: Job? = null
+  private var mediaRefreshJob: Job? = null
+  private var mediaPlayPauseJob: Job? = null
+  private var mediaSelectPlayerJob: Job? = null
   private var seekDebounceJob: Job? = null
   private var seekDispatchJob: Job? = null
   private var seekBadgeClearJob: Job? = null
@@ -843,11 +846,18 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun refreshMedia() {
-    viewModelScope.launch {
-      val res = refreshMediaUseCase()
-      if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
-        _uiState.update {
-          it.copy(mediaState = it.mediaState.copy(available = false, hasActivePlayer = false, synced = true))
+    if (mediaRefreshJob?.isActive == true) return
+    mediaRefreshJob = viewModelScope.launch {
+      try {
+        val res = refreshMediaUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          _uiState.update {
+            it.copy(mediaState = it.mediaState.copy(available = false, hasActivePlayer = false, synced = true))
+          }
+        }
+      } finally {
+        if (mediaRefreshJob === coroutineContext[Job]) {
+          mediaRefreshJob = null
         }
       }
     }
@@ -860,14 +870,21 @@ class DashboardViewModel @Inject constructor(
       return
     }
     if (!media.hasActivePlayer || !media.canTogglePlayPause) return
+    if (mediaPlayPauseJob?.isActive == true) return
 
-    viewModelScope.launch {
-      val res = toggleMediaPlayPauseUseCase()
-      if (!res.success) {
-        bannerController.show(
-          message = "Media play/pause failed: ${res.error}",
-          severity = BannerSeverity.ERROR,
-        )
+    mediaPlayPauseJob = viewModelScope.launch {
+      try {
+        val res = toggleMediaPlayPauseUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Media play/pause failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaPlayPauseJob === coroutineContext[Job]) {
+          mediaPlayPauseJob = null
+        }
       }
     }
   }
@@ -919,7 +936,8 @@ class DashboardViewModel @Inject constructor(
     seekBadgeClearJob?.cancel()
     seekBadgeClearJob = null
     seekTrackFingerprint = mediaTrackFingerprint(media)
-    pendingSeekDeltaSec += deltaSeconds
+    pendingSeekDeltaSec = (pendingSeekDeltaSec + deltaSeconds)
+      .coerceIn(-MAX_MEDIA_SEEK_DELTA_SECONDS, MAX_MEDIA_SEEK_DELTA_SECONDS)
 
     if (pendingSeekDeltaSec == 0) {
       // Opposite taps netted back to 0s -> cancel burst with zero RPCs sent.
@@ -945,7 +963,8 @@ class DashboardViewModel @Inject constructor(
       seekDebounceJob = null
       if (commitSec == 0) return@launch
 
-      queuedSeekDeltaSec += commitSec
+      queuedSeekDeltaSec = (queuedSeekDeltaSec + commitSec)
+        .coerceIn(-MAX_MEDIA_SEEK_DELTA_SECONDS, MAX_MEDIA_SEEK_DELTA_SECONDS)
       ensureMediaSeekDispatchLoopRunning()
     }
   }
@@ -1005,15 +1024,22 @@ class DashboardViewModel @Inject constructor(
 
   fun selectMediaPlayer(playerId: String) {
     if (playerId.isBlank() || playerId == _uiState.value.mediaState.playerId) return
+    if (mediaSelectPlayerJob?.isActive == true) return
     cancelPendingMediaSeek()
 
-    viewModelScope.launch {
-      val res = selectMediaPlayerUseCase(playerId)
-      if (!res.success) {
-        bannerController.show(
-          message = "Switch player failed: ${res.error}",
-          severity = BannerSeverity.ERROR,
-        )
+    mediaSelectPlayerJob = viewModelScope.launch {
+      try {
+        val res = selectMediaPlayerUseCase(playerId)
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Switch player failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaSelectPlayerJob === coroutineContext[Job]) {
+          mediaSelectPlayerJob = null
+        }
       }
     }
   }
@@ -1033,8 +1059,14 @@ class DashboardViewModel @Inject constructor(
       mediaArtworkJob = null
       lastLoadedArtworkId = ""
       fallbackAttemptedArtworkId = ""
-      if (_uiState.value.mediaArtworkBytes != null || _uiState.value.mediaArtworkBytesId.isNotEmpty()) {
-        _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+      if (
+        _uiState.value.mediaArtworkBytes != null ||
+        _uiState.value.mediaArtworkBytesId.isNotEmpty() ||
+        _uiState.value.failedArtworkId.isNotEmpty()
+      ) {
+        _uiState.update {
+          it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+        }
       }
       return
     }
@@ -1042,13 +1074,18 @@ class DashboardViewModel @Inject constructor(
     if (id == lastLoadedArtworkId) return
     lastLoadedArtworkId = id
     fallbackAttemptedArtworkId = ""
+    if (_uiState.value.failedArtworkId.isNotEmpty()) {
+      _uiState.update { it.copy(failedArtworkId = "") }
+    }
 
-    if (media.artworkInline) {
+    if (media.artworkInline || media.artworkUrl.isBlank()) {
       fetchMediaArtworkFromHost(id)
     } else {
       mediaArtworkJob?.cancel()
       mediaArtworkJob = null
-      _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+      _uiState.update {
+        it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+      }
     }
   }
 
@@ -1062,10 +1099,17 @@ class DashboardViewModel @Inject constructor(
           it.copy(
             mediaArtworkBytes = art.bytes,
             mediaArtworkBytesId = artworkId,
+            failedArtworkId = "",
           )
         }
       } else {
-        _uiState.update { it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "") }
+        _uiState.update {
+          it.copy(
+            mediaArtworkBytes = null,
+            mediaArtworkBytesId = "",
+            failedArtworkId = artworkId,
+          )
+        }
       }
     }
   }
@@ -1074,8 +1118,23 @@ class DashboardViewModel @Inject constructor(
     cancelPendingMediaSeek()
     mediaArtworkJob?.cancel()
     mediaArtworkJob = null
+    mediaRefreshJob?.cancel()
+    mediaRefreshJob = null
+    mediaPlayPauseJob?.cancel()
+    mediaPlayPauseJob = null
+    mediaSelectPlayerJob?.cancel()
+    mediaSelectPlayerJob = null
     lastLoadedArtworkId = ""
     fallbackAttemptedArtworkId = ""
+    if (
+      _uiState.value.mediaArtworkBytes != null ||
+      _uiState.value.mediaArtworkBytesId.isNotEmpty() ||
+      _uiState.value.failedArtworkId.isNotEmpty()
+    ) {
+      _uiState.update {
+        it.copy(mediaArtworkBytes = null, mediaArtworkBytesId = "", failedArtworkId = "")
+      }
+    }
   }
 
   fun onVolumeSliderChange(rawLevel: Int) {
@@ -1326,6 +1385,7 @@ class DashboardViewModel @Inject constructor(
     const val VOLUME_SETTLE_GRACE_MS = 220L
     const val DEFAULT_FALLBACK_VOLUME = 50
     const val MEDIA_SEEK_STEP_SECONDS = 10
+    const val MAX_MEDIA_SEEK_DELTA_SECONDS = 3_600
     const val MEDIA_SEEK_DEBOUNCE_MS = 380L
     const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
     const val TILE_REORDER_DEBOUNCE_MS = 120L

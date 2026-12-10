@@ -710,3 +710,119 @@ func TestMediaThumbnailDecompressionBombAndWebPMagic(t *testing.T) {
 		t.Fatalf("expected fake WebP payload to be rejected, got mime=%q", mime)
 	}
 }
+
+func TestMediaRegisterArtworkHTTPUsesInlineHostFetch(t *testing.T) {
+	ctrl := NewMediaController(newFakeMediaBackend(), nil)
+
+	ctrl.mu.Lock()
+	httpID, httpURL, httpInline := ctrl.registerArtworkLocked("http://cdn.example.com/cover.jpg")
+	httpsID, httpsURL, httpsInline := ctrl.registerArtworkLocked("https://cdn.example.com/cover.jpg")
+	ctrl.mu.Unlock()
+
+	if httpID == "" || httpURL != "" || !httpInline {
+		t.Fatalf("expected http:// artwork to use inline host fetch with empty URL, got id=%q url=%q inline=%v", httpID, httpURL, httpInline)
+	}
+	if httpsID == "" || httpsURL != "https://cdn.example.com/cover.jpg" || httpsInline {
+		t.Fatalf("expected https:// artwork to stay direct URL, got id=%q url=%q inline=%v", httpsID, httpsURL, httpsInline)
+	}
+}
+
+func TestMediaArtworkHTTPClientBlocksHTTPSDowngradeRedirect(t *testing.T) {
+	client := newHardenedArtworkHTTPClient()
+	initialReq, _ := http.NewRequest(http.MethodGet, "https://example.com/cover.jpg", nil)
+	downgradeReq, _ := http.NewRequest(http.MethodGet, "http://example.com/cover.jpg", nil)
+	upgradeReq, _ := http.NewRequest(http.MethodGet, "https://cdn.example.com/cover.jpg", nil)
+
+	if err := client.CheckRedirect(downgradeReq, []*http.Request{initialReq}); err == nil {
+		t.Fatalf("expected https -> http redirect downgrade to be rejected")
+	}
+	if err := client.CheckRedirect(upgradeReq, []*http.Request{initialReq}); err != nil {
+		t.Fatalf("expected https -> https redirect to be allowed, got %v", err)
+	}
+}
+
+func TestMediaControllerNilBackendSafe(t *testing.T) {
+	ctx := context.Background()
+	ctrl := NewMediaController(nil, nil)
+	ctrl.StartWatcher(ctx)
+	state := ctrl.SyncNow(ctx)
+	if state.Available || state.HasActivePlayer {
+		t.Fatalf("expected unavailable empty state for nil backend, got %+v", state)
+	}
+}
+
+func TestMediaControllerStopsGraceTimerOnRecoveryAndListError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	backend := newFakeMediaBackend()
+	ctrl := NewMediaController(backend, nil)
+	fakeNow := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	ctrl.now = func() time.Time { return fakeNow }
+	ctrl.mu.Lock()
+	ctrl.watcherCtx = ctx
+	ctrl.mu.Unlock()
+
+	bus := "org.mpris.MediaPlayer2.chromium.instance1"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		Title:          "Track 1",
+		PlaybackStatus: PlaybackStatusPlaying,
+	})
+	_ = ctrl.SyncNow(ctx)
+
+	// Enter transient Stopped -> graceTimer must be scheduled.
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		PlaybackStatus: PlaybackStatusStopped,
+	})
+	fakeNow = fakeNow.Add(100 * time.Millisecond)
+	_ = ctrl.SyncNow(ctx)
+
+	ctrl.mu.Lock()
+	hasTimer := ctrl.graceTimer != nil
+	ctrl.mu.Unlock()
+	if !hasTimer {
+		t.Fatalf("expected graceTimer to be scheduled during transient state")
+	}
+
+	// Player recovers before grace expiry -> graceTimer must be stopped & cleared.
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		Title:          "Track 2",
+		PlaybackStatus: PlaybackStatusPlaying,
+	})
+	fakeNow = fakeNow.Add(100 * time.Millisecond)
+	_ = ctrl.SyncNow(ctx)
+
+	ctrl.mu.Lock()
+	hasTimer = ctrl.graceTimer != nil
+	ctrl.mu.Unlock()
+	if hasTimer {
+		t.Fatalf("expected graceTimer to be stopped and cleared after player recovered")
+	}
+
+	// Enter transient again, then fail ListPlayers -> graceTimer must be stopped & cleared.
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Chrome",
+		PlaybackStatus: PlaybackStatusStopped,
+	})
+	fakeNow = fakeNow.Add(100 * time.Millisecond)
+	_ = ctrl.SyncNow(ctx)
+
+	backend.mu.Lock()
+	backend.listErr = errors.New("dbus disconnected")
+	backend.mu.Unlock()
+	_ = ctrl.SyncNow(ctx)
+
+	ctrl.mu.Lock()
+	hasTimer = ctrl.graceTimer != nil
+	ctrl.mu.Unlock()
+	if hasTimer {
+		t.Fatalf("expected graceTimer to be stopped and cleared on ListPlayers error")
+	}
+}
