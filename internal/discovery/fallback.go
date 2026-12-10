@@ -96,12 +96,12 @@ func StartUDPResponder(bindAddr string, udpPort int, hostID string, tcpPort int,
 
 	resp := DiscoverResponse{
 		Type:            "discover_resp",
-		Service:         "ubuntu-control-panel",
+		Service:         "aexdeck",
 		HostID:          hostID,
 		HostName:        resolvedHostName,
 		TCPPort:         tcpPort,
 		Protocol:        "tcp_tls",
-		ProtocolVersion: "ucp-1",
+		ProtocolVersion: "aexdeck-1",
 	}
 	respData, err := json.Marshal(resp)
 	if err != nil {

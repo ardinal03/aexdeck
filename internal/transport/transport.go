@@ -18,7 +18,7 @@ const (
 	TransportWiFi TransportType = "wifi"
 	TransportLAN  TransportType = "lan"
 
-	// MaxMessageSize is the maximum authenticated ucp-1 frame payload size (10 MiB).
+	// MaxMessageSize is the maximum authenticated aexdeck-1 frame payload size (10 MiB).
 	MaxMessageSize uint32 = 10 * 1024 * 1024
 	// PreAuthMaxMessageSize bounds unauthenticated handshake/challenge frames (64 KiB).
 	PreAuthMaxMessageSize uint32 = 64 * 1024

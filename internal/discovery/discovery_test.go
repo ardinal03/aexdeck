@@ -59,7 +59,7 @@ func TestUDPFallbackDiscovery(t *testing.T) {
 		t.Fatalf("failed to unmarshal discovery response: %v", err)
 	}
 
-	if resp.Type != "discover_resp" || resp.Service != "ubuntu-control-panel" || resp.HostID != hostID || resp.HostName != "Ubuntu Control Panel Development" || resp.TCPPort != tcpPort {
+	if resp.Type != "discover_resp" || resp.Service != "aexdeck" || resp.HostID != hostID || resp.HostName != "Ubuntu Control Panel Development" || resp.TCPPort != tcpPort || resp.ProtocolVersion != "aexdeck-1" {
 		t.Fatalf("unexpected discovery response: %+v", resp)
 	}
 }
@@ -78,14 +78,14 @@ func TestIsValidDiscoveryTCPPort(t *testing.T) {
 }
 
 func TestSendConnectRequestAndSigningPayload(t *testing.T) {
-	payload := ConnectRequestSigningPayload("ucp-1", "host-abc", "dev-xyz", 18443, 1700000000)
-	want := "ucp-1\nconnect_req\nhost-abc\ndev-xyz\n18443\n1700000000"
+	payload := ConnectRequestSigningPayload("aexdeck-1", "host-abc", "dev-xyz", 18443, 1700000000)
+	want := "aexdeck-1\nconnect_req\nhost-abc\ndev-xyz\n18443\n1700000000"
 	if string(payload) != want {
 		t.Fatalf("unexpected signing payload: got %q want %q", string(payload), want)
 	}
 
-	payloadWithIP := ConnectRequestSigningPayload("ucp-1", "host-abc", "dev-xyz", 18443, 1700000000, "192.168.1.42")
-	wantWithIP := "ucp-1\nconnect_req\nhost-abc\ndev-xyz\n18443\n1700000000\n192.168.1.42"
+	payloadWithIP := ConnectRequestSigningPayload("aexdeck-1", "host-abc", "dev-xyz", 18443, 1700000000, "192.168.1.42")
+	wantWithIP := "aexdeck-1\nconnect_req\nhost-abc\ndev-xyz\n18443\n1700000000\n192.168.1.42"
 	if string(payloadWithIP) != wantWithIP {
 		t.Fatalf("unexpected host_ip signing payload: got %q want %q", string(payloadWithIP), wantWithIP)
 	}
@@ -99,7 +99,7 @@ func TestSendConnectRequestAndSigningPayload(t *testing.T) {
 
 	req := ConnectRequest{
 		Type:            "connect_req",
-		ProtocolVersion: "ucp-1",
+		ProtocolVersion: "aexdeck-1",
 		HostID:          "host-abc",
 		HostName:        "Ubuntu Control Panel",
 		TargetDeviceID:  "dev-xyz",

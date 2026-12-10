@@ -92,7 +92,7 @@ class NsdDiscoveryDataSource @Inject constructor(
       override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
 
       override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-        if (!serviceInfo.serviceType.contains("_ubuntu-control")) return
+        if (!serviceInfo.serviceType.contains("_aexdeck")) return
         synchronized(resolveLock) {
           if (stopped) return
           val key = "${serviceInfo.serviceType}|${serviceInfo.serviceName}"
@@ -124,6 +124,6 @@ class NsdDiscoveryDataSource @Inject constructor(
   }
 
   private companion object {
-    const val SERVICE_TYPE = "_ubuntu-control._tcp."
+    const val SERVICE_TYPE = "_aexdeck._tcp."
   }
 }

@@ -23,7 +23,7 @@ class NsdDiscoveryDataSourceTest {
     val inetAddr = mockk<InetAddress>()
     every { inetAddr.hostAddress } returns ip
     val info = mockk<NsdServiceInfo>(relaxed = true)
-    every { info.serviceType } returns "_ubuntu-control._tcp."
+    every { info.serviceType } returns "_aexdeck._tcp."
     every { info.serviceName } returns name
     every { info.host } returns inetAddr
     every { info.port } returns port

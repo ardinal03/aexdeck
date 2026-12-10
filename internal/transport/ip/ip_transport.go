@@ -167,7 +167,7 @@ func (d *IPDialer) DialContext(ctx context.Context, address string) (transport.C
 			config.MinVersion = tls.VersionTLS12
 		}
 		// Self-signed local peer certs provide transport confidentiality;
-		// peer identity is cryptographically enforced by ucp-1 Ed25519 mutual auth.
+		// peer identity is cryptographically enforced by aexdeck-1 Ed25519 mutual auth.
 		if config.RootCAs == nil && config.VerifyPeerCertificate == nil {
 			config.InsecureSkipVerify = true
 		}

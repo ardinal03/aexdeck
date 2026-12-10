@@ -28,7 +28,7 @@ class UcpProtocolTest {
       publicKeyBase64 = pubB64,
       timestamp = 1_700_000_000L,
     )
-    val expectedCanonical = "ucp-1\n$deviceId\nHuawei P40\n$pubB64\n1700000000"
+    val expectedCanonical = "aexdeck-1\n$deviceId\nHuawei P40\n$pubB64\n1700000000"
     assertEquals(expectedCanonical, String(payload, Charsets.UTF_8))
 
     val sig = Ed25519Crypto.sign(seed, payload)
@@ -147,7 +147,7 @@ class UcpProtocolTest {
       timestamp = ts,
     )
     assertEquals(
-      "ucp-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000",
+      "aexdeck-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000",
       String(signPayload, Charsets.UTF_8),
     )
 
@@ -155,7 +155,7 @@ class UcpProtocolTest {
     val wireJson = """
       {
         "type": "connect_req",
-        "protocol_version": "ucp-1",
+        "protocol_version": "aexdeck-1",
         "host_id": "$hostId",
         "host_name": "Ubuntu Control Panel",
         "target_device_id": "$targetDeviceId",
@@ -167,7 +167,7 @@ class UcpProtocolTest {
 
     val parsed = UcpProtocol.parseConnectRequest(wireJson)
     assertTrue(parsed != null)
-    assertEquals("ucp-1", parsed!!.protocolVersion)
+    assertEquals("aexdeck-1", parsed!!.protocolVersion)
     assertEquals(hostId, parsed.hostId)
     assertEquals(targetDeviceId, parsed.targetDeviceId)
     assertEquals(18443, parsed.tcpPort)
@@ -190,14 +190,14 @@ class UcpProtocolTest {
       hostIp = hostIp,
     )
     assertEquals(
-      "ucp-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000\n192.168.1.42",
+      "aexdeck-1\nconnect_req\n$hostId\n$targetDeviceId\n18443\n1700000000\n192.168.1.42",
       String(ipBoundPayload, Charsets.UTF_8),
     )
     val ipBoundSigB64 = Ed25519Crypto.encodeBase64(Ed25519Crypto.sign(hostSeed, ipBoundPayload))
     val ipBoundWireJson = """
       {
         "type": "connect_req",
-        "protocol_version": "ucp-1",
+        "protocol_version": "aexdeck-1",
         "host_id": "$hostId",
         "host_name": "Ubuntu Control Panel",
         "target_device_id": "$targetDeviceId",
@@ -543,7 +543,7 @@ class UcpProtocolTest {
     assertFalse(UcpProtocol.isValidChallengeHex("a".repeat(63)))
     assertFalse(UcpProtocol.isValidChallengeHex("a".repeat(65)))
     assertFalse(UcpProtocol.isValidChallengeHex("z".repeat(64)))
-    assertFalse(UcpProtocol.isValidChallengeHex("ucp-1\n" + "a".repeat(58)))
+    assertFalse(UcpProtocol.isValidChallengeHex("aexdeck-1\n" + "a".repeat(54)))
   }
 
   @Test

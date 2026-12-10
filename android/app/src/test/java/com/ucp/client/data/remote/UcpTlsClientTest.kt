@@ -166,7 +166,7 @@ class UcpTlsClientTest {
       validHex.dropLast(1), // 63 chars
       validHex + "a", // 65 chars
       "g".repeat(64), // non-hex character
-      "ucp-1\nconnect_req\nhost\ndev\n8443\n1700000000\n192.168.1.5".padEnd(64, 'a'), // newline oracle payload
+      "aexdeck-1\nconnect_req\nhost\ndev\n8443\n1700000000\n192.168.1.5".padEnd(64, 'a'), // newline oracle payload
       " ".repeat(64),
     )
     for (bad in invalidChallenges) {
