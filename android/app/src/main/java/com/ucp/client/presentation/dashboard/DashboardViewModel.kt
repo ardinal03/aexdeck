@@ -143,7 +143,9 @@ class DashboardViewModel @Inject constructor(
 
   private var volumeDispatchJob: Job? = null
   private var volumeSettleJob: Job? = null
+  private var volumeRefreshJob: Job? = null
   private var muteToggleJob: Job? = null
+  private var micMuteJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
@@ -559,19 +561,27 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun toggleMicMute() {
-    viewModelScope.launch {
-      val res = toggleMicMuteUseCase()
-      if (res.success) {
-        val muted = audioRepository.audioState.value.micMuted
-        bannerController.show(
-          message = if (muted) "Microphone muted" else "Microphone unmuted",
-          severity = BannerSeverity.SUCCESS,
-        )
-      } else {
-        bannerController.show(
-          message = res.error.ifBlank { "Unable to toggle microphone mute" },
-          severity = BannerSeverity.ERROR,
-        )
+    if (micMuteJob?.isActive == true) return
+    micMuteJob = viewModelScope.launch {
+      try {
+        val res = toggleMicMuteUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          val muted = audioRepository.audioState.value.micMuted
+          bannerController.show(
+            message = if (muted) "Microphone muted" else "Microphone unmuted",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Unable to toggle microphone mute" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (micMuteJob === coroutineContext[Job]) {
+          micMuteJob = null
+        }
       }
     }
   }
@@ -815,11 +825,18 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun refreshVolume() {
-    viewModelScope.launch {
-      val res = refreshVolumeUseCase()
-      if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
-        _uiState.update {
-          it.copy(volumeState = it.volumeState.copy(available = false, synced = true))
+    if (volumeRefreshJob?.isActive == true) return
+    volumeRefreshJob = viewModelScope.launch {
+      try {
+        val res = refreshVolumeUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          _uiState.update {
+            it.copy(volumeState = it.volumeState.copy(available = false, synced = true))
+          }
+        }
+      } finally {
+        if (volumeRefreshJob === coroutineContext[Job]) {
+          volumeRefreshJob = null
         }
       }
     }
@@ -1176,6 +1193,7 @@ class DashboardViewModel @Inject constructor(
     if (volumeDispatchJob?.isActive == true) return
     volumeDispatchJob = viewModelScope.launch {
       var lastDispatchFailed = false
+      var lastDispatchError = ""
       while (true) {
         // If a previous dispatch happened within the minimum pace interval and the user is still
         // dragging, wait only for the remaining pace window (waking immediately on release).
@@ -1200,6 +1218,7 @@ class DashboardViewModel @Inject constructor(
 
         if (target == lastConfirmedVolume) {
           lastDispatchFailed = false
+          lastDispatchError = ""
           continue
         }
 
@@ -1213,6 +1232,7 @@ class DashboardViewModel @Inject constructor(
         if (res.success) {
           lastConfirmedVolume = target
           lastDispatchFailed = false
+          lastDispatchError = ""
           val remote = macroRepository.volumeState.value
           if (res.output.isNotBlank() && remote.synced && remote.displayVolume == target) {
             _uiState.update { current ->
@@ -1230,6 +1250,7 @@ class DashboardViewModel @Inject constructor(
           }
         } else {
           lastDispatchFailed = true
+          lastDispatchError = res.error
         }
       }
 
@@ -1237,6 +1258,12 @@ class DashboardViewModel @Inject constructor(
         if (lastDispatchFailed) {
           isVolumeInteractionLocked = false
           _uiState.update { it.copy(isDraggingVolume = false) }
+          if (_uiState.value.connectionState is ConnectionState.Connected) {
+            bannerController.show(
+              message = lastDispatchError.ifBlank { "Failed to update volume" },
+              severity = BannerSeverity.ERROR,
+            )
+          }
           refreshVolume()
         } else {
           scheduleVolumeSettle(interactionGeneration)
@@ -1275,8 +1302,12 @@ class DashboardViewModel @Inject constructor(
     volumeDispatchJob = null
     volumeSettleJob?.cancel()
     volumeSettleJob = null
+    volumeRefreshJob?.cancel()
+    volumeRefreshJob = null
     muteToggleJob?.cancel()
     muteToggleJob = null
+    micMuteJob?.cancel()
+    micMuteJob = null
     paceGateJob?.cancel()
     paceGateJob = null
     wakeDispatchWait?.cancel()

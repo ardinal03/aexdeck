@@ -151,6 +151,7 @@ fun AudioScreen(
                 )
                 MicrophoneSection(
                   audioState = state.audioState,
+                  isRefreshing = state.isRefreshing,
                   switchingSourceName = state.switchingSourceName,
                   onToggleMicMute = viewModel::toggleMicMute,
                   onMicVolumeChange = viewModel::onMicVolumeChange,
@@ -179,6 +180,7 @@ fun AudioScreen(
                 AppMixerSection(
                   streams = state.audioState.appStreams,
                   sinks = state.audioState.sinks,
+                  movingStreamIds = state.movingStreamIds,
                   onAppVolumeChange = viewModel::onAppVolumeChange,
                   onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
                   onToggleAppMute = viewModel::toggleAppMute,
@@ -210,6 +212,7 @@ fun AudioScreen(
               )
               MicrophoneSection(
                 audioState = state.audioState,
+                isRefreshing = state.isRefreshing,
                 switchingSourceName = state.switchingSourceName,
                 onToggleMicMute = viewModel::toggleMicMute,
                 onMicVolumeChange = viewModel::onMicVolumeChange,
@@ -219,6 +222,7 @@ fun AudioScreen(
               AppMixerSection(
                 streams = state.audioState.appStreams,
                 sinks = state.audioState.sinks,
+                movingStreamIds = state.movingStreamIds,
                 onAppVolumeChange = viewModel::onAppVolumeChange,
                 onAppVolumeFinished = viewModel::onAppVolumeChangeFinished,
                 onToggleAppMute = viewModel::toggleAppMute,
@@ -389,8 +393,13 @@ private fun OutputSection(
     }
 
     if (!hasOutput) {
+      val emptyText = when {
+        state.isRefreshing || (!state.audioState.synced && !state.volumeState.synced) -> "Syncing audio..."
+        !state.audioState.available && !state.volumeState.available -> "Audio service unavailable"
+        else -> "No audio output devices found"
+      }
       Text(
-        text = "No audio output devices found",
+        text = emptyText,
         style = MaterialTheme.typography.bodySmall,
         color = UcpColors.TextSecondary,
       )
@@ -513,6 +522,7 @@ private fun OutputSection(
 @Composable
 private fun MicrophoneSection(
   audioState: AudioState,
+  isRefreshing: Boolean,
   switchingSourceName: String?,
   onToggleMicMute: () -> Unit,
   onMicVolumeChange: (Int) -> Unit,
@@ -593,8 +603,13 @@ private fun MicrophoneSection(
     }
 
     if (!audioState.micAvailable) {
+      val emptyText = when {
+        isRefreshing || !audioState.synced -> "Syncing audio..."
+        !audioState.available -> "Audio service unavailable"
+        else -> "No microphone detected"
+      }
       Text(
-        text = "No microphone detected",
+        text = emptyText,
         style = MaterialTheme.typography.bodySmall,
         color = UcpColors.TextSecondary,
       )
@@ -712,6 +727,7 @@ private fun MicrophoneSection(
 private fun AppMixerSection(
   streams: List<AudioAppStream>,
   sinks: List<AudioSink>,
+  movingStreamIds: Set<Int>,
   onAppVolumeChange: (AudioAppStream, Int) -> Unit,
   onAppVolumeFinished: (AudioAppStream, Int) -> Unit,
   onToggleAppMute: (AudioAppStream) -> Unit,
@@ -773,6 +789,7 @@ private fun AppMixerSection(
           AppStreamCard(
             stream = stream,
             sinks = sinks,
+            isMoving = stream.id in movingStreamIds,
             onVolumeChange = { pct -> onAppVolumeChange(stream, pct) },
             onVolumeFinished = { pct -> onAppVolumeFinished(stream, pct) },
             onToggleMute = { onToggleAppMute(stream) },
@@ -788,6 +805,7 @@ private fun AppMixerSection(
 private fun AppStreamCard(
   stream: AudioAppStream,
   sinks: List<AudioSink>,
+  isMoving: Boolean,
   onVolumeChange: (Int) -> Unit,
   onVolumeFinished: (Int) -> Unit,
   onToggleMute: () -> Unit,
@@ -803,8 +821,8 @@ private fun AppStreamCard(
   )
   var sinkMenuExpanded by remember(stream.id) { mutableStateOf(false) }
 
-  LaunchedEffect(sinks.size) {
-    if (sinks.size <= 1) sinkMenuExpanded = false
+  LaunchedEffect(sinks.size, isMoving) {
+    if (sinks.size <= 1 || isMoving) sinkMenuExpanded = false
   }
 
   val effective = sliderState.displayValue
@@ -852,7 +870,7 @@ private fun AppStreamCard(
               .clip(RoundedCornerShape(9.dp))
               .background(UcpColors.SlateSurface)
               .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(9.dp))
-              .clickable { sinkMenuExpanded = true }
+              .clickable(enabled = !isMoving) { sinkMenuExpanded = true }
               .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -871,12 +889,20 @@ private fun AppStreamCard(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f, fill = false),
             )
-            Icon(
-              imageVector = Icons.Rounded.KeyboardArrowDown,
-              contentDescription = "Route app output",
-              tint = UcpColors.TextMuted,
-              modifier = Modifier.size(14.dp),
-            )
+            if (isMoving) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.6.dp,
+                color = UcpColors.AccentSky,
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Route app output",
+                tint = UcpColors.TextMuted,
+                modifier = Modifier.size(14.dp),
+              )
+            }
           }
 
           DropdownMenu(

@@ -72,6 +72,14 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 	clamped := clampVolume(requested)
 
 	c.mu.Lock()
+	if c.backend == nil {
+		unavail, changed, cb := c.markUnavailableLocked()
+		c.mu.Unlock()
+		if changed && cb != nil {
+			cb(unavail)
+		}
+		return unavail, fmt.Errorf("audio service unavailable")
+	}
 	var (
 		curVol   int
 		curMuted bool
@@ -169,11 +177,17 @@ func (c *VolumeController) SetVolume(ctx context.Context, requested int) (transp
 
 func (c *VolumeController) SetMute(ctx context.Context, targetMuted bool) (transport.VolumeStatePayload, error) {
 	c.mu.Lock()
+	if c.backend == nil {
+		unavail, changed, cb := c.markUnavailableLocked()
+		c.mu.Unlock()
+		if changed && cb != nil {
+			cb(unavail)
+		}
+		return unavail, fmt.Errorf("audio service unavailable")
+	}
 	curVol, curMuted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
-		unavail := c.unavailableStateLocked()
-		changed := c.markPublishedLocked(unavail)
-		cb := c.onChange
+		unavail, changed, cb := c.markUnavailableLocked()
 		c.mu.Unlock()
 		if changed && cb != nil {
 			cb(unavail)
@@ -204,11 +218,17 @@ func (c *VolumeController) SetMute(ctx context.Context, targetMuted bool) (trans
 
 func (c *VolumeController) ToggleMute(ctx context.Context) (transport.VolumeStatePayload, error) {
 	c.mu.Lock()
+	if c.backend == nil {
+		unavail, changed, cb := c.markUnavailableLocked()
+		c.mu.Unlock()
+		if changed && cb != nil {
+			cb(unavail)
+		}
+		return unavail, fmt.Errorf("audio service unavailable")
+	}
 	curVol, curMuted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
-		unavail := c.unavailableStateLocked()
-		changed := c.markPublishedLocked(unavail)
-		cb := c.onChange
+		unavail, changed, cb := c.markUnavailableLocked()
 		c.mu.Unlock()
 		if changed && cb != nil {
 			cb(unavail)
@@ -310,6 +330,9 @@ func (c *VolumeController) SyncNow(ctx context.Context) transport.VolumeStatePay
 // StartWatcher subscribes to external Ubuntu audio changes (keyboard keys, system tray,
 // other apps, output device switches) and broadcasts synchronized volume_state snapshots.
 func (c *VolumeController) StartWatcher(ctx context.Context) {
+	if c.backend == nil {
+		return
+	}
 	go func() {
 		triggerCh := make(chan struct{}, 1)
 		requestSync := func() {
@@ -381,6 +404,10 @@ func (c *VolumeController) StartWatcher(ctx context.Context) {
 }
 
 func (c *VolumeController) readStateLocked(ctx context.Context) (transport.VolumeStatePayload, error) {
+	if c.backend == nil {
+		c.hasCachedState = false
+		return transport.VolumeStatePayload{}, fmt.Errorf("volume backend unavailable")
+	}
 	vol, muted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
 		c.hasCachedState = false
@@ -603,6 +630,14 @@ func (p *PactlBackend) SetMute(ctx context.Context, muted bool) error {
 	return nil
 }
 
+func isMasterVolumePactlEvent(line string) bool {
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "on sink-input") {
+		return false
+	}
+	return strings.Contains(lower, "on sink") || strings.Contains(lower, "on server")
+}
+
 func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -617,9 +652,9 @@ func (p *PactlBackend) Subscribe(ctx context.Context, onEvent func()) error {
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	for scanner.Scan() {
-		line := strings.ToLower(scanner.Text())
-		// React to sink changes (volume/mute) and server changes (default output device switch).
-		if strings.Contains(line, "on sink") || strings.Contains(line, "on server") {
+		// React to sink changes (volume/mute) and server changes (default output device switch),
+		// ignoring per-app sink-input events handled by AudioController.
+		if isMasterVolumePactlEvent(scanner.Text()) {
 			onEvent()
 		}
 	}

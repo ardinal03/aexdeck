@@ -24,6 +24,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -390,5 +391,66 @@ class AudioViewModelTest {
     advanceUntilIdle()
     assertEquals(60, vm.uiState.value.audioState.micVolume)
     assertEquals(50, vm.uiState.value.audioState.appStreams.first { it.id == 100 }.volume)
+  }
+
+  @Test
+  fun doubleTapMuteAndMoveAppAreDeduplicatedAndZeroVolumeStreamUnmutes() = runTest(testDispatcher) {
+    coEvery { macroRepo.toggleMute() } coAnswers {
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { audioRepo.toggleMicMute() } coAnswers {
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { audioRepo.setAppMute(100, false) } coAnswers {
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { audioRepo.moveAppSink(100, "buds_sink") } coAnswers {
+      delay(100)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Double-tap output mute and mic mute while in-flight must each dispatch once.
+    vm.toggleOutputMute()
+    vm.toggleOutputMute()
+    vm.toggleMicMute()
+    vm.toggleMicMute()
+
+    // Stream at 0% (even with muted=false) is effectively muted -> toggleAppMute sends muted=false.
+    val zeroStream = chromeStream.copy(volume = 0, muted = false)
+    vm.toggleAppMute(zeroStream)
+    vm.toggleAppMute(zeroStream)
+
+    // moveAppToSink tracks movingStreamIds and deduplicates concurrent taps.
+    vm.moveAppToSink(chromeStream, budsSink)
+    assertTrue(100 in vm.uiState.value.movingStreamIds)
+    vm.moveAppToSink(chromeStream, budsSink)
+
+    advanceUntilIdle()
+
+    assertFalse(100 in vm.uiState.value.movingStreamIds)
+    coVerify(exactly = 1) { macroRepo.toggleMute() }
+    coVerify(exactly = 1) { audioRepo.toggleMicMute() }
+    coVerify(exactly = 1) { audioRepo.setAppMute(100, false) }
+    coVerify(exactly = 1) { audioRepo.moveAppSink(100, "buds_sink") }
+  }
+
+  @Test
+  fun refreshShowsErrorBannerWhenVolumeRefreshFails() = runTest(testDispatcher) {
+    coEvery { macroRepo.refreshVolume() } returns MacroResult(success = false, error = "volume rpc failed")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.refresh()
+    runCurrent()
+
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+    assertEquals("volume rpc failed", vm.uiState.value.banner?.message)
   }
 }

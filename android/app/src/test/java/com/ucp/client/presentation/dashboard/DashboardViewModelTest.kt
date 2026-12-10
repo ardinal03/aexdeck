@@ -1244,4 +1244,47 @@ class DashboardViewModelTest {
     assertFalse(vm.uiState.value.notificationsEnabled)
     coVerify(exactly = 1) { preferencesRepo.setNotificationsEnabled(false) }
   }
+
+  @Test
+  fun volumeDragFailureShowsErrorBannerAndDeduplicatesRefreshAndMicMute() = runTest(testDispatcher) {
+    var refreshCalls = 0
+    var micMuteCalls = 0
+    coEvery { macroRepo.setVolume(any()) } returns MacroResult(success = false, error = "sink offline")
+    coEvery { macroRepo.refreshVolume() } coAnswers {
+      refreshCalls++
+      delay(100)
+      MacroResult(success = true)
+    }
+    coEvery { audioRepo.toggleMicMute() } coAnswers {
+      micMuteCalls++
+      delay(100)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    refreshCalls = 0
+    micMuteCalls = 0
+
+    // Dragging volume when RPC fails must show error banner after release while connected.
+    vm.onVolumeSliderChange(40)
+    vm.onVolumeSliderChangeFinished()
+    runCurrent()
+
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
+    assertEquals("sink offline", vm.uiState.value.banner?.message)
+
+    // Calling refreshVolume again while already in-flight must be deduplicated.
+    vm.refreshVolume()
+    vm.refreshVolume()
+
+    // Double-tapping toggleMicMute while in-flight must dispatch only once.
+    vm.toggleMicMute()
+    vm.toggleMicMute()
+
+    advanceUntilIdle()
+
+    assertEquals(1, micMuteCalls)
+    assertEquals(1, refreshCalls)
+  }
 }
