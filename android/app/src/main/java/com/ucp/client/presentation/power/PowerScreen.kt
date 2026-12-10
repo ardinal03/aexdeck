@@ -1324,12 +1324,15 @@ private fun ResourceProgressRow(
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Text(
         text = label,
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
         color = UcpColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
       )
       Text(
         text = detail,
