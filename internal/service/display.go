@@ -124,6 +124,7 @@ type DisplayController struct {
 	onChange           func(transport.DisplayStatePayload)
 	synced             bool
 	mutationSeq        uint64
+	nightLightMutSeq   uint64
 	displayMutSeq      map[string]uint64
 	currentState       transport.DisplayStatePayload
 	lastPublished      *transport.DisplayStatePayload
@@ -209,13 +210,9 @@ func (c *DisplayController) Refresh(ctx context.Context) transport.DisplayStateP
 			return state
 		case <-ctx.Done():
 			c.mu.Lock()
-			if c.synced {
-				state := cloneDisplayState(c.currentState)
-				c.mu.Unlock()
-				return state
-			}
+			state := cloneDisplayState(c.currentState)
 			c.mu.Unlock()
-			return c.syncState(ctx, false)
+			return state
 		}
 	}
 	doneCh := make(chan struct{})
@@ -453,6 +450,9 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 					nextState.Displays[i].Brightness = newerBrightness
 				}
 			}
+		}
+		if c.nightLightMutSeq > startSeq {
+			nextState.NightLight = c.currentState.NightLight
 		}
 	}
 	c.currentState = cloneDisplayState(nextState)
@@ -744,6 +744,7 @@ func (c *DisplayController) SetNightLight(
 	c.SyncFast(ctx)
 	c.mu.Lock()
 	c.mutationSeq++
+	c.nightLightMutSeq = c.mutationSeq
 	if enabled != nil {
 		c.currentState.NightLight.Enabled = *enabled
 		if *enabled {

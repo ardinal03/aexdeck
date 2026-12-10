@@ -712,3 +712,105 @@ func TestDisplaySanitizeNightLightScheduleAndRollback(t *testing.T) {
 		t.Fatalf("expected override file rolled back on SetNightLightSchedule failure")
 	}
 }
+
+func TestDisplayRefreshCanceledWaiterDoesNotPoisonUnsyncedState(t *testing.T) {
+	sys := &fakeDisplaySystemBackend{
+		nightLight: NightLightSnapshot{Supported: true, Enabled: false, Temperature: 4000},
+	}
+	ctrl := NewDisplayController(sys, nil, t.TempDir(), nil)
+
+	// Simulate an in-flight initial refresh while controller is not yet synced.
+	inFlight := make(chan struct{})
+	ctrl.refreshMu.Lock()
+	ctrl.refreshInFlight = inFlight
+	ctrl.refreshMu.Unlock()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_ = ctrl.Refresh(canceledCtx)
+
+	ctrl.mu.Lock()
+	wasSynced := ctrl.synced
+	ctrl.mu.Unlock()
+	if wasSynced {
+		t.Fatalf("expected canceled coalesced Refresh waiter not to poison synced state")
+	}
+
+	ctrl.refreshMu.Lock()
+	ctrl.refreshInFlight = nil
+	close(inFlight)
+	ctrl.refreshMu.Unlock()
+}
+
+func TestDisplaySyncStatePreservesNewerNightLightMutation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	sys := &fakeDisplaySystemBackend{
+		nightLight: NightLightSnapshot{Supported: true, Enabled: false, Temperature: 4000},
+		monitors: []MonitorDescriptor{
+			{Connector: "DP-1", DisplayName: "Monitor", Active: true, IsBuiltin: false},
+		},
+	}
+	ext := &blockingExternalBackend{
+		started: started,
+		release: release,
+	}
+	ctrl := NewDisplayController(sys, ext, t.TempDir(), nil)
+
+	// Initial warm Refresh so prevExternal is populated (SyncFast won't re-probe external).
+	_ = ctrl.Refresh(context.Background())
+
+	// Enable blocking on the next DetectExternal call, then start a slow Refresh.
+	ext.enableBlock()
+	refreshDone := make(chan transport.DisplayStatePayload, 1)
+	go func() {
+		refreshDone <- ctrl.Refresh(context.Background())
+	}()
+	<-started
+
+	// While slow Refresh is in flight, enable Night Light and change temperature.
+	enable := true
+	temp := 3200
+	if _, err := ctrl.SetNightLight(context.Background(), &enable, &temp); err != nil {
+		t.Fatalf("SetNightLight failed: %v", err)
+	}
+
+	// Release the stale Refresh; it must NOT overwrite the newer Night Light state.
+	close(release)
+	finalState := <-refreshDone
+	if !finalState.NightLight.Enabled || finalState.NightLight.Temperature != 3200 {
+		t.Fatalf("expected newer Night Light mutation preserved over stale Refresh, got %+v", finalState.NightLight)
+	}
+}
+
+type blockingExternalBackend struct {
+	mu      sync.Mutex
+	block   bool
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingExternalBackend) enableBlock() {
+	b.mu.Lock()
+	b.block = true
+	b.mu.Unlock()
+}
+
+func (b *blockingExternalBackend) DetectExternal(_ context.Context, _ []MonitorDescriptor) ([]transport.DisplayInfoPayload, error) {
+	b.mu.Lock()
+	shouldBlock := b.block
+	b.mu.Unlock()
+	if shouldBlock {
+		b.once.Do(func() { close(b.started) })
+		<-b.release
+	}
+	return []transport.DisplayInfoPayload{
+		{ID: "ext:DP-1", Name: "Monitor", Connector: "DP-1", Available: true, Brightness: 70, Backend: "ddc"},
+	}, nil
+}
+
+func (b *blockingExternalBackend) SetExternalBrightness(_ context.Context, _ string, _ int) error {
+	return nil
+}

@@ -302,6 +302,9 @@ func (b *DBusDisplayBackend) getGsdPowerBacklight(ctx context.Context) (BuiltinB
 	obj := conn.Object(gsdPowerBus, gsdPowerPath)
 	var v dbus.Variant
 	if err := obj.CallWithContext(ctx, dbusPropsIface+".Get", 0, gsdPowerScreenIface, "Brightness").Store(&v); err != nil {
+		if !conn.Connected() {
+			b.resetConn(conn)
+		}
 		return BuiltinBacklightSnapshot{}, err
 	}
 	val, ok := variantInt64(v)
@@ -333,6 +336,9 @@ func (b *DBusDisplayBackend) setGsdPowerBrightness(ctx context.Context, percent 
 		"Brightness",
 		dbus.MakeVariant(int32(percent)),
 	)
+	if call.Err != nil && !conn.Connected() {
+		b.resetConn(conn)
+	}
 	return call.Err
 }
 
@@ -433,28 +439,41 @@ func (b *DBusDisplayBackend) GetNightLight(ctx context.Context) (NightLightSnaps
 	}
 
 	// Check Mutter NightLightSupported and SettingsDaemon.Color properties.
+	mutterUnsupported := false
 	if conn, err := b.getConn(); err == nil {
 		mutterObj := conn.Object(mutterDisplayBus, mutterDisplayPath)
 		var supportedVar dbus.Variant
 		if err := mutterObj.CallWithContext(ctx, dbusPropsIface+".Get", 0, mutterDisplayIface, "NightLightSupported").Store(&supportedVar); err == nil {
-			snap.Supported = variantBool(supportedVar)
+			supported := variantBool(supportedVar)
+			snap.Supported = supported
+			if !supported {
+				mutterUnsupported = true
+			}
+		} else if !conn.Connected() {
+			b.resetConn(conn)
 		}
 
 		colorObj := conn.Object(gsdColorBus, gsdColorPath)
 		var colorProps map[string]dbus.Variant
 		if err := colorObj.CallWithContext(ctx, dbusPropsIface+".GetAll", 0, gsdColorIface).Store(&colorProps); err == nil {
-			snap.Supported = true
+			if !mutterUnsupported {
+				snap.Supported = true
+			}
 			snap.Active = variantBool(colorProps["NightLightActive"])
 			if t, ok := variantInt64(colorProps["Temperature"]); ok && t > 0 {
 				snap.Temperature = int(t)
 			}
+		} else if !conn.Connected() {
+			b.resetConn(conn)
 		}
 	}
 
 	// Read gsettings keys for enabled, configured target temperature, and schedule.
 	if enabled, err := gsettingsGetBool(ctx, gsettingsColorSchema, "night-light-enabled"); err == nil {
 		snap.Enabled = enabled
-		snap.Supported = true
+		if !mutterUnsupported {
+			snap.Supported = true
+		}
 	}
 	if temp, err := gsettingsGetUint(ctx, gsettingsColorSchema, "night-light-temperature"); err == nil && temp > 0 {
 		snap.Temperature = temp
@@ -523,6 +542,9 @@ func (b *DBusDisplayBackend) ClearNightLightDisabledUntilTomorrow(ctx context.Co
 		"DisabledUntilTomorrow",
 		dbus.MakeVariant(false),
 	)
+	if call.Err != nil && !conn.Connected() {
+		b.resetConn(conn)
+	}
 	return call.Err
 }
 

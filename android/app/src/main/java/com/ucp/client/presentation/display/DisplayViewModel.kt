@@ -17,6 +17,7 @@ import com.ucp.client.presentation.common.InAppBanner
 import com.ucp.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,7 @@ data class DisplayUiState(
   val displayState: DisplayState = DisplayState(),
   val linkDisplays: Boolean = true,
   val isRefreshing: Boolean = false,
+  val isTogglingNightLight: Boolean = false,
   val statusMessage: String = "",
   val banner: InAppBanner? = null,
 )
@@ -91,6 +93,8 @@ class DisplayViewModel @Inject constructor(
   private val brightnessSettleMs = mutableMapOf<String, Long>()
   private val settleJobs = mutableMapOf<String, Job>()
 
+  private var refreshJob: Job? = null
+  private var nightLightToggleJob: Job? = null
   private var nightLightTempJob: Job? = null
   private var nightLightTempWakeSignal: CompletableDeferred<Unit>? = null
   private var pendingNightLightTemp: Int? = null
@@ -119,36 +123,51 @@ class DisplayViewModel @Inject constructor(
     }
 
     viewModelScope.launch {
+      var wasConnected = false
       connectionRepository.connectionState.collect { state ->
-        if (state !is ConnectionState.Connected) {
+        if (state is ConnectionState.Connected) {
+          if (!wasConnected) {
+            wasConnected = true
+            refresh()
+          }
+        } else {
+          wasConnected = false
           cancelAllPendingInteractions()
+          refreshJob?.cancel()
+          refreshJob = null
+          _uiState.update { it.copy(isRefreshing = false) }
         }
       }
     }
-
-    refresh()
   }
 
   fun refresh() {
-    if (_uiState.value.isRefreshing) return
-    viewModelScope.launch {
+    if (_uiState.value.isRefreshing || refreshJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshing = true) }
       bannerController.dismiss()
       try {
         val res = refreshDisplayStateUseCase()
-        if (!res.success) {
+        if (!res.success && connectionRepository.connectionState.value is ConnectionState.Connected) {
           bannerController.show(
             message = res.error.ifBlank { "Failed to refresh displays" },
             severity = BannerSeverity.ERROR,
           )
         }
       } finally {
-        _uiState.update { current -> current.copy(isRefreshing = false) }
+        if (refreshJob === coroutineContext[Job]) {
+          refreshJob = null
+          _uiState.update { current -> current.copy(isRefreshing = false) }
+        }
       }
     }
+    refreshJob = job
+    job.start()
   }
 
   fun toggleLinkDisplays(enabled: Boolean) {
+    cancelBrightnessJobs()
+    lastSentBrightness.clear()
     _uiState.update { it.copy(linkDisplays = enabled) }
     viewModelScope.launch {
       setLinkDisplaysUseCase(enabled)
@@ -156,8 +175,10 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun applyPreset(percent: Int) {
+    if (_uiState.value.displayState.controllableDisplays.isEmpty()) return
     val clamped = percent.coerceIn(0, 100)
     cancelBrightnessJobs()
+    lastSentBrightness.remove(TARGET_ALL)
     brightnessInteractionGen[TARGET_ALL] = (brightnessInteractionGen[TARGET_ALL] ?: 0L) + 1L
     optimisticallySetAllBrightness(clamped)
     activeBrightnessLocks.add(TARGET_ALL)
@@ -229,9 +250,11 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun toggleNightLight(enabled: Boolean) {
+    if (nightLightToggleJob?.isActive == true) return
     bannerController.dismiss()
     _uiState.update { current ->
       current.copy(
+        isTogglingNightLight = true,
         displayState = current.displayState.copy(
           nightLight = current.displayState.nightLight.copy(
             enabled = enabled,
@@ -240,18 +263,33 @@ class DisplayViewModel @Inject constructor(
         ),
       )
     }
-    viewModelScope.launch {
-      val res = setNightLightUseCase(enabled = enabled)
-      if (!res.success) {
-        _uiState.update {
-          it.copy(displayState = displayRepository.displayState.value)
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val res = setNightLightUseCase(enabled = enabled)
+        if (!res.success) {
+          _uiState.update { current ->
+            val remote = displayRepository.displayState.value
+            val merged = mergeRemoteDisplayState(current.displayState, remote)
+            current.copy(
+              displayState = current.displayState.copy(nightLight = merged.nightLight),
+            )
+          }
+          if (connectionRepository.connectionState.value is ConnectionState.Connected) {
+            bannerController.show(
+              message = res.error.ifBlank { "Failed to toggle Night Light" },
+              severity = BannerSeverity.ERROR,
+            )
+          }
         }
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to toggle Night Light" },
-          severity = BannerSeverity.ERROR,
-        )
+      } finally {
+        if (nightLightToggleJob === coroutineContext[Job]) {
+          nightLightToggleJob = null
+          _uiState.update { it.copy(isTogglingNightLight = false) }
+        }
       }
     }
+    nightLightToggleJob = job
+    job.start()
   }
 
   fun onNightLightTemperatureChange(temperature: Int) {
@@ -571,6 +609,11 @@ class DisplayViewModel @Inject constructor(
   private fun cancelAllPendingInteractions() {
     cancelBrightnessJobs()
     lastSentBrightness.clear()
+    nightLightToggleJob?.cancel()
+    nightLightToggleJob = null
+    if (_uiState.value.isTogglingNightLight) {
+      _uiState.update { it.copy(isTogglingNightLight = false) }
+    }
     nightLightTempJob?.cancel()
     nightLightTempJob = null
     nightLightTempWakeSignal?.cancel()
