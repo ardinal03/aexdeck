@@ -3,66 +3,23 @@
     android:height="48dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer dark navy squircle -->
+    <!-- Dark navy squircle -->
     <path
         android:fillColor="#FF0D1017"
-        android:strokeColor="#FF243047"
-        android:strokeWidth="2"
+        android:strokeColor="#FF1F2A3E"
+        android:strokeWidth="1.5"
         android:pathData="M28,4 h52 a24,24 0 0 1 24,24 v52 a24,24 0 0 1 -24,24 h-52 a24,24 0 0 1 -24,-24 v-52 a24,24 0 0 1 24,-24 z" />
-    <!-- Hardware Deck bevel chassis -->
+    <!-- Minimalist 2x2 clean tiles -->
     <path
-        android:fillColor="#FF131B2B"
-        android:strokeColor="#FF2A3954"
-        android:strokeWidth="2"
-        android:pathData="M29,21 h50 a14,14 0 0 1 14,14 v38 a14,14 0 0 1 -14,14 h-50 a14,14 0 0 1 -14,-14 v-38 a14,14 0 0 1 14,-14 z" />
-    <!-- Top status strip & emerald LED -->
-    <path
-        android:fillColor="#FF10B981"
-        android:pathData="M26,29 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
-    <path
-        android:fillColor="#FF2A3954"
-        android:pathData="M34.5,27.5 h13 a1.5,1.5 0 0 1 0,3 h-13 a1.5,1.5 0 0 1 0,-3 z" />
-    <path
-        android:fillColor="#8C38BDF8"
-        android:pathData="M74.5,27.5 h8 a1.5,1.5 0 0 1 0,3 h-8 a1.5,1.5 0 0 1 0,-3 z" />
-    <!-- Row 1: 3 tactile keycaps -->
-    <path
-        android:fillColor="#FF4F8CFF"
-        android:pathData="M28,36 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.5"
-        android:pathData="M50,36 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
+        android:fillColor="#FFF1F5F9"
+        android:pathData="M30,22 h12 a8,8 0 0 1 8,8 v12 a8,8 0 0 1 -8,8 h-12 a8,8 0 0 1 -8,-8 v-12 a8,8 0 0 1 8,-8 z" />
     <path
         android:fillColor="#FF38BDF8"
-        android:pathData="M50.5,43.5 h7 a1.5,1.5 0 0 1 0,3 h-7 a1.5,1.5 0 0 1 0,-3 z" />
+        android:pathData="M66,22 h12 a8,8 0 0 1 8,8 v12 a8,8 0 0 1 -8,8 h-12 a8,8 0 0 1 -8,-8 v-12 a8,8 0 0 1 8,-8 z" />
     <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.5"
-        android:pathData="M72,36 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
+        android:fillColor="#FF253147"
+        android:pathData="M30,58 h12 a8,8 0 0 1 8,8 v12 a8,8 0 0 1 -8,8 h-12 a8,8 0 0 1 -8,-8 v-12 a8,8 0 0 1 8,-8 z" />
     <path
-        android:fillColor="#FF4F8CFF"
-        android:pathData="M76,45 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
-    <!-- Row 2: 3 tactile keycaps -->
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.5"
-        android:pathData="M28,58 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
-    <path
-        android:fillColor="#FF64748B"
-        android:pathData="M29.5,65.5 h5 a1.5,1.5 0 0 1 0,3 h-5 a1.5,1.5 0 0 1 0,-3 z" />
-    <path
-        android:fillColor="#FF38BDF8"
-        android:pathData="M50,58 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
-    <path
-        android:fillColor="#FF1E293B"
-        android:strokeColor="#FF334155"
-        android:strokeWidth="1.5"
-        android:pathData="M72,58 h8 a5,5 0 0 1 5,5 v8 a5,5 0 0 1 -5,5 h-8 a5,5 0 0 1 -5,-5 v-8 a5,5 0 0 1 5,-5 z" />
-    <path
-        android:fillColor="#FF10B981"
-        android:pathData="M76,67 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+        android:fillColor="#FF94A3B8"
+        android:pathData="M66,58 h12 a8,8 0 0 1 8,8 v12 a8,8 0 0 1 -8,8 h-12 a8,8 0 0 1 -8,-8 v-12 a8,8 0 0 1 8,-8 z" />
 </vector>
