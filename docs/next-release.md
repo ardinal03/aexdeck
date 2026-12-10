@@ -2,7 +2,7 @@
 
 - **Base Release:** `v1.2.0`
 - **Target Version:** `v2.0.0` (Major release — Surgical Hardening Scope #1–#10 + Full Technical Rebrand ke **AexDeck**; `v1.2.1` di-skip)
-- **Status:** `Rebrand Complete` (Tahap A Surgical Hardening 10/10 Scope & Tahap B Full Technical Rebrand ke **AEXDeck** selesai & terverifikasi penuh; siap untuk hardening akhir / rilis `v2.0.0`)
+- **Status:** `Ready for Release v2.0.0` (Tahap A + Tahap B + Audit 4-Track + Live E2E terverifikasi penuh; branch `release/v2.0.0` siap PR & tag)
 
 ---
 
@@ -298,5 +298,5 @@
 - [x] Selesaikan eksekusi patch & verifikasi untuk semua scope surgical hardening (Tahap A `v2.0.0`).
 - [x] Selesaikan seluruh fase Full Technical Rebrand ke **AEXDeck** (Tahap B `v2.0.0`).
 - [x] Update versi ke `v2.0.0` di `CHANGELOG.md` (termasuk panduan Clean Break), packaging, `build.gradle.kts`, dan `site/`.
-- [ ] Jalankan `./scripts/daily-check.sh` & release preflight script dan pastikan semua check lulus.
+- [x] Jalankan `./scripts/daily-check.sh` & release preflight script dan pastikan semua check lulus.
 - [ ] Push branch `release/v2.0.0`, buka PR/MR ke `main` (protected), tunggu CI hijau & merge, lalu tag `v2.0.0` di `main`.
