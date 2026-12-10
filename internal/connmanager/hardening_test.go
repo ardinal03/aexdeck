@@ -677,3 +677,53 @@ func TestSlowMacroDoesNotBlockPongAndBroadcastEvictsStalledPeer(t *testing.T) {
 		t.Fatalf("expected stalled peer connection to be closed on write timeout")
 	}
 }
+
+func TestApprovePairingRollsBackTrustWhenResponseWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID := identity.DeviceID(pub)
+	devPubB64 := identity.EncodePublicKey(pub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              devID,
+		Name:            "CanceledPhone",
+		PublicKeyBase64: devPubB64,
+		Trusted:         false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c1, c2 := net.Pipe()
+	_ = c1.Close() // Simulate client already disconnected before host user clicks Approve.
+	defer c2.Close()
+
+	mgr := NewManager(hostIdent, store, Callbacks{})
+	mgr.mu.Lock()
+	mgr.pendingPairings[devID] = &PendingPairing{
+		DeviceID:        devID,
+		DeviceName:      "CanceledPhone",
+		PublicKeyBase64: devPubB64,
+		Transport:       transport.TransportWiFi,
+		RemoteAddr:      "192.168.1.50:55555",
+		Conn:            transport.NewFrameConn(c2, transport.TransportWiFi),
+	}
+	mgr.mu.Unlock()
+
+	if err := mgr.ApprovePairing(devID); err == nil {
+		t.Fatalf("expected ApprovePairing to fail when response write fails on closed client conn")
+	}
+
+	if dev, exists := store.Get(devID); exists && dev.Trusted {
+		t.Fatalf("expected trust to be rolled back when ApprovePairing write fails, got %+v", dev)
+	}
+}

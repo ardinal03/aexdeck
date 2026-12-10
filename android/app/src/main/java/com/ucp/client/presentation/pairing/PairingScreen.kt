@@ -1354,14 +1354,16 @@ private fun SavedHostCard(
         }
       }
 
+      val canForget = !isConnected && !isConnecting
       IconButton(
         onClick = onForgetClick,
+        enabled = canForget,
         modifier = Modifier.size(36.dp),
       ) {
         Icon(
           imageVector = Icons.Rounded.DeleteOutline,
           contentDescription = "Forget ${savedHost.name}",
-          tint = UcpColors.TextMuted,
+          tint = if (canForget) UcpColors.TextMuted else UcpColors.TextMuted.copy(alpha = 0.32f),
           modifier = Modifier.size(19.dp),
         )
       }

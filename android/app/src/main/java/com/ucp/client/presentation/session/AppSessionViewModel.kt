@@ -25,6 +25,7 @@ import com.ucp.client.service.UcpConnectionService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,7 +118,13 @@ class AppSessionViewModel @Inject constructor(
             _reconnectingState.value = ReconnectingState()
             if (manualDisconnectFlag) {
               manualDisconnectFlag = false
-              preferencesRepository.setManualDisconnect(false)
+              try {
+                preferencesRepository.setManualDisconnect(false)
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                Timber.w(e, "Failed to clear manualDisconnect preference")
+              }
             }
             if (lastConnectedHostId != null && lastConnectedHostId != state.hostId) {
               appsRepository.clearSessionCache()
@@ -126,7 +133,13 @@ class AppSessionViewModel @Inject constructor(
             }
             lastConnectedHostId = state.hostId
             UcpConnectionService.start(appContext, state.host.name)
-            savedHostRepository.saveConnectedHost(state.host, state.hostId)
+            try {
+              savedHostRepository.saveConnectedHost(state.host, state.hostId)
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              Timber.w(e, "Failed to persist saved host %s", state.host.address)
+            }
           }
           ConnectionState.Disconnected, is ConnectionState.Error -> {
             appsRepository.clearSessionCache()

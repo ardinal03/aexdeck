@@ -303,8 +303,8 @@ class PairingViewModel @Inject constructor(
           connectHostUseCase(resolvedHost, suppressUnreachableError = false)
         }
       } finally {
-        fallbackInProgress = false
         if (connectJob === coroutineContext[Job]) {
+          fallbackInProgress = false
           connectJob = null
         }
       }
@@ -387,7 +387,32 @@ class PairingViewModel @Inject constructor(
   }
 
   fun forgetSavedHost(address: String, tcpPort: Int) {
+    val activeHost = when (val state = _uiState.value.connectionState) {
+      is ConnectionState.Connected -> state.host
+      is ConnectionState.Connecting -> state.host
+      is ConnectionState.PendingApproval -> state.host
+      else -> null
+    }
+    val matchesActive = activeHost != null &&
+      activeHost.address.equals(address, ignoreCase = true) &&
+      activeHost.tcpPort == tcpPort
+    if (matchesActive) {
+      connectJob?.cancel()
+      connectJob = null
+      userInitiatedConnect = false
+      fallbackInProgress = false
+    }
     viewModelScope.launch {
+      if (matchesActive) {
+        disconnectHostUseCase()
+        _uiState.update {
+          it.copy(
+            connectionState = ConnectionState.Disconnected,
+            showPairingSheet = false,
+            lastMessage = "Disconnected",
+          )
+        }
+      }
       savedHostRepository.removeSavedHost(address, tcpPort)
     }
   }
@@ -419,25 +444,32 @@ internal sealed interface ManualAddressParseResult {
   data class Invalid(val errorMessage: String) : ManualAddressParseResult
 }
 
+internal const val MAX_MANUAL_ADDRESS_LENGTH = 253
+
 internal fun parseManualHostAddress(raw: String, defaultPort: Int): ManualAddressParseResult {
   val trimmed = raw.trim()
   if (trimmed.isEmpty()) {
     return ManualAddressParseResult.Invalid("Enter host IP (or IP:port)")
   }
+  if (trimmed.length > MAX_MANUAL_ADDRESS_LENGTH || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+    return ManualAddressParseResult.Invalid("Enter a valid IP or hostname")
+  }
 
   val address: String
   val explicitPortText: String?
+  var isBracketedIpv6 = false
 
   if (trimmed.startsWith("[")) {
+    isBracketedIpv6 = true
     val closeIdx = trimmed.indexOf(']')
     if (closeIdx <= 1) {
       return ManualAddressParseResult.Invalid("Invalid IPv6 address format")
     }
-    address = trimmed.substring(1, closeIdx).trim()
-    val remainder = trimmed.substring(closeIdx + 1).trim()
+    address = trimmed.substring(1, closeIdx)
+    val remainder = trimmed.substring(closeIdx + 1)
     explicitPortText = when {
       remainder.isEmpty() -> null
-      remainder.startsWith(":") -> remainder.substring(1).trim()
+      remainder.startsWith(":") -> remainder.substring(1)
       else -> return ManualAddressParseResult.Invalid("Invalid host or port format")
     }
   } else {
@@ -449,8 +481,8 @@ internal fun parseManualHostAddress(raw: String, defaultPort: Int): ManualAddres
       }
       colonCount == 1 -> {
         val idx = trimmed.indexOf(':')
-        address = trimmed.substring(0, idx).trim()
-        explicitPortText = trimmed.substring(idx + 1).trim()
+        address = trimmed.substring(0, idx)
+        explicitPortText = trimmed.substring(idx + 1)
       }
       else -> {
         address = trimmed
@@ -461,6 +493,9 @@ internal fun parseManualHostAddress(raw: String, defaultPort: Int): ManualAddres
 
   if (address.isBlank()) {
     return ManualAddressParseResult.Invalid("Enter host IP (or IP:port)")
+  }
+  if (!isValidHostAddress(address, isBracketedIpv6)) {
+    return ManualAddressParseResult.Invalid("Enter a valid IP or hostname")
   }
 
   val port = if (explicitPortText == null) {
@@ -474,4 +509,20 @@ internal fun parseManualHostAddress(raw: String, defaultPort: Int): ManualAddres
   }
 
   return ManualAddressParseResult.Valid(address = address, port = port)
+}
+
+private fun isValidHostAddress(address: String, isBracketedIpv6: Boolean): Boolean {
+  if (address.length > MAX_MANUAL_ADDRESS_LENGTH) return false
+  val isIpv6Candidate = isBracketedIpv6 || address.contains(':')
+  if (isIpv6Candidate) {
+    return address.contains(':') &&
+      address.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' || ch == ':' || ch == '.' }
+  }
+  val labels = address.split('.')
+  if (labels.any { it.isEmpty() || it.length > 63 }) return false
+  return labels.all { label ->
+    !label.startsWith('-') &&
+      !label.endsWith('-') &&
+      label.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' }
+  }
 }
