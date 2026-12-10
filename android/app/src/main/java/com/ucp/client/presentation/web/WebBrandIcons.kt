@@ -35,7 +35,6 @@ import com.ucp.client.domain.model.ChromeProfile
 import com.ucp.client.domain.model.WebCategory
 import com.ucp.client.domain.model.WebLinkUtils
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -153,7 +152,7 @@ private val ProfileAvatarPalette = listOf(
 )
 
 fun profileAvatarColor(seed: String): Color {
-  val hash = abs(seed.ifBlank { "default" }.hashCode())
+  val hash = seed.ifBlank { "default" }.hashCode() and 0x7fffffff
   return ProfileAvatarPalette[hash % ProfileAvatarPalette.size]
 }
 

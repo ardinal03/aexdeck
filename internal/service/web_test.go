@@ -280,6 +280,43 @@ func TestWebControllerOpenURLModesAndFallbacks(t *testing.T) {
 			t.Fatalf("expected error for invalid open_mode")
 		}
 	})
+
+	t.Run("incognito without chrome fails closed instead of falling back to xdg-open", func(t *testing.T) {
+		backend := &ChromeWebBackend{
+			lookPathFn: func(name string) (string, error) {
+				if name == "xdg-open" {
+					return "/usr/bin/xdg-open", nil
+				}
+				return "", errors.New("missing")
+			},
+			readFileFn: func(string) ([]byte, error) { return nil, os.ErrNotExist },
+			launchCmdFn: func(string, ...string) error {
+				t.Fatalf("launchCmdFn must not fall back to non-incognito browser")
+				return nil
+			},
+		}
+		ctrl := NewWebController(backend)
+		if _, err := ctrl.OpenURL(context.Background(), "https://example.com", "Default", WebOpenModeIncognito); err == nil {
+			t.Fatalf("expected incognito without Chrome to return error")
+		}
+	})
+
+	t.Run("canceled context rejected in GetProfiles and OpenURL", func(t *testing.T) {
+		backend := &ChromeWebBackend{
+			lookPathFn:  func(string) (string, error) { return "/usr/bin/google-chrome", nil },
+			readFileFn:  func(string) ([]byte, error) { return nil, os.ErrNotExist },
+			launchCmdFn: func(string, ...string) error { t.Fatalf("should not launch on canceled ctx"); return nil },
+		}
+		ctrl := NewWebController(backend)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := ctrl.GetProfiles(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from GetProfiles, got %v", err)
+		}
+		if _, err := ctrl.OpenURL(ctx, "https://example.com", "Default", WebOpenModeNewTab); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from OpenURL, got %v", err)
+		}
+	})
 }
 
 func TestExecuteMacroWebActions(t *testing.T) {

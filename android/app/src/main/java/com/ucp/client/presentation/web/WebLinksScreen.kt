@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,6 +163,7 @@ fun WebLinksScreen(
               catalog = state.profilesCatalog,
               activeProfileDir = state.activeProfileDir,
               isRefreshing = state.isRefreshingProfiles,
+              syncError = state.profileSyncError,
               onSelectProfile = { profileDir ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 viewModel.selectHeaderProfile(profileDir)
@@ -256,7 +258,11 @@ fun WebLinksScreen(
 
     val launchLink = state.pendingLaunchLink
     if (launchLink != null) {
-      val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      val currentIsLaunching by rememberUpdatedState(state.isLaunching)
+      val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !currentIsLaunching },
+      )
       ModalBottomSheet(
         onDismissRequest = viewModel::dismissLaunchSheet,
         sheetState = sheetState,
@@ -269,6 +275,7 @@ fun WebLinksScreen(
           selectedProfileDir = state.launchSheetProfileDir,
           selectedOpenMode = state.launchSheetOpenMode,
           isLaunching = state.isLaunching,
+          launchError = state.launchError,
           onSelectProfile = viewModel::selectLaunchProfile,
           onSelectOpenMode = viewModel::selectLaunchOpenMode,
           onConfirm = viewModel::confirmLaunch,
@@ -277,7 +284,11 @@ fun WebLinksScreen(
     }
 
     if (state.isEditorOpen) {
-      val editorSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      val currentIsSaving by rememberUpdatedState(state.isSaving)
+      val editorSheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !currentIsSaving },
+      )
       ModalBottomSheet(
         onDismissRequest = viewModel::dismissEditorSheet,
         sheetState = editorSheetState,
@@ -286,6 +297,7 @@ fun WebLinksScreen(
       ) {
         WebLinkEditorSheetContent(
           existing = state.editingLink,
+          isSaving = state.isSaving,
           onCancel = viewModel::dismissEditorSheet,
           onSave = viewModel::saveLink,
         )
@@ -401,6 +413,7 @@ private fun ChromeProfileSwitcherCard(
   catalog: WebProfilesCatalog,
   activeProfileDir: String,
   isRefreshing: Boolean,
+  syncError: String?,
   onSelectProfile: (String) -> Unit,
   onRefresh: () -> Unit,
 ) {
@@ -441,6 +454,7 @@ private fun ChromeProfileSwitcherCard(
 
       val statusText = when {
         isRefreshing -> "Syncing…"
+        syncError != null && !catalog.synced -> "Sync failed"
         catalog.profiles.isNotEmpty() -> "${catalog.profiles.size} detected"
         catalog.synced && !catalog.chromeAvailable -> "Fallback browser"
         catalog.synced -> "Default"
@@ -488,16 +502,16 @@ private fun ChromeProfileSwitcherCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          text = if (catalog.synced) {
-            "No Chrome profiles detected · links open in Ubuntu's default browser."
-          } else {
-            "Loading Google Chrome profiles from Ubuntu…"
+          text = when {
+            syncError != null && !catalog.synced -> syncError
+            catalog.synced -> "No Chrome profiles detected · links open in Ubuntu's default browser."
+            else -> "Loading Google Chrome profiles from Ubuntu…"
           },
           style = MaterialTheme.typography.bodySmall,
-          color = UcpColors.TextSecondary,
+          color = if (syncError != null && !catalog.synced) UcpColors.RoseError else UcpColors.TextSecondary,
           modifier = Modifier.weight(1f),
         )
-        if (catalog.synced) {
+        if (catalog.synced || syncError != null) {
           Spacer(modifier = Modifier.width(8.dp))
           Text(
             text = "Retry",
@@ -505,7 +519,7 @@ private fun ChromeProfileSwitcherCard(
             color = UcpColors.UbuntuCoral,
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .clickable(onClick = onRefresh)
+              .clickable(enabled = !isRefreshing, onClick = onRefresh)
               .padding(horizontal = 8.dp, vertical = 4.dp),
           )
         }
@@ -980,6 +994,7 @@ private fun WebLinkLaunchSheetContent(
   selectedProfileDir: String,
   selectedOpenMode: WebOpenMode,
   isLaunching: Boolean,
+  launchError: String?,
   onSelectProfile: (String) -> Unit,
   onSelectOpenMode: (WebOpenMode) -> Unit,
   onConfirm: () -> Unit,
@@ -1082,6 +1097,14 @@ private fun WebLinkLaunchSheetContent(
       }
     }
 
+    if (!launchError.isNullOrBlank()) {
+      Text(
+        text = launchError,
+        style = MaterialTheme.typography.bodySmall,
+        color = UcpColors.RoseError,
+      )
+    }
+
     val ctaLabel = if (selectedProfileDir.isBlank() && selectedOpenMode == WebOpenMode.NEW_TAB) {
       "Open in Default Browser"
     } else {
@@ -1174,6 +1197,7 @@ private fun openModeIcon(mode: WebOpenMode): ImageVector = when (mode) {
 @Composable
 private fun WebLinkEditorSheetContent(
   existing: WebLink?,
+  isSaving: Boolean,
   onCancel: () -> Unit,
   onSave: (title: String, rawUrl: String, category: WebCategory, badgeText: String, badgeColorHex: Long) -> String?,
 ) {
@@ -1367,6 +1391,7 @@ private fun WebLinkEditorSheetContent(
     ) {
       Button(
         onClick = onCancel,
+        enabled = !isSaving,
         modifier = Modifier
           .weight(1f)
           .height(46.dp),
@@ -1382,6 +1407,7 @@ private fun WebLinkEditorSheetContent(
         onClick = {
           validationError = onSave(title, url, category, badgeText, badgeColorHex)
         },
+        enabled = !isSaving,
         modifier = Modifier
           .weight(1.4f)
           .height(46.dp),

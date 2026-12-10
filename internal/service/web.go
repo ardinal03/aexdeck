@@ -42,6 +42,9 @@ func (c *WebController) GetProfiles(ctx context.Context) (transport.WebProfilesP
 	if c.backend == nil {
 		return transport.WebProfilesPayload{Profiles: []transport.ChromeProfilePayload{}}, fmt.Errorf("web backend unavailable")
 	}
+	if err := ctx.Err(); err != nil {
+		return transport.WebProfilesPayload{Profiles: []transport.ChromeProfilePayload{}}, err
+	}
 	payload, err := c.backend.DiscoverProfiles(ctx)
 	if err != nil {
 		return transport.WebProfilesPayload{Profiles: []transport.ChromeProfilePayload{}}, err
@@ -69,6 +72,9 @@ func (c *WebController) OpenURL(ctx context.Context, rawURL, rawProfileDir, rawO
 
 	profileDir, err := c.validateWebProfileDir(ctx, rawProfileDir)
 	if err != nil {
+		return transport.WebOpenURLResultPayload{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return transport.WebOpenURLResultPayload{}, err
 	}
 

@@ -122,15 +122,17 @@ class WebLinksRepositoryImpl @Inject constructor(
     val catalog = WebProfilesCatalog(
       chromeAvailable = dto.chromeAvailable,
       defaultBrowserFallback = dto.defaultBrowserFallback,
-      profiles = dto.profiles.map { p ->
+      profiles = dto.profiles.mapNotNull { p ->
+        val cleanDir = p.profileDir.trim()
+        if (cleanDir.isEmpty()) return@mapNotNull null
         ChromeProfile(
-          profileDir = p.profileDir,
-          name = p.name.ifBlank { p.profileDir },
+          profileDir = cleanDir,
+          name = p.name.trim().ifBlank { cleanDir },
           gaiaName = p.gaiaName,
           userName = p.userName,
           isLastUsed = p.isLastUsed,
         )
-      },
+      }.distinctBy { it.profileDir },
       synced = true,
     )
     _profilesCatalog.value = catalog
