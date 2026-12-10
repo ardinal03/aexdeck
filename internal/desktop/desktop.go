@@ -126,8 +126,10 @@ func OpenCurrent() {
 }
 
 func GetWindow() *gtk.Window {
-	if d := getCurrent(); d != nil && !d.quitting.Load() {
-		return d.window
+	currentMu.RLock()
+	defer currentMu.RUnlock()
+	if current != nil && !current.quitting.Load() {
+		return current.window
 	}
 	return nil
 }
@@ -571,7 +573,7 @@ func (d *Desktop) onConnectSelected() {
 }
 
 func (d *Desktop) Open() {
-	if d.quitting.Load() || d.window == nil {
+	if d.quitting.Load() {
 		return
 	}
 	glib.IdleAdd(func() bool {
@@ -627,9 +629,12 @@ func (d *Desktop) quit() {
 		dismissAllPairingDialogsOnGTKThread()
 		C.aexdeck_destroy()
 		d.trayMenu = nil
-		if d.window != nil {
-			d.window.Destroy()
-			d.window = nil
+		currentMu.Lock()
+		win := d.window
+		d.window = nil
+		currentMu.Unlock()
+		if win != nil {
+			win.Destroy()
 		}
 		if d.onQuit != nil {
 			d.onQuit()

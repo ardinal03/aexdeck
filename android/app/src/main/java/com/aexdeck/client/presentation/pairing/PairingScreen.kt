@@ -512,7 +512,7 @@ private fun PairingTopBar(
 
     Column(modifier = Modifier.weight(1f)) {
       Text(
-        text = if (manageMode) "Manage Connection" else "Ubuntu Control",
+        text = if (manageMode) "Manage Connection" else "AEXDeck",
         style = MaterialTheme.typography.titleLarge,
         color = AexDeckColors.TextPrimary,
       )

@@ -53,10 +53,11 @@ type Session struct {
 }
 
 type Callbacks struct {
-	OnPendingPairing func(pending PendingPairing)
-	OnSessionStart   func(session *Session)
-	OnSessionEnd     func(deviceID string)
-	OnMacroCommand   func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error)
+	OnPendingPairing        func(pending PendingPairing)
+	OnPendingPairingExpired func(deviceID string)
+	OnSessionStart          func(session *Session)
+	OnSessionEnd            func(deviceID string)
+	OnMacroCommand          func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error)
 }
 
 type Manager struct {

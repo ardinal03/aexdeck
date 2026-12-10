@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"strings"
@@ -725,5 +726,104 @@ func TestApprovePairingRollsBackTrustWhenResponseWriteFails(t *testing.T) {
 
 	if dev, exists := store.Get(devID); exists && dev.Trusted {
 		t.Fatalf("expected trust to be rolled back when ApprovePairing write fails, got %+v", dev)
+	}
+}
+
+func TestApprovePairingSetsReconnectableAndExpireFiresCallback(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Verify expirePendingPairing invokes OnPendingPairingExpired.
+	pub1, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID1 := identity.DeviceID(pub1)
+	devPub1 := identity.EncodePublicKey(pub1)
+	if err := store.AddOrUpdate(identity.Device{ID: devID1, Name: "ExpirePhone", PublicKeyBase64: devPub1}); err != nil {
+		t.Fatal(err)
+	}
+	expiredCh := make(chan string, 1)
+	startedCh := make(chan *Session, 1)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnPendingPairingExpired: func(deviceID string) {
+			expiredCh <- deviceID
+		},
+		OnSessionStart: func(sess *Session) {
+			startedCh <- sess
+		},
+	})
+	defer mgr.Close()
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	go func() {
+		_, _ = io.Copy(io.Discard, c1)
+	}()
+	pending1 := &PendingPairing{
+		DeviceID:        devID1,
+		DeviceName:      "ExpirePhone",
+		PublicKeyBase64: devPub1,
+		Transport:       transport.TransportWiFi,
+		Conn:            transport.NewFrameConn(c2, transport.TransportWiFi),
+	}
+	mgr.mu.Lock()
+	mgr.pendingPairings[devID1] = pending1
+	mgr.mu.Unlock()
+	mgr.expirePendingPairing(devID1, pending1)
+
+	select {
+	case got := <-expiredCh:
+		if got != devID1 {
+			t.Fatalf("OnPendingPairingExpired id = %q, want %q", got, devID1)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected OnPendingPairingExpired callback to fire")
+	}
+
+	// 2. Verify ApprovePairing creates a Reconnectable session.
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID2 := identity.DeviceID(pub2)
+	devPub2 := identity.EncodePublicKey(pub2)
+	if err := store.AddOrUpdate(identity.Device{ID: devID2, Name: "ApprovedPhone", PublicKeyBase64: devPub2}); err != nil {
+		t.Fatal(err)
+	}
+	a1, a2 := net.Pipe()
+	defer a1.Close()
+	defer a2.Close()
+	go func() {
+		_, _ = transport.NewFrameConn(a1, transport.TransportWiFi).ReadMessage()
+	}()
+	mgr.mu.Lock()
+	mgr.pendingPairings[devID2] = &PendingPairing{
+		DeviceID:        devID2,
+		DeviceName:      "ApprovedPhone",
+		PublicKeyBase64: devPub2,
+		Transport:       transport.TransportWiFi,
+		RemoteAddr:      "192.168.1.51:55555",
+		Conn:            transport.NewFrameConn(a2, transport.TransportWiFi),
+	}
+	mgr.mu.Unlock()
+	if err := mgr.ApprovePairing(devID2); err != nil {
+		t.Fatalf("ApprovePairing failed: %v", err)
+	}
+	select {
+	case sess := <-startedCh:
+		if !sess.Reconnectable {
+			t.Fatalf("expected ApprovePairing session to have Reconnectable=true")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected OnSessionStart after ApprovePairing")
 	}
 }

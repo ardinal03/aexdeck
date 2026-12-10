@@ -64,8 +64,8 @@ cd android && ./gradlew testDebugUnitTest --no-daemon
 ./scripts/detekt.sh
 cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 
-# Version-stamped release build (signed if aexdeck.signing.* or AEXDeck_KEYSTORE_* are set)
-cd android && ./gradlew assembleRelease -PaexdeckVersionName=1.0.0 -PaexdeckVersionCode=10000 --no-daemon
+# Version-stamped release build (signed if aexdeck.signing.* or AEXDECK_KEYSTORE_* are set)
+cd android && ./gradlew assembleRelease -PaexdeckVersionName=2.0.0 -PaexdeckVersionCode=20000 --no-daemon
 ```
 
 ## 4. Validate Outputs

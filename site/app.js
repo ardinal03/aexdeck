@@ -94,7 +94,7 @@
       highlights: [
         'Auto-discovers Google Chrome profiles from ~/.config/google-chrome/Local State so work, personal, and dev sessions stay cleanly separated.',
         'Supports opening strict http:// and https:// URLs as New Tab, New Window, Incognito, or App Window (with default browser fallback).',
-        'Persistent Room v3 grid pre-seeded with popular shortcuts, instant search, category chips (Social, Video, Work, AI), and custom link editor.'
+        'Persistent Room grid pre-seeded with popular shortcuts, instant search, category chips (Social, Video, Work, AI), and custom link editor.'
       ],
       backends: ['Chrome Local State', 'google-chrome --profile-directory', 'xdg-open / gio open', 'Strict URL Validation']
     },

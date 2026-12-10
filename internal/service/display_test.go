@@ -814,3 +814,73 @@ func (b *blockingExternalBackend) DetectExternal(_ context.Context, _ []MonitorD
 func (b *blockingExternalBackend) SetExternalBrightness(_ context.Context, _ string, _ int) error {
 	return nil
 }
+
+type blockingNightLightSystemBackend struct {
+	*fakeDisplaySystemBackend
+	blockMu sync.Mutex
+	blockNL bool
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingNightLightSystemBackend) GetNightLight(ctx context.Context) (NightLightSnapshot, error) {
+	b.blockMu.Lock()
+	shouldBlock := b.blockNL
+	b.blockMu.Unlock()
+	if shouldBlock {
+		b.once.Do(func() { close(b.started) })
+		<-b.release
+	}
+	return b.fakeDisplaySystemBackend.GetNightLight(ctx)
+}
+
+func TestDisplayStaleSyncFastDoesNotOverwriteNewerSync(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	base := &fakeDisplaySystemBackend{
+		nightLight: NightLightSnapshot{Supported: true, Enabled: false, Temperature: 4000},
+	}
+	sys := &blockingNightLightSystemBackend{
+		fakeDisplaySystemBackend: base,
+		blockNL:                  true,
+		started:                  started,
+		release:                  release,
+	}
+	ctrl := NewDisplayController(sys, nil, t.TempDir(), nil)
+
+	// Start an older SyncFast that blocks while reading Night Light.
+	oldDone := make(chan struct{})
+	go func() {
+		defer close(oldDone)
+		_ = ctrl.SyncFast(context.Background())
+	}()
+	<-started
+
+	// Unblock future reads, update Night Light state, and run a newer SyncFast to completion.
+	sys.blockMu.Lock()
+	sys.blockNL = false
+	sys.blockMu.Unlock()
+	base.mu.Lock()
+	base.nightLight = NightLightSnapshot{Supported: true, Enabled: true, Active: true, Temperature: 3200}
+	base.mu.Unlock()
+
+	newer := ctrl.SyncFast(context.Background())
+	if !newer.NightLight.Enabled || newer.NightLight.Temperature != 3200 {
+		t.Fatalf("expected newer SyncFast to apply 3200K enabled, got %+v", newer.NightLight)
+	}
+
+	// Now let the older SyncFast finish; it must NOT regress currentState.
+	base.mu.Lock()
+	base.nightLight = NightLightSnapshot{Supported: true, Enabled: false, Active: false, Temperature: 4000}
+	base.mu.Unlock()
+	close(release)
+	<-oldDone
+
+	ctrl.mu.Lock()
+	got := ctrl.currentState.NightLight
+	ctrl.mu.Unlock()
+	if !got.Enabled || got.Temperature != 3200 {
+		t.Fatalf("stale SyncFast overwrote newer state: got %+v", got)
+	}
+}

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'SemVer version without v prefix (e.g. 1.0.0)'
+        description: 'SemVer version without v prefix (e.g. 2.0.0)'
         required: true
         type: string
 

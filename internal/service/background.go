@@ -153,6 +153,13 @@ func ensureCertificate(dir string) (string, string, error) {
 		return "", "", err
 	}
 	if isValidLocalCertificate(certPath, keyPath, time.Now()) {
+		info, err := os.Lstat(certPath)
+		if err != nil {
+			return "", "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("certificate path %s is not a regular file", certPath)
+		}
 		if err := os.Chmod(certPath, 0600); err != nil {
 			return "", "", err
 		}
@@ -325,6 +332,9 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 					}(pending.DeviceID)
 				},
 			)
+		},
+		OnPendingPairingExpired: func(deviceID string) {
+			desktop.DismissPairingDialog(deviceID)
 		},
 		OnSessionStart: func(sess *connmanager.Session) {
 			log.Printf("Device connected: %q (%s) via %s", truncateForLog(sess.DeviceName, 128), shortID(sess.DeviceID, 8), sess.ActiveTransport)

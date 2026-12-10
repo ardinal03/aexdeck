@@ -826,3 +826,18 @@ func TestMediaControllerStopsGraceTimerOnRecoveryAndListError(t *testing.T) {
 		t.Fatalf("expected graceTimer to be stopped and cleared on ListPlayers error")
 	}
 }
+
+func TestArtworkHTTPClientBlocksMultiHopHTTPSDowngrade(t *testing.T) {
+	client := newHardenedArtworkHTTPClient()
+	hop1, _ := url.Parse("http://example.com/start")
+	hop2, _ := url.Parse("https://example.com/upgraded")
+	hop3, _ := url.Parse("http://example.com/downgraded")
+
+	err := client.CheckRedirect(
+		&http.Request{URL: hop3},
+		[]*http.Request{{URL: hop1}, {URL: hop2}},
+	)
+	if err == nil {
+		t.Fatalf("expected multi-hop http -> https -> http downgrade redirect to be blocked")
+	}
+}
