@@ -3,6 +3,7 @@ package com.ucp.client.presentation.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.AudioState
 import com.ucp.client.domain.model.BatteryState
@@ -177,6 +178,7 @@ class DashboardViewModel @Inject constructor(
   private var isVolumeInteractionLocked: Boolean = false
   private var interactionGeneration: Long = 0L
   private val activeAppIconJobs = HashMap<String, Job>()
+  private val unpinningTileIds = HashSet<String>()
   private var reorderPersistJob: Job? = null
   private var expectedReorderedTileIds: List<String>? = null
 
@@ -214,6 +216,8 @@ class DashboardViewModel @Inject constructor(
           batterySyncJob = null
           batteryRefreshJob?.cancel()
           batteryRefreshJob = null
+          activeAppIconJobs.values.forEach { it.cancel() }
+          activeAppIconJobs.clear()
           bannerController.dismiss()
           appsRepository.clearSessionCache()
         }
@@ -228,6 +232,7 @@ class DashboardViewModel @Inject constructor(
             isCyclingPowerProfile = if (state is ConnectionState.Connected) current.isCyclingPowerProfile else false,
             isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
             executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
+            appIconBytesById = if (state is ConnectionState.Connected) current.appIconBytesById else emptyMap(),
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
@@ -644,6 +649,16 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
+    val activeIconIds = tiles.filter { it.isPinnedApp }
+      .mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
+    _uiState.update { current ->
+      val pruned = current.appIconBytesById.filterKeys { it in activeIconIds }
+      if (pruned.size != current.appIconBytesById.size) {
+        current.copy(appIconBytesById = pruned)
+      } else {
+        current
+      }
+    }
     for (tile in tiles) {
       if (!tile.isPinnedApp) continue
       val iconId = tile.iconId.trim()
@@ -653,7 +668,7 @@ class DashboardViewModel @Inject constructor(
       val cached = appsRepository.getCachedAppIconSync(iconId)
       if (cached != null) {
         _uiState.update { current ->
-          current.copy(appIconBytesById = current.appIconBytesById + (iconId to cached))
+          current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
         }
         continue
       }
@@ -662,9 +677,9 @@ class DashboardViewModel @Inject constructor(
       val job = viewModelScope.launch {
         try {
           val bytes = getAppIconUseCase(iconId)
-          if (bytes != null && bytes.isNotEmpty()) {
+          if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
             _uiState.update { current ->
-              current.copy(appIconBytesById = current.appIconBytesById + (iconId to bytes))
+              current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
             }
           }
         } finally {
@@ -675,6 +690,11 @@ class DashboardViewModel @Inject constructor(
         activeAppIconJobs[iconId] = job
       }
     }
+  }
+
+  private fun capIconMap(map: Map<String, ByteArray>): Map<String, ByteArray> {
+    if (map.size <= MAX_UI_ICON_ENTRIES) return map
+    return map.entries.toList().takeLast(MAX_UI_ICON_ENTRIES).associate { it.key to it.value }
   }
 
   fun toggleEditDeckMode() {
@@ -695,12 +715,21 @@ class DashboardViewModel @Inject constructor(
 
   fun unpinTile(tile: MacroTile) {
     if (!tile.isPinnedApp) return
+    val desktopId = tile.desktopId.trim()
+    if (desktopId.isEmpty() || !unpinningTileIds.add(tile.id)) return
+    reorderPersistJob?.cancel()
+    reorderPersistJob = null
+    expectedReorderedTileIds = null
     viewModelScope.launch {
-      unpinAppTileUseCase(tile.desktopId)
-      bannerController.show(
-        message = "Unpinned ${tile.title}",
-        severity = BannerSeverity.INFO,
-      )
+      try {
+        unpinAppTileUseCase(desktopId)
+        bannerController.show(
+          message = "Unpinned ${tile.title}",
+          severity = BannerSeverity.INFO,
+        )
+      } finally {
+        unpinningTileIds.remove(tile.id)
+      }
     }
   }
 
@@ -759,6 +788,8 @@ class DashboardViewModel @Inject constructor(
       batterySyncJob = null
       batteryRefreshJob?.cancel()
       batteryRefreshJob = null
+      activeAppIconJobs.values.forEach { it.cancel() }
+      activeAppIconJobs.clear()
       _uiState.update {
         it.copy(
           isDraggingVolume = false,
@@ -767,6 +798,7 @@ class DashboardViewModel @Inject constructor(
           isCyclingPowerProfile = false,
           isRefreshingBattery = false,
           executingTileId = null,
+          appIconBytesById = emptyMap(),
         )
       }
       disconnectHostUseCase()
@@ -805,15 +837,21 @@ class DashboardViewModel @Inject constructor(
         if (tile.isPinnedApp) {
           val res = launchAppUseCase(tile.desktopId)
           if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+          val parsed = if (res.success && res.output.isNotBlank()) {
+            UcpProtocol.parseAppLaunchResultJson(res.output)
+          } else {
+            null
+          }
+          val launched = res.success && parsed?.launched != false
           val message = when {
-            res.success -> "Launched ${tile.title}"
+            launched -> "Launched ${parsed?.name?.ifBlank { tile.title } ?: tile.title}"
             res.error.contains("not found", ignoreCase = true) ->
               "${tile.title} not found on Ubuntu — open Apps to re-pin or unpin"
             else -> "Launch failed: ${res.error.ifBlank { tile.title }}"
           }
           bannerController.show(
             message = message,
-            severity = if (res.success) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
+            severity = if (launched) BannerSeverity.SUCCESS else BannerSeverity.ERROR,
           )
           return@launch
         }
@@ -905,6 +943,8 @@ class DashboardViewModel @Inject constructor(
         byId[id]?.copy(position = idx)
       }
     }
+    reorderPersistJob?.cancel()
+    reorderPersistJob = null
     expectedReorderedTileIds = null
     return tiles
   }
@@ -1471,6 +1511,7 @@ class DashboardViewModel @Inject constructor(
     const val MEDIA_SEEK_DEBOUNCE_MS = 380L
     const val MEDIA_SEEK_BADGE_HOLD_MS = 280L
     const val TILE_REORDER_DEBOUNCE_MS = 120L
+    private const val MAX_UI_ICON_ENTRIES = 96
 
     private val PROFILE_CYCLE_ORDER = listOf(
       PowerProfile.POWER_SAVER,

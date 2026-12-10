@@ -1,5 +1,6 @@
 package com.ucp.client.presentation.dashboard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -167,6 +168,10 @@ fun DashboardScreen(
   val handleDisconnect: () -> Unit = {
     onManualDisconnect()
     viewModel.disconnect()
+  }
+
+  BackHandler(enabled = state.isEditDeckMode) {
+    viewModel.exitEditDeckMode()
   }
 
   val handleFanQuickClick: () -> Unit = {
@@ -668,8 +673,10 @@ private fun PortraitDashboardContent(
               isDragging = isDragging,
               isEditMode = state.isEditDeckMode,
               onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onPinnedAppClick(tile)
+                if (state.isEditDeckMode || state.executingTileId == null) {
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onPinnedAppClick(tile)
+                }
               },
               modifier = Modifier.longPressDraggableHandle(
                 enabled = !state.isEditDeckMode,
@@ -849,8 +856,10 @@ private fun LandscapeDashboardContent(
                   isDragging = isDragging,
                   isEditMode = state.isEditDeckMode,
                   onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onPinnedAppClick(tile)
+                    if (state.isEditDeckMode || state.executingTileId == null) {
+                      haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                      onPinnedAppClick(tile)
+                    }
                   },
                   modifier = Modifier.longPressDraggableHandle(
                     enabled = !state.isEditDeckMode,

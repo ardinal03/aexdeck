@@ -1,6 +1,7 @@
 package com.ucp.client.presentation.apps
 
 import com.ucp.client.data.local.UcpDatabase
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.domain.model.AppCategory
 import com.ucp.client.domain.model.AppsCatalogState
 import com.ucp.client.domain.model.DesktopApp
@@ -21,6 +22,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -255,5 +257,47 @@ class AppsViewModelTest {
     advanceUntilIdle()
     assertEquals("catalog unreachable", vmEmpty.uiState.value.errorMessage)
     assertNull(vmEmpty.uiState.value.banner)
+  }
+
+  @Test
+  fun parseAppsCatalogHandlesNullAppsAndSearchQueryIsBounded() = runTest(testDispatcher) {
+    val parsed = UcpProtocol.parseAppsCatalogJson("""{"available":true,"updated_at":123,"apps":null}""")
+    assertTrue(parsed != null && parsed.available && parsed.apps.isEmpty())
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+    vm.onSearchQueryChange("a".repeat(250))
+    assertEquals(100, vm.uiState.value.searchQuery.length)
+  }
+
+  @Test
+  fun togglePinRejectsBlankDeduplicatesAndLaunchChecksLaunchedFlag() = runTest(testDispatcher) {
+    coEvery { macroRepo.pinAppTile(any()) } coAnswers {
+      delay(100)
+    }
+    coEvery { appsRepo.launchApp("google-chrome.desktop") } returns MacroResult(
+      success = true,
+      output = """{"desktop_id":"google-chrome.desktop","name":"Google Chrome","launched":false}""",
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Blank desktopId must be ignored without banner or DB write.
+    vm.togglePin(sampleApps[0].copy(desktopId = "   "))
+    advanceUntilIdle()
+    coVerify(exactly = 0) { macroRepo.pinAppTile(any()) }
+    assertNull(vm.uiState.value.banner)
+
+    // Double-tap togglePin while in-flight only writes once.
+    vm.togglePin(sampleApps[0])
+    vm.togglePin(sampleApps[0])
+    advanceUntilIdle()
+    coVerify(exactly = 1) { macroRepo.pinAppTile(sampleApps[0]) }
+
+    // launched=false in JSON response must report ERROR banner even if MacroResult.success is true.
+    vm.launchApp(sampleApps[0])
+    runCurrent()
+    assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
   }
 }

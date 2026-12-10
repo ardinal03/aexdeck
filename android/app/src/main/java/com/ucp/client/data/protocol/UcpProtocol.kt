@@ -6,7 +6,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 
@@ -763,7 +765,12 @@ object UcpProtocol {
   fun parseAppsCatalogJson(raw: String): AppsCatalogDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     if (el !is JsonObject || !el.containsKey("apps")) return@runCatching null
-    json.decodeFromJsonElement(AppsCatalogDto.serializer(), el)
+    val normalized = if (el["apps"] is JsonNull) {
+      JsonObject(el + ("apps" to JsonArray(emptyList())))
+    } else {
+      el
+    }
+    json.decodeFromJsonElement(AppsCatalogDto.serializer(), normalized)
   }.getOrNull()
 
   fun parseAppIconJson(raw: String): AppIconDto? = runCatching {

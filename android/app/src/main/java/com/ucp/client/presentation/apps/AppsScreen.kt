@@ -111,7 +111,7 @@ fun AppsScreen(
       AppsTopBar(
         appCount = state.catalog.apps.size,
         synced = state.catalog.synced,
-        isRefreshing = state.isRefreshing,
+        isRefreshing = state.isRefreshing || state.isLoading,
         onNavigateBack = onNavigateBack,
         onRefresh = viewModel::refresh,
       )
@@ -140,7 +140,7 @@ fun AppsScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           when {
-            state.isLoading && state.catalog.apps.isEmpty() -> {
+            (state.isLoading || state.isRefreshing) && state.catalog.apps.isEmpty() -> {
               Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
                 AppsLoadingState()
               }
@@ -158,7 +158,9 @@ fun AppsScreen(
                 AppsEmptyState(
                   query = state.searchQuery,
                   selectedCategory = state.selectedCategory,
+                  hasNoApps = state.catalog.apps.isEmpty(),
                   onClearFilters = viewModel::clearFilters,
+                  onRefresh = viewModel::refresh,
                 )
               }
             }
@@ -167,8 +169,10 @@ fun AppsScreen(
                 state = state,
                 onEnsureIcon = viewModel::ensureIconLoaded,
                 onLaunch = { app ->
-                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                  viewModel.launchApp(app)
+                  if (state.launchingDesktopId == null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.launchApp(app)
+                  }
                 },
                 onTogglePin = { app ->
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -181,8 +185,10 @@ fun AppsScreen(
                 state = state,
                 onEnsureIcon = viewModel::ensureIconLoaded,
                 onLaunch = { app ->
-                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                  viewModel.launchApp(app)
+                  if (state.launchingDesktopId == null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.launchApp(app)
+                  }
                 },
                 onTogglePin = { app ->
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -675,6 +681,11 @@ fun NativeAppIconBox(
     }
     val decoded = withContext(Dispatchers.Default) {
       runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth !in 1..MAX_ICON_DECODE_DIM || bounds.outHeight !in 1..MAX_ICON_DECODE_DIM) {
+          return@runCatching null
+        }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
       }.getOrNull()
     }
@@ -793,7 +804,9 @@ private fun AppsErrorState(
 private fun AppsEmptyState(
   query: String,
   selectedCategory: AppCategory,
+  hasNoApps: Boolean,
   onClearFilters: () -> Unit,
+  onRefresh: () -> Unit,
 ) {
   Column(
     modifier = Modifier
@@ -802,9 +815,11 @@ private fun AppsEmptyState(
     verticalArrangement = Arrangement.spacedBy(10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
+    val hasActiveFilter = query.isNotBlank() || selectedCategory != AppCategory.ALL
     val text = when {
       query.isNotBlank() -> "No apps matching \"${query.trim()}\""
       selectedCategory == AppCategory.FAVORITES -> "No GNOME Dock favorites found"
+      hasNoApps && !hasActiveFilter -> "No Ubuntu apps available"
       else -> "No apps in ${selectedCategory.displayLabel}"
     }
     Text(
@@ -812,7 +827,7 @@ private fun AppsEmptyState(
       style = MaterialTheme.typography.bodyMedium,
       color = UcpColors.TextSecondary,
     )
-    if (query.isNotBlank() || selectedCategory != AppCategory.ALL) {
+    if (hasActiveFilter) {
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(10.dp))
@@ -827,6 +842,23 @@ private fun AppsEmptyState(
           color = UcpColors.TextPrimary,
         )
       }
+    } else if (hasNoApps) {
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(10.dp))
+          .background(UcpColors.SlateSurface)
+          .border(1.dp, UcpColors.SlateBorder, RoundedCornerShape(10.dp))
+          .clickable(onClick = onRefresh)
+          .padding(horizontal = 14.dp, vertical = 7.dp),
+      ) {
+        Text(
+          text = "Refresh",
+          style = MaterialTheme.typography.labelMedium,
+          color = UcpColors.TextPrimary,
+        )
+      }
     }
   }
 }
+
+private const val MAX_ICON_DECODE_DIM = 512
