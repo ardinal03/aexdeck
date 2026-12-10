@@ -56,7 +56,7 @@ class Ed25519IdentityManagerTest {
     assertEquals(64, id1.deviceId.length)
     assertTrue(id1.publicKeyBase64.isNotBlank())
 
-    val payload = "ucp-1|handshake|test".toByteArray()
+    val payload = "aexdeck-1|handshake|test".toByteArray()
     val sig = manager1.sign(payload)
     val pubBytes = Ed25519Crypto.decodeBase64(id1.publicKeyBase64)
     assertTrue(Ed25519Crypto.verify(pubBytes, payload, sig))

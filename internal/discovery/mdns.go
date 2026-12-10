@@ -13,14 +13,14 @@ func StartMDNS(instanceName, hostID string, port int) (*MDNSAnnouncer, error) {
 	txt := []string{
 		"status=running",
 		fmt.Sprintf("host_id=%s", hostID),
-		"protocol=ucp-1",
-		"version=1.0",
+		"protocol=aexdeck-1",
+		"version=2.0",
 	}
 
-	// Register _ubuntu-control._tcp service
+	// Register _aexdeck._tcp service
 	server, err := zeroconf.Register(
 		instanceName,
-		"_ubuntu-control._tcp",
+		"_aexdeck._tcp",
 		"local.",
 		port,
 		txt,

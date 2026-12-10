@@ -28,7 +28,7 @@ class DiagnosticReportTest {
         appVersionName = "1.2.0",
         appVersionCode = 3,
         buildType = "release",
-        protocolVersion = "ucp-1",
+        protocolVersion = "aexdeck-1",
         androidRelease = "15",
         androidSdk = 35,
         deviceModel = "Google Pixel 9",

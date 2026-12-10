@@ -2,7 +2,7 @@
   "handshake_req": {
     "type": "handshake_req",
     "payload": {
-      "protocol_version": "ucp-1",
+      "protocol_version": "aexdeck-1",
       "device_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "device_name": "Pixel 9",
       "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -13,7 +13,7 @@
   "handshake_resp": {
     "type": "handshake_resp",
     "payload": {
-      "protocol_version": "ucp-1",
+      "protocol_version": "aexdeck-1",
       "status": "approved",
       "host_id": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
       "host_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
@@ -25,7 +25,7 @@
   "challenge_req": {
     "type": "challenge_req",
     "payload": {
-      "protocol_version": "ucp-1",
+      "protocol_version": "aexdeck-1",
       "challenge_hex": "deadbeef01020304",
       "timestamp": 1765000002,
       "host_signature": "Y2hhbGxlbmdlX3NpZw=="
@@ -34,7 +34,7 @@
   "challenge_resp": {
     "type": "challenge_resp",
     "payload": {
-      "protocol_version": "ucp-1",
+      "protocol_version": "aexdeck-1",
       "signature_base64": "Y2xpZW50X3NpZw=="
     }
   },

@@ -11,7 +11,7 @@ import org.junit.Test
 
 /**
  * Cross-stack contract test verifying that the Android Kotlin protocol layer parses the exact
- * same golden ucp-1 JSON fixtures validated by Go's internal/transport/contract_test.go.
+ * same golden aexdeck-1 JSON fixtures validated by Go's internal/transport/contract_test.go.
  */
 class ProtocolContractTest {
 
@@ -27,7 +27,7 @@ class ProtocolContractTest {
   }
 
   @Test
-  fun `android parses all shared ucp-1 golden contract fixtures`() {
+  fun `android parses all shared aexdeck-1 golden contract fixtures`() {
     val fixtures = loadFixtures()
 
     val hsReqEnv = UcpProtocol.decodeEnvelope(fixtures.getValue("handshake_req").toString().toByteArray())

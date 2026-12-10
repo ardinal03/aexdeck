@@ -34,7 +34,7 @@ const (
 	StatusError           = "error"
 )
 
-const ProtocolVersion = "ucp-1"
+const ProtocolVersion = "aexdeck-1"
 
 type Message struct {
 	Type    string          `json:"type"`

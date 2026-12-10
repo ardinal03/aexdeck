@@ -15,7 +15,8 @@ import kotlinx.serialization.json.encodeToJsonElement
 object UcpProtocol {
   private val fallbackNotificationSeq = AtomicLong(0L)
 
-  const val VERSION = "ucp-1"
+  const val VERSION = "aexdeck-1"
+  const val SERVICE_NAME = "aexdeck"
   const val TIMESTAMP_WINDOW_SECONDS = 300L
   const val MAX_ARTWORK_URL_LENGTH = 2048
 
@@ -552,6 +553,8 @@ object UcpProtocol {
   @Serializable
   data class DiscoverResponseDto(
     val type: String = "",
+    val service: String = "",
+    @SerialName("protocol_version") val protocolVersion: String = "",
     @SerialName("host_id") val hostId: String = "",
     @SerialName("tcp_port") val tcpPort: Int = 0,
     @SerialName("host_name") val hostName: String = "",
@@ -911,7 +914,10 @@ object UcpProtocol {
 
   fun parseDiscoverResponse(bytes: ByteArray): DiscoverResponseDto? = runCatching {
     val resp = json.decodeFromString(DiscoverResponseDto.serializer(), String(bytes, Charsets.UTF_8))
-    if (resp.type != TYPE_DISCOVER_RESP) null else resp
+    val validType = resp.type == TYPE_DISCOVER_RESP
+    val validService = resp.service.isBlank() || resp.service == SERVICE_NAME
+    val validProtocol = resp.protocolVersion.isBlank() || resp.protocolVersion == VERSION
+    if (validType && validService && validProtocol) resp else null
   }.getOrNull()
 
   fun encodeDisconnect(reason: String): ByteArray =

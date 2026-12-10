@@ -275,7 +275,7 @@ func TestOutboundRejectsNonHexChallengeOracle(t *testing.T) {
 	}{
 		{"too short", "0123456789abcdef"},
 		{"non-hex chars", strings.Repeat("z", 64)},
-		{"newline injection", "ucp-1\nconnect_req\n" + strings.Repeat("a", 46)},
+		{"newline injection", "aexdeck-1\nconnect_req\n" + strings.Repeat("a", 42)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

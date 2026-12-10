@@ -120,7 +120,7 @@ const (
 )
 
 // ConnectRequest is a signed UDP wake packet sent by the Ubuntu host to ask a trusted
-// client (e.g. Android) to initiate a standard TLS ucp-1 connection back to the host.
+// client (e.g. Android) to initiate a standard TLS aexdeck-1 connection back to the host.
 type ConnectRequest struct {
 	Type            string `json:"type"`
 	ProtocolVersion string `json:"protocol_version"`
@@ -157,7 +157,7 @@ func (m *Manager) Discover(ctx context.Context, udpPort int) ([]Endpoint, error)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_ = resolver.Browse(mdnsCtx, "_ubuntu-control._tcp", "local.", entries)
+			_ = resolver.Browse(mdnsCtx, "_aexdeck._tcp", "local.", entries)
 		}()
 	mdnsLoop:
 		for {

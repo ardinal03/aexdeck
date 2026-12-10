@@ -869,7 +869,7 @@ func TestConnectDeviceViaUDPWake(t *testing.T) {
 			return
 		}
 
-		// Dial back to Ubuntu host via TLS and run normal ucp-1 trusted client handshake.
+		// Dial back to Ubuntu host via TLS and run normal aexdeck-1 trusted client handshake.
 		dialer := ip.NewDialer(tlsCfg, transport.TransportWiFi)
 		conn, dialErr := dialer.Dial("127.0.0.1:"+strconv.Itoa(wakeReq.TCPPort), 2*time.Second)
 		if dialErr != nil {
