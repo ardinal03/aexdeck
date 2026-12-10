@@ -8,10 +8,13 @@ import com.ucp.client.domain.repository.NotificationMirrorRepository
 import com.ucp.client.domain.repository.PreferencesRepository
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import timber.log.Timber
 
 @AndroidEntryPoint
 class NotificationMuteActionReceiver : BroadcastReceiver() {
@@ -32,8 +35,16 @@ class NotificationMuteActionReceiver : BroadcastReceiver() {
     val pendingResult = goAsync()
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
       try {
-        preferencesRepository.setNotificationAppMuted(appName, true)
-        notificationMirrorRepository.removeAppFromHistory(appName)
+        withTimeoutOrNull(MUTE_ACTION_TIMEOUT_MS) {
+          try {
+            preferencesRepository.setNotificationAppMuted(appName, true)
+            notificationMirrorRepository.removeAppFromHistory(appName)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            Timber.w(e, "Failed to mute notification app %s", appName)
+          }
+        }
       } finally {
         pendingResult.finish()
       }
@@ -44,5 +55,6 @@ class NotificationMuteActionReceiver : BroadcastReceiver() {
     const val ACTION_MUTE_APP = "com.ucp.client.action.MUTE_DESKTOP_NOTIFICATION_APP"
     const val EXTRA_APP_NAME = "extra_app_name"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+    private const val MUTE_ACTION_TIMEOUT_MS = 5_000L
   }
 }

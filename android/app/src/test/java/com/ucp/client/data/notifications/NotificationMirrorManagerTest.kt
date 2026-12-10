@@ -1,5 +1,6 @@
 package com.ucp.client.data.notifications
 
+import com.ucp.client.data.protocol.UcpProtocol
 import com.ucp.client.data.remote.UcpTlsClient
 import com.ucp.client.domain.model.AppPreferences
 import com.ucp.client.domain.model.DesktopNotification
@@ -119,5 +120,62 @@ class NotificationMirrorManagerTest {
     assertEquals("Up 45m", formatSystemUptime(45L * 60L))
     assertEquals("Up 3h 15m", formatSystemUptime((3L * 3600L) + (15L * 60L)))
     assertEquals("Up 2d 4h", formatSystemUptime((2L * 86400L) + (4L * 3600L)))
+  }
+
+  @Test
+  fun removeAppFromHistoryClearsHasUnreadWhenEmptyAndClearHistoryCancelsShade() {
+    val prefs = AppPreferences(notificationsEnabled = true)
+    assertTrue(
+      repo.handleIncoming(
+        DesktopNotification(id = "n-only", appName = "Slack", summary = "Hello"),
+        prefs,
+      ),
+    )
+    assertTrue(repo.hasUnread.value)
+
+    // Removing the only app clears history AND resets hasUnread.
+    repo.removeAppFromHistory("slack")
+    assertTrue(repo.history.value.isEmpty())
+    assertFalse(repo.hasUnread.value)
+
+    // clearHistory cancels mirrored notifications in shade.
+    repo.clearHistory()
+    verify(exactly = 1) { poster.cancelAll() }
+  }
+
+  @Test
+  fun replaceableAndSequentialNotificationIdsUseDisjointRanges() {
+    val androidPoster = AndroidDesktopNotificationPoster(mockk(relaxed = true))
+    val replaceableId = androidPoster.resolveAndroidNotificationId(
+      DesktopNotification(id = "r1", appName = "Slack", summary = "Msg", replacesId = 42L),
+    )
+    val seqId1 = androidPoster.resolveAndroidNotificationId(
+      DesktopNotification(id = "s1", appName = "Slack", summary = "Msg", replacesId = 0L),
+    )
+    val seqId2 = androidPoster.resolveAndroidNotificationId(
+      DesktopNotification(id = "s2", appName = "Slack", summary = "Msg", replacesId = 0L),
+    )
+
+    assertTrue(
+      replaceableId in AndroidDesktopNotificationPoster.REPLACEABLE_ID_MIN until AndroidDesktopNotificationPoster.SEQUENTIAL_ID_MIN,
+    )
+    assertTrue(
+      seqId1 in AndroidDesktopNotificationPoster.SEQUENTIAL_ID_MIN until AndroidDesktopNotificationPoster.NOTIFICATION_ID_MAX,
+    )
+    assertTrue(
+      seqId2 in AndroidDesktopNotificationPoster.SEQUENTIAL_ID_MIN until AndroidDesktopNotificationPoster.NOTIFICATION_ID_MAX,
+    )
+    assertFalse(seqId1 == seqId2)
+  }
+
+  @Test
+  fun parseNotificationEventGeneratesUniqueFallbackIdsWithinSameMillisecond() {
+    val rawJson = """{"app_name":"Slack","summary":"Ping"}"""
+    val first = UcpProtocol.parseNotificationEventJson(rawJson)
+    val second = UcpProtocol.parseNotificationEventJson(rawJson)
+
+    assertTrue(first != null && first.id.isNotBlank())
+    assertTrue(second != null && second.id.isNotBlank())
+    assertFalse(first!!.id == second!!.id)
   }
 }

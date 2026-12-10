@@ -295,3 +295,23 @@ func TestLiveHostResourcesAndNotificationMonitor(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+func TestGSettingsDNDCheckerCachesFallbackOnError(t *testing.T) {
+	calls := 0
+	checker := &GSettingsDNDChecker{
+		queryFn: func(_ context.Context) (string, error) {
+			calls++
+			return "", context.DeadlineExceeded
+		},
+	}
+
+	if checker.IsDoNotDisturb(context.Background()) {
+		t.Fatalf("expected fail-open false when gsettings query fails")
+	}
+	if checker.IsDoNotDisturb(context.Background()) {
+		t.Fatalf("expected cached false on second call within TTL")
+	}
+	if calls != 1 {
+		t.Fatalf("expected error fallback to be cached for TTL (1 query), got %d", calls)
+	}
+}
