@@ -226,7 +226,8 @@
           <span class="section-kicker">Interactive v2.0.0 Tour</span>
           <h2>Every screen, captured live with all services active.</h2>
           <p>
-            Explore all 7 production screens directly from a paired Android 16:10 control tablet connected to an active
+            Explore all 7 production screens in both <strong>Landscape (2560×1600)</strong> and
+            <strong>Portrait (1600×2560)</strong> directly from a paired Android control tablet connected to an active
             Ubuntu GNOME session—PipeWire audio, dual monitors, dual fans, MPRIS media, XDG apps, and Chrome profiles.
           </p>
         </div>
@@ -235,7 +236,7 @@
 
         <div class="showcase-stage">
           <div>
-            <div class="tablet-frame">
+            <div class="tablet-frame" id="showcase-tablet-frame">
               <div
                 class="tablet-screen-wrap"
                 id="showcase-screen-wrap"
@@ -263,7 +264,15 @@
                   Next →
                 </button>
               </div>
-              <span class="stage-counter" id="stage-counter">01 / 07 · 2560×1600 Live Capture</span>
+              <div class="orientation-toggle" role="group" aria-label="Screenshot orientation">
+                <button type="button" class="orient-btn active" id="orient-landscape" aria-pressed="true">
+                  Landscape
+                </button>
+                <button type="button" class="orient-btn" id="orient-portrait" aria-pressed="false">
+                  Portrait
+                </button>
+              </div>
+              <span class="stage-counter" id="stage-counter">01 / 07 · 2560×1600 Landscape</span>
             </div>
           </div>
 

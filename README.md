@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="packaging/icons/aexdeck.svg" alt="AEXDeck Icon" width="88" height="88" />
-
-# AEXDeck (AEXDeck)
+<p align="center">
+  <img src="site/assets/readme-banner.png" alt="AEXDeck — Local-First Control Deck for Ubuntu GNOME" width="100%" />
+</p>
 
 **Turn your Android device into a real-time, Stream Deck–style control surface for your Ubuntu GNOME desktop over local Wi-Fi/LAN.**
 
-[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v1.1.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
+[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v2.0.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
 [![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
@@ -20,11 +20,11 @@
 
 AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no background polling storms, and zero arbitrary shell execution.
 
-## 📸 Interface Preview (`v1.1.0`)
+## 📸 Interface Preview (`v2.0.0`)
 
 <p align="center">
   <a href="https://ardinal03.github.io/aexdeck/">
-    <img src="site/assets/screenshots/01-dashboard.webp" alt="AEXDeck v1.1.0 2-Pane Dashboard & Macro Deck" width="100%" />
+    <img src="site/assets/screenshots/01-dashboard.webp" alt="AEXDeck v2.0.0 2-Pane Dashboard & Macro Deck" width="100%" />
   </a>
 </p>
 
@@ -34,7 +34,13 @@ AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppI
 | **Hybrid XDG App Launcher** | **Web Links & Chrome Profiles** | **Trusted Host Bridge (`aexdeck-1`)** |
 | ![Apps Launcher](site/assets/screenshots/05-apps-launcher.webp) | ![Web Links](site/assets/screenshots/06-web-links.webp) | ![Host Bridge](site/assets/screenshots/07-connected-bridge.webp) |
 
-> 🌐 **Explore the full interactive `v1.1.0` showcase:** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
+### 📱 Adaptive Portrait Layout
+
+| Dashboard (Portrait) | Audio Studio (Portrait) | Power & Thermal (Portrait) | Web Links (Portrait) |
+| :---: | :---: | :---: | :---: |
+| ![Dashboard Portrait](site/assets/screenshots/01-dashboard-portrait.webp) | ![Audio Portrait](site/assets/screenshots/02-audio-studio-portrait.webp) | ![Power Portrait](site/assets/screenshots/04-power-thermal-portrait.webp) | ![Web Links Portrait](site/assets/screenshots/06-web-links-portrait.webp) |
+
+> 🌐 **Explore the full interactive `v2.0.0` multi-orientation showcase:** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
 
 ## ✨ Key Features
 

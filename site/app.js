@@ -9,6 +9,7 @@
       routeBadge: 'DashboardRoute · 2-Pane Deck',
       title: 'Bento Control Surface & Pinned Macro Deck',
       src: 'assets/screenshots/01-dashboard.webp',
+      portraitSrc: 'assets/screenshots/01-dashboard-portrait.webp',
       alt: 'AEXDeck v2.0.0 2-pane landscape Dashboard showing master volume, symmetrical power and multi-monitor display cards, MPRIS media playback, pinned 4-slot quick actions (Lock, Mic, Fan, Night), notification bell, and pinned Ubuntu apps.',
       desc: 'Widescreen 2-pane Stream Deck layout pairing real-time Bento system controls on the left with a drag-reorderable Ubuntu app macro deck on the right.',
       highlights: [
@@ -25,6 +26,7 @@
       routeBadge: 'AudioRoute · PipeWire Mixer',
       title: 'Audio Studio, Mic Gain & Per-App Routing',
       src: 'assets/screenshots/02-audio-studio.webp',
+      portraitSrc: 'assets/screenshots/02-audio-studio-portrait.webp',
       alt: 'AEXDeck v2.0.0 Audio Studio showing 3 output sinks, microphone gain slider, and per-application volume and output sink mixer.',
       desc: 'Switch output sinks while seamlessly migrating active playback streams, tune microphone input gain, and mix individual desktop apps in real time.',
       highlights: [
@@ -41,6 +43,7 @@
       routeBadge: 'DisplayRoute · Multi-Monitor',
       title: 'Multi-Monitor Brightness & GNOME Night Light',
       src: 'assets/screenshots/03-display-nightlight.webp',
+      portraitSrc: 'assets/screenshots/03-display-nightlight-portrait.webp',
       alt: 'AEXDeck v2.0.0 Display screen controlling built-in eDP-1 hardware backlight, external MSI DP-1 monitor brightness, quick presets, and GNOME Night Light.',
       desc: 'Unified brightness control across laptop panels and external desktop monitors—even when external monitors lack hardware DDC/CI support.',
       highlights: [
@@ -57,6 +60,7 @@
       routeBadge: 'PowerRoute · Fan & Sensors',
       title: 'Power Profiles, Fan Boost & Thermal Telemetry',
       src: 'assets/screenshots/04-power-thermal.webp',
+      portraitSrc: 'assets/screenshots/04-power-thermal-portrait.webp',
       alt: 'AEXDeck v2.0.0 Power and Thermal screen displaying Saver/Balanced/Performance profiles, Fan 1 and Fan 2 RPM, CPU and GPU temperatures, System Resources telemetry (CPU, RAM GiB, multi-disk / and /data, live network speed, uptime), system power actions, and battery health.',
       desc: 'Full thermal and power command center for Ubuntu laptops and workstations with scoped hwmon fan boost and peripheral battery tracking.',
       highlights: [
@@ -73,6 +77,7 @@
       routeBadge: 'AppsRoute · Hybrid XDG Catalog',
       title: 'Hybrid XDG Application Launcher',
       src: 'assets/screenshots/05-apps-launcher.webp',
+      portraitSrc: 'assets/screenshots/05-apps-launcher-portrait.webp',
       alt: 'AEXDeck v2.0.0 Apps screen listing GNOME Favorites and installed desktop apps with native Ubuntu icons, search bar, category chips, and pin buttons.',
       desc: 'Dynamically discovers launchable GUI desktop entries across APT, ~/.local, JetBrains Toolbox, Snap, and Flatpak—with crisp native icon rendering.',
       highlights: [
@@ -89,6 +94,7 @@
       routeBadge: 'WebLinksRoute · Chrome Profiles',
       title: 'Web Links & Multi-Profile Chrome Launcher',
       src: 'assets/screenshots/06-web-links.webp',
+      portraitSrc: 'assets/screenshots/06-web-links-portrait.webp',
       alt: 'AEXDeck v2.0.0 Web Links screen showing 5 detected Google Chrome profiles, category filters, and brand-tinted web shortcut cards.',
       desc: 'Open curated workspaces and favorite web apps directly inside the exact Google Chrome profile and window mode you need on your Ubuntu desktop.',
       highlights: [
@@ -105,6 +111,7 @@
       routeBadge: 'PairingRoute · Mutual Ed25519',
       title: 'Zero-Config LAN Discovery & Trusted Host Bridge',
       src: 'assets/screenshots/07-connected-bridge.webp',
+      portraitSrc: 'assets/screenshots/07-connected-bridge-portrait.webp',
       alt: 'AEXDeck v2.0.0 Manage Connection screen showing mDNS/UDP radar stage, active saved Ubuntu host on port 8443, dev host isolation on port 18443, and manual IP option.',
       desc: 'Seamless mDNS and UDP discovery paired with mutual Ed25519 TLS key-pinning, multi-PC switching, and strict Dev/Prod port isolation.',
       highlights: [
@@ -176,10 +183,12 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
   };
 
   let activeIndex = 0;
+  let activeOrientation = 'landscape';
   let activeSnippet = 'deb';
 
   // Showcase DOM elements
   const tabsContainer = document.getElementById('screen-tabs');
+  const tabletFrame = document.getElementById('showcase-tablet-frame');
   const stageImg = document.getElementById('showcase-img');
   const stageWrap = document.getElementById('showcase-screen-wrap');
   const heroWrap = document.getElementById('hero-screen-wrap');
@@ -191,6 +200,8 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
   const counterEl = document.getElementById('stage-counter');
   const prevBtn = document.getElementById('stage-prev');
   const nextBtn = document.getElementById('stage-next');
+  const orientLandscapeBtn = document.getElementById('orient-landscape');
+  const orientPortraitBtn = document.getElementById('orient-portrait');
 
   // Lightbox DOM elements
   const lightbox = document.getElementById('lightbox');
@@ -201,10 +212,46 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
   const lightboxNext = document.getElementById('lightbox-next');
   let lightboxIndex = 0;
 
+  function getScreenSrc(screen) {
+    return activeOrientation === 'portrait' && screen.portraitSrc ? screen.portraitSrc : screen.src;
+  }
+
+  function formatCounter(screen) {
+    const resLabel = activeOrientation === 'portrait' ? '1600×2560 Portrait' : '2560×1600 Landscape';
+    return `${screen.num} / 0${SCREENS.length} · ${resLabel}`;
+  }
+
   function preloadScreen(idx) {
     const item = SCREENS[(idx + SCREENS.length) % SCREENS.length];
     const img = new Image();
-    img.src = item.src;
+    img.src = getScreenSrc(item);
+  }
+
+  function setOrientation(mode) {
+    const next = mode === 'portrait' ? 'portrait' : 'landscape';
+    if (next === activeOrientation) return;
+    activeOrientation = next;
+    const isPortrait = activeOrientation === 'portrait';
+
+    if (orientLandscapeBtn) {
+      orientLandscapeBtn.classList.toggle('active', !isPortrait);
+      orientLandscapeBtn.setAttribute('aria-pressed', !isPortrait ? 'true' : 'false');
+    }
+    if (orientPortraitBtn) {
+      orientPortraitBtn.classList.toggle('active', isPortrait);
+      orientPortraitBtn.setAttribute('aria-pressed', isPortrait ? 'true' : 'false');
+    }
+    if (tabletFrame) {
+      tabletFrame.classList.toggle('is-portrait', isPortrait);
+    }
+    if (lightboxImg) {
+      lightboxImg.classList.toggle('is-portrait', isPortrait);
+    }
+
+    selectScreen(activeIndex);
+    if (lightbox && lightbox.classList.contains('open')) {
+      updateLightboxContent();
+    }
   }
 
   function renderTabs() {
@@ -235,10 +282,13 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
     }
 
     if (stageImg) {
+      const isPortrait = activeOrientation === 'portrait';
       stageImg.style.opacity = '0.35';
       setTimeout(() => {
-        stageImg.src = s.src;
+        stageImg.src = getScreenSrc(s);
         stageImg.alt = s.alt;
+        stageImg.width = isPortrait ? 1600 : 2560;
+        stageImg.height = isPortrait ? 2560 : 1600;
         stageImg.style.opacity = '1';
       }, 90);
     }
@@ -246,7 +296,7 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
     if (routeEl) routeEl.textContent = s.routeBadge;
     if (titleEl) titleEl.textContent = s.title;
     if (descEl) descEl.textContent = s.desc;
-    if (counterEl) counterEl.textContent = `${s.num} / 0${SCREENS.length} · 2560×1600 Live Capture`;
+    if (counterEl) counterEl.textContent = formatCounter(s);
 
     if (listEl) {
       listEl.innerHTML = s.highlights
@@ -274,9 +324,11 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
 
   function updateLightboxContent() {
     const s = SCREENS[lightboxIndex];
-    lightboxImg.src = s.src;
+    const isPortrait = activeOrientation === 'portrait';
+    lightboxImg.classList.toggle('is-portrait', isPortrait);
+    lightboxImg.src = getScreenSrc(s);
     lightboxImg.alt = s.alt;
-    lightboxTitle.textContent = `${s.num}. ${s.title}`;
+    lightboxTitle.textContent = `${s.num}. ${s.title} (${isPortrait ? 'Portrait' : 'Landscape'})`;
   }
 
   function closeLightbox() {
@@ -287,6 +339,8 @@ cd android && ./gradlew testDebugUnitTest assembleRelease --no-daemon`,
 
   if (prevBtn) prevBtn.addEventListener('click', () => selectScreen(activeIndex - 1));
   if (nextBtn) nextBtn.addEventListener('click', () => selectScreen(activeIndex + 1));
+  if (orientLandscapeBtn) orientLandscapeBtn.addEventListener('click', () => setOrientation('landscape'));
+  if (orientPortraitBtn) orientPortraitBtn.addEventListener('click', () => setOrientation('portrait'));
 
   if (stageWrap) {
     stageWrap.addEventListener('click', () => openLightbox(activeIndex));
