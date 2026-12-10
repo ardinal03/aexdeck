@@ -530,6 +530,9 @@ func executeMacroWithServices(
 		if err != nil {
 			return "", err
 		}
+		if volumeCtrl != nil {
+			volumeCtrl.SyncNow(ctx)
+		}
 		data, err := json.Marshal(state)
 		if err != nil {
 			return "", err

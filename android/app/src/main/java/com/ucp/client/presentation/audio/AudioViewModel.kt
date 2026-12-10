@@ -40,6 +40,7 @@ data class AudioUiState(
   val isRefreshing: Boolean = false,
   val switchingSinkName: String? = null,
   val switchingSourceName: String? = null,
+  val movingStreamIds: Set<Int> = emptySet(),
   val statusMessage: String = "",
   val banner: InAppBanner? = null,
 ) {
@@ -111,6 +112,7 @@ class AudioViewModel @Inject constructor(
   }
 
   private var outputVolumeJob: Job? = null
+  private var outputMuteJob: Job? = null
   private var outputWakeSignal: CompletableDeferred<Unit>? = null
   private var pendingOutputVolume: Int? = null
   private var lastSentOutputVolume: Int? = null
@@ -120,6 +122,7 @@ class AudioViewModel @Inject constructor(
   private var outputSettleJob: Job? = null
 
   private var micVolumeJob: Job? = null
+  private var micMuteJob: Job? = null
   private var micWakeSignal: CompletableDeferred<Unit>? = null
   private var pendingMicVolume: Int? = null
   private var lastSentMicVolume: Int? = null
@@ -129,6 +132,8 @@ class AudioViewModel @Inject constructor(
   private var micSettleJob: Job? = null
 
   private val appVolumeJobs = HashMap<Int, Job>()
+  private val appMuteJobs = HashMap<Int, Job>()
+  private val appMoveJobs = HashMap<Int, Job>()
   private val appWakeSignals = HashMap<Int, CompletableDeferred<Unit>>()
   private val pendingAppVolumes = HashMap<Int, Int>()
   private val pendingAppNames = HashMap<Int, String>()
@@ -161,9 +166,32 @@ class AudioViewModel @Inject constructor(
     }
 
     viewModelScope.launch {
-      getAudioStateUseCase()
-      if (!macroRepository.volumeState.value.synced) {
-        macroRepository.refreshVolume()
+      val needsColdSync = !audioRepository.audioState.value.synced || !macroRepository.volumeState.value.synced
+      if (needsColdSync) {
+        _uiState.update { it.copy(isRefreshing = true) }
+      }
+      try {
+        val audioRes = getAudioStateUseCase()
+        val volRes = if (!macroRepository.volumeState.value.synced) {
+          macroRepository.refreshVolume()
+        } else {
+          null
+        }
+        if (!audioRes.success) {
+          bannerController.show(
+            message = audioRes.error.ifBlank { "Unable to load audio state" },
+            severity = BannerSeverity.ERROR,
+          )
+        } else if (volRes != null && !volRes.success) {
+          bannerController.show(
+            message = volRes.error.ifBlank { "Unable to sync volume state" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (needsColdSync) {
+          _uiState.update { it.copy(isRefreshing = false) }
+        }
       }
     }
   }
@@ -174,10 +202,15 @@ class AudioViewModel @Inject constructor(
       _uiState.update { it.copy(isRefreshing = true) }
       try {
         val res = refreshAudioStateUseCase()
-        macroRepository.refreshVolume()
+        val volRes = macroRepository.refreshVolume()
         if (!res.success) {
           bannerController.show(
             message = res.error.ifBlank { "Unable to refresh audio state" },
+            severity = BannerSeverity.ERROR,
+          )
+        } else if (!volRes.success) {
+          bannerController.show(
+            message = volRes.error.ifBlank { "Unable to refresh volume state" },
             severity = BannerSeverity.ERROR,
           )
         }
@@ -212,14 +245,21 @@ class AudioViewModel @Inject constructor(
   }
 
   fun toggleOutputMute() {
+    if (outputMuteJob?.isActive == true) return
     cancelOutputInteraction(clearLastSent = true)
-    viewModelScope.launch {
-      val res = macroRepository.toggleMute()
-      if (!res.success) {
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to toggle output mute" },
-          severity = BannerSeverity.ERROR,
-        )
+    outputMuteJob = viewModelScope.launch {
+      try {
+        val res = macroRepository.toggleMute()
+        if (!res.success) {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to toggle output mute" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (outputMuteJob === coroutineContext[Job]) {
+          outputMuteJob = null
+        }
       }
     }
   }
@@ -286,14 +326,21 @@ class AudioViewModel @Inject constructor(
   }
 
   fun toggleMicMute() {
+    if (micMuteJob?.isActive == true) return
     cancelMicInteraction(clearLastSent = true)
-    viewModelScope.launch {
-      val res = toggleMicMuteUseCase()
-      if (!res.success) {
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to toggle mic mute" },
-          severity = BannerSeverity.ERROR,
-        )
+    micMuteJob = viewModelScope.launch {
+      try {
+        val res = toggleMicMuteUseCase()
+        if (!res.success) {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to toggle mic mute" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (micMuteJob === coroutineContext[Job]) {
+          micMuteJob = null
+        }
       }
     }
   }
@@ -375,32 +422,48 @@ class AudioViewModel @Inject constructor(
   }
 
   fun toggleAppMute(stream: AudioAppStream) {
+    if (appMuteJobs[stream.id]?.isActive == true) return
     cancelAppInteraction(stream.id, clearLastSent = true)
-    viewModelScope.launch {
-      val res = setAppMuteUseCase(streamId = stream.id, muted = !stream.muted)
-      if (!res.success) {
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to toggle ${stream.appName} mute" },
-          severity = BannerSeverity.ERROR,
-        )
+    val effectivelyMuted = stream.muted || stream.volume <= 0
+    appMuteJobs[stream.id] = viewModelScope.launch {
+      try {
+        val res = setAppMuteUseCase(streamId = stream.id, muted = !effectivelyMuted)
+        if (!res.success) {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to toggle ${stream.appName} mute" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (appMuteJobs[stream.id] === coroutineContext[Job]) {
+          appMuteJobs.remove(stream.id)
+        }
       }
     }
   }
 
   fun moveAppToSink(stream: AudioAppStream, sink: AudioSink) {
-    if (stream.sinkName == sink.name) return
-    viewModelScope.launch {
-      val res = moveAppSinkUseCase(streamId = stream.id, sinkName = sink.name)
-      if (res.success) {
-        bannerController.show(
-          message = "Routed ${stream.appName} to ${sink.description}",
-          severity = BannerSeverity.SUCCESS,
-        )
-      } else {
-        bannerController.show(
-          message = res.error.ifBlank { "Failed to route ${stream.appName}" },
-          severity = BannerSeverity.ERROR,
-        )
+    if (stream.sinkName == sink.name || appMoveJobs[stream.id]?.isActive == true) return
+    _uiState.update { it.copy(movingStreamIds = it.movingStreamIds + stream.id) }
+    appMoveJobs[stream.id] = viewModelScope.launch {
+      try {
+        val res = moveAppSinkUseCase(streamId = stream.id, sinkName = sink.name)
+        if (res.success) {
+          bannerController.show(
+            message = "Routed ${stream.appName} to ${sink.description}",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to route ${stream.appName}" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (appMoveJobs[stream.id] === coroutineContext[Job]) {
+          appMoveJobs.remove(stream.id)
+        }
+        _uiState.update { it.copy(movingStreamIds = it.movingStreamIds - stream.id) }
       }
     }
   }
@@ -749,13 +812,19 @@ class AudioViewModel @Inject constructor(
       addAll(pendingAppVolumes.keys)
       addAll(pendingAppNames.keys)
       addAll(appVolumeJobs.keys)
+      addAll(appMuteJobs.keys)
+      addAll(appMoveJobs.keys)
       addAll(appSettleJobs.keys)
       addAll(appInteractionGen.keys)
       removeAll(activeIds)
     }
     for (id in disappearedIds) {
       cancelAppInteraction(id, clearLastSent = true)
+      appMoveJobs.remove(id)?.cancel()
       appInteractionGen.remove(id)
+    }
+    if (disappearedIds.isNotEmpty()) {
+      _uiState.update { it.copy(movingStreamIds = it.movingStreamIds - disappearedIds) }
     }
   }
 
@@ -773,6 +842,8 @@ class AudioViewModel @Inject constructor(
     outputInteractionGen += 1L
     outputVolumeJob?.cancel()
     outputVolumeJob = null
+    outputMuteJob?.cancel()
+    outputMuteJob = null
     outputWakeSignal?.cancel()
     outputWakeSignal = null
     outputSettleJob?.cancel()
@@ -789,6 +860,8 @@ class AudioViewModel @Inject constructor(
     micInteractionGen += 1L
     micVolumeJob?.cancel()
     micVolumeJob = null
+    micMuteJob?.cancel()
+    micMuteJob = null
     micWakeSignal?.cancel()
     micWakeSignal = null
     micSettleJob?.cancel()
@@ -804,6 +877,7 @@ class AudioViewModel @Inject constructor(
   private fun cancelAppInteraction(streamId: Int, clearLastSent: Boolean) {
     appInteractionGen[streamId] = (appInteractionGen[streamId] ?: 0L) + 1L
     appVolumeJobs.remove(streamId)?.cancel()
+    appMuteJobs.remove(streamId)?.cancel()
     appWakeSignals.remove(streamId)?.cancel()
     appSettleJobs.remove(streamId)?.cancel()
     pendingAppVolumes.remove(streamId)
@@ -818,9 +892,17 @@ class AudioViewModel @Inject constructor(
   override fun onCleared() {
     cancelOutputInteraction(clearLastSent = true)
     cancelMicInteraction(clearLastSent = true)
-    val allStreamIds = (appVolumeJobs.keys + appSettleJobs.keys + activeAppLocks + lastSentAppVolumes.keys).toList()
+    val allStreamIds = (
+      appVolumeJobs.keys +
+        appMuteJobs.keys +
+        appMoveJobs.keys +
+        appSettleJobs.keys +
+        activeAppLocks +
+        lastSentAppVolumes.keys
+      ).toList()
     for (id in allStreamIds) {
       cancelAppInteraction(id, clearLastSent = true)
+      appMoveJobs.remove(id)?.cancel()
     }
     appInteractionGen.clear()
     super.onCleared()

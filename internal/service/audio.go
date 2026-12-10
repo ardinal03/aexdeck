@@ -49,6 +49,7 @@ type AudioBackend interface {
 // and per-application volume mixing with event-driven real-time synchronization.
 type AudioController struct {
 	opMu              sync.Mutex
+	publishMu         sync.Mutex
 	mu                sync.Mutex
 	backend           AudioBackend
 	onChange          func(transport.AudioStatePayload)
@@ -102,7 +103,7 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 		c.hasCached = false
 		c.cachedPayload = unavail
 		c.mu.Unlock()
-		c.publishIfChanged(unavail)
+		c.publishIfChanged(gen, unavail)
 		return unavail
 	}
 
@@ -123,7 +124,7 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 	out := cloneAudioState(payload)
 	c.mu.Unlock()
 
-	c.publishIfChanged(out)
+	c.publishIfChanged(gen, out)
 	return out
 }
 
@@ -281,7 +282,9 @@ func (c *AudioController) setMicMuteWithSnapLocked(ctx context.Context, snap Aud
 			if restore <= 0 {
 				restore = defaultFallbackVolume
 			}
-			_ = c.backend.SetSourceVolume(ctx, targetSource, restore)
+			if err := c.backend.SetSourceVolume(ctx, targetSource, restore); err != nil {
+				return c.Refresh(ctx), fmt.Errorf("restore mic volume: %w", err)
+			}
 		}
 		if err := c.backend.SetSourceMute(ctx, targetSource, false); err != nil {
 			return c.Refresh(ctx), fmt.Errorf("unmute mic: %w", err)
@@ -314,7 +317,9 @@ func (c *AudioController) SetAppVolume(ctx context.Context, streamID int, reques
 			return c.Refresh(ctx), fmt.Errorf("set app volume: %w", err)
 		}
 		if !stream.Muted {
-			_ = c.backend.SetSinkInputMute(ctx, streamID, true)
+			if err := c.backend.SetSinkInputMute(ctx, streamID, true); err != nil {
+				return c.Refresh(ctx), fmt.Errorf("mute app stream: %w", err)
+			}
 		}
 	} else {
 		if stream.Muted {
@@ -347,7 +352,9 @@ func (c *AudioController) SetAppMute(ctx context.Context, streamID int, muted bo
 		return c.GetState(ctx), fmt.Errorf("audio stream %d is no longer active", streamID)
 	}
 	if !muted && stream.Volume == 0 {
-		_ = c.backend.SetSinkInputVolume(ctx, streamID, defaultFallbackVolume)
+		if err := c.backend.SetSinkInputVolume(ctx, streamID, defaultFallbackVolume); err != nil {
+			return c.Refresh(ctx), fmt.Errorf("restore app volume: %w", err)
+		}
 	}
 	if err := c.backend.SetSinkInputMute(ctx, streamID, muted); err != nil {
 		return c.Refresh(ctx), fmt.Errorf("set app mute: %w", err)
@@ -455,15 +462,18 @@ func (c *AudioController) ensureFreshSnapshot(ctx context.Context) (AudioSnapsho
 	return c.backend.GetSnapshot(ctx)
 }
 
-func (c *AudioController) publishIfChanged(state transport.AudioStatePayload) {
+func (c *AudioController) publishIfChanged(gen uint64, state transport.AudioStatePayload) {
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return
 	}
 	sig := string(encoded)
 
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
+
 	c.mu.Lock()
-	if c.lastPublishedJSON == sig {
+	if gen < c.appliedSeq || c.lastPublishedJSON == sig {
 		c.mu.Unlock()
 		return
 	}

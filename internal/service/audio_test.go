@@ -11,9 +11,12 @@ import (
 )
 
 type fakeAudioBackend struct {
-	mu          sync.Mutex
-	snap        AudioSnapshot
-	snapErr     error
+	mu               sync.Mutex
+	snap             AudioSnapshot
+	snapErr          error
+	setSourceVolErr  error
+	setAppVolErr     error
+	setAppMuteErr    error
 	movedInputs []struct {
 		id   int
 		sink string
@@ -96,6 +99,9 @@ func (f *fakeAudioBackend) MoveSourceOutput(_ context.Context, outputID int, sou
 func (f *fakeAudioBackend) SetSourceVolume(_ context.Context, sourceName string, percent int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setSourceVolErr != nil {
+		return f.setSourceVolErr
+	}
 	f.sourceVolCalls = append(f.sourceVolCalls, percent)
 	f.snap.MicVolume = percent
 	for i := range f.snap.Sources {
@@ -122,6 +128,9 @@ func (f *fakeAudioBackend) SetSourceMute(_ context.Context, sourceName string, m
 func (f *fakeAudioBackend) SetSinkInputVolume(_ context.Context, streamID int, percent int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setAppVolErr != nil {
+		return f.setAppVolErr
+	}
 	f.appVolCalls = append(f.appVolCalls, struct {
 		id  int
 		vol int
@@ -137,6 +146,9 @@ func (f *fakeAudioBackend) SetSinkInputVolume(_ context.Context, streamID int, p
 func (f *fakeAudioBackend) SetSinkInputMute(_ context.Context, streamID int, muted bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setAppMuteErr != nil {
+		return f.setAppMuteErr
+	}
 	f.appMuteCalls = append(f.appMuteCalls, struct {
 		id    int
 		muted bool
@@ -345,5 +357,114 @@ func TestAudioControllerRefreshErrorClearsStaleCache(t *testing.T) {
 	after := ctrl.GetState(ctx)
 	if after.Available {
 		t.Fatalf("expected GetState after Refresh error to return Available=false, got %+v", after)
+	}
+}
+
+func TestAudioControllerPublishIfChangedDropsStaleGen(t *testing.T) {
+	var published []string
+	ctrl := NewAudioController(&fakeAudioBackend{}, func(s transport.AudioStatePayload) {
+		published = append(published, s.DefaultSinkName)
+	})
+
+	ctrl.mu.Lock()
+	ctrl.appliedSeq = 2
+	ctrl.mu.Unlock()
+
+	// Stale generation (1 < 2) must be dropped and must not pollute lastPublishedJSON.
+	ctrl.publishIfChanged(1, transport.AudioStatePayload{Available: true, DefaultSinkName: "stale_sink"})
+	if len(published) != 0 {
+		t.Fatalf("expected stale gen publish to be dropped, got %v", published)
+	}
+
+	// Current generation (2 == 2) publishes normally.
+	ctrl.publishIfChanged(2, transport.AudioStatePayload{Available: true, DefaultSinkName: "fresh_sink"})
+	if len(published) != 1 || published[0] != "fresh_sink" {
+		t.Fatalf("expected fresh_sink publish, got %v", published)
+	}
+}
+
+func TestAudioControllerPropagatesRestoreAndAutoMuteErrors(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Unmute mic from 0% fails when restoring mic volume fails.
+	fakeMic := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			DefaultSourceName: "usb_mic",
+			MicAvailable:      true,
+			MicVolume:         0,
+			MicMuted:          true,
+		},
+		setSourceVolErr: errors.New("pactl set-source-volume failed"),
+	}
+	ctrlMic := NewAudioController(fakeMic, nil)
+	if _, err := ctrlMic.SetMicMute(ctx, false); err == nil {
+		t.Fatalf("expected error when restoring mic volume fails on unmute")
+	}
+
+	// 2. Setting app volume to 0% fails when auto-mute fails.
+	fakeAppMute := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			AppStreams: []transport.AudioAppStreamPayload{
+				{ID: 42, AppName: "Spotify", Volume: 50, Muted: false},
+			},
+		},
+		setAppMuteErr: errors.New("pactl set-sink-input-mute failed"),
+	}
+	ctrlAppMute := NewAudioController(fakeAppMute, nil)
+	if _, err := ctrlAppMute.SetAppVolume(ctx, 42, 0); err == nil {
+		t.Fatalf("expected error when auto-muting app stream at 0%% fails")
+	}
+
+	// 3. Unmuting app stream at 0% fails when restoring app volume fails.
+	fakeAppVol := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			AppStreams: []transport.AudioAppStreamPayload{
+				{ID: 42, AppName: "Spotify", Volume: 0, Muted: true},
+			},
+		},
+		setAppVolErr: errors.New("pactl set-sink-input-volume failed"),
+	}
+	ctrlAppVol := NewAudioController(fakeAppVol, nil)
+	if _, err := ctrlAppVol.SetAppMute(ctx, 42, false); err == nil {
+		t.Fatalf("expected error when restoring app volume from 0%% fails on unmute")
+	}
+}
+
+func TestMacroAudioSetDefaultSinkSyncsVolumeController(t *testing.T) {
+	fakeAudio := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			DefaultSinkName: "speakers",
+			Sinks: []transport.AudioSinkPayload{
+				{Index: 1, Name: "speakers", Description: "Speakers", IsDefault: true},
+				{Index: 2, Name: "headphones", Description: "Headphones", IsDefault: false},
+			},
+		},
+	}
+	fakeVol := &fakeVolumeBackend{volume: 45, muted: false, sinkName: "Speakers"}
+	audioCtrl := NewAudioController(fakeAudio, nil)
+	var syncedStates []transport.VolumeStatePayload
+	volCtrl := NewVolumeController(fakeVol, func(s transport.VolumeStatePayload) {
+		syncedStates = append(syncedStates, s)
+	})
+
+	// Warm volume cache with old sink.
+	_ = volCtrl.GetState(context.Background())
+
+	// Simulate backend now reporting the new sink after switch.
+	fakeVol.mu.Lock()
+	fakeVol.sinkName = "Headphones"
+	fakeVol.volume = 70
+	fakeVol.mu.Unlock()
+
+	if _, err := executeMacroWithServices(
+		"audio_set_default_sink",
+		"m-sync",
+		json.RawMessage(`{"sink_name":"headphones"}`),
+		macroControllers{audio: audioCtrl, volume: volCtrl},
+	); err != nil {
+		t.Fatalf("audio_set_default_sink failed: %v", err)
+	}
+	if len(syncedStates) == 0 || syncedStates[len(syncedStates)-1].SinkName != "Headphones" {
+		t.Fatalf("expected VolumeController to sync immediately after sink switch, got %+v", syncedStates)
 	}
 }

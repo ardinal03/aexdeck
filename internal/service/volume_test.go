@@ -221,3 +221,76 @@ func TestPactlCommandForcesCLocale(t *testing.T) {
 		t.Fatalf("expected effective LANG=C in pactl cmd.Env, got %q", lastLang)
 	}
 }
+
+func TestVolumeControllerNilBackendAndMuteErrorClearsCache(t *testing.T) {
+	ctx := context.Background()
+
+	// Nil backend must not panic on any controller method.
+	nilCtrl := NewVolumeController(nil, nil)
+	if st := nilCtrl.GetState(ctx); st.Available {
+		t.Fatalf("expected Available=false for nil backend GetState")
+	}
+	if st := nilCtrl.SyncNow(ctx); st.Available {
+		t.Fatalf("expected Available=false for nil backend SyncNow")
+	}
+	if _, err := nilCtrl.SetVolume(ctx, 50); err == nil {
+		t.Fatalf("expected error for nil backend SetVolume")
+	}
+	if _, err := nilCtrl.SetMute(ctx, true); err == nil {
+		t.Fatalf("expected error for nil backend SetMute")
+	}
+	if _, err := nilCtrl.ToggleMute(ctx); err == nil {
+		t.Fatalf("expected error for nil backend ToggleMute")
+	}
+	nilCtrl.StartWatcher(ctx)
+
+	// SetMute / ToggleMute backend failure must invalidate hasCachedState so SetVolume won't use stale cache.
+	fake := &fakeVolumeBackend{volume: 55, muted: false, sinkName: "Speakers"}
+	ctrl := NewVolumeController(fake, nil)
+	_ = ctrl.GetState(ctx) // warm cache
+
+	fake.mu.Lock()
+	fake.err = errors.New("pipewire disconnected")
+	fake.mu.Unlock()
+
+	if _, err := ctrl.SetMute(ctx, true); err == nil {
+		t.Fatalf("expected SetMute to fail when backend is down")
+	}
+	if _, err := ctrl.SetVolume(ctx, 55); err == nil {
+		t.Fatalf("expected SetVolume after SetMute error to re-query backend and fail, not reuse stale cache")
+	}
+
+	// Recover, warm cache again, then fail via ToggleMute.
+	fake.mu.Lock()
+	fake.err = nil
+	fake.mu.Unlock()
+	_ = ctrl.GetState(ctx)
+
+	fake.mu.Lock()
+	fake.err = errors.New("pipewire disconnected")
+	fake.mu.Unlock()
+	if _, err := ctrl.ToggleMute(ctx); err == nil {
+		t.Fatalf("expected ToggleMute to fail when backend is down")
+	}
+	if _, err := ctrl.SetVolume(ctx, 55); err == nil {
+		t.Fatalf("expected SetVolume after ToggleMute error to re-query backend and fail, not reuse stale cache")
+	}
+}
+
+func TestIsMasterVolumePactlEventExcludesSinkInput(t *testing.T) {
+	if !isMasterVolumePactlEvent("Event 'change' on sink #52") {
+		t.Errorf("expected sink event to match")
+	}
+	if !isMasterVolumePactlEvent("Event 'change' on server #0") {
+		t.Errorf("expected server event to match")
+	}
+	if isMasterVolumePactlEvent("Event 'change' on sink-input #109") {
+		t.Errorf("expected sink-input event to be excluded")
+	}
+	if isMasterVolumePactlEvent("Event 'new' on sink-input #12") {
+		t.Errorf("expected new sink-input event to be excluded")
+	}
+	if isMasterVolumePactlEvent("Event 'change' on source #3") {
+		t.Errorf("expected source event to be excluded")
+	}
+}

@@ -1,151 +1,289 @@
 # Next Release Plan
 
-- **Base Release:** `v1.1.0`
-- **Target Version:** `v1.2.0` (Minor release — fitur baru + bugfix + UI/UX redesign)
-- **Status:** `Release Ready` (Phase 1, Phase 2, hardening & screenshot selesai — versi dibump ke `1.2.0`)
+- **Base Release:** `v1.2.0`
+- **Target Version:** `v2.0.0` (Major release — Surgical Hardening Scope #1–#10 + Full Technical Rebrand ke **AexDeck**; `v1.2.1` di-skip)
+- **Status:** `In Planning` (Audit & verifikasi ulang Phase 1 untuk Scope #1–#10 selesai, 80 temuan terverifikasi; blueprint rebranding tersedia di [`docs/rebranding-aexdeck.md`](rebranding-aexdeck.md) — menunggu eksekusi Phase 2)
 
 ---
 
 ## Urutan Eksekusi (Execution Order)
 
-### Phase 1 — Quick Wins & Foundation (Tanpa Perubahan Protokol `ucp-1`)
-1. **Bugfix #1:** Fix `lock_screen` Polkit Admin Password Dialog di Ubuntu Desktop (Host).
-2. **Feature #3:** Battery-Aware Keep Screen Awake + upgrade `Settings & Diagnostics` sheet + penyederhanaan TopBar (Android — menjadi fondasi UI untuk semua client preferences).
-3. **UI/UX #1:** Redesign Homepage Bento Layout + 4-slot Quick Actions Strip + perbaikan `headerItemCount` dinamis (Android).
+### Surgical Hardening (Per Scope / Fitur)
+1. **Scope #1 — Audio Studio & Master Volume** (`Done — Phase 2 Patched & Verified`, 9 temuan full-stack Go + Android).
+2. **Scope #2 — MPRIS2 Media Player** (`Audited & Verified — Phase 1 Done`, 7 temuan full-stack Go + Android).
+3. **Scope #3 — Display & Night Light** (`Audited & Verified — Phase 1 Done`, 7 temuan full-stack Go + Android).
+4. **Scope #4 — Notification Mirroring** (`Audited & Verified — Phase 1 Done`, 7 temuan full-stack Go + Android).
+5. **Scope #5 — System Power, Power Profile, Fan & Thermal, & Lock Screen** (`Audited & Verified — Phase 1 Done`, 13 temuan full-stack Go + Android).
+6. **Scope #6 — System Resources** (`Audited & Verified — Phase 1 Done`, 3 temuan full-stack Go + Android).
+7. **Scope #7 — Batteries & Peripherals** (`Audited & Verified — Phase 1 Done`, 6 temuan full-stack Go + Android).
+8. **Scope #8 — App Launcher & Macro Deck Pinning** (`Audited & Verified — Phase 1 Done`, 13 temuan full-stack Go + Android).
+9. **Scope #9 — Web Links & Chrome Profiles** (`Audited & Verified — Phase 1 Done`, 9 temuan full-stack Go + Android).
+10. **Scope #10 — Pairing, Session & Connection Lifecycle** (`Audited & Verified — Phase 1 Done`, 6 temuan full-stack Go + Android).
+11. _Scope berikutnya akan ditambahkan bertahap._
 
-### Phase 2 — Cross-Stack `ucp-1` Protocol Features
-4. **Feature #2:** System Resources Telemetry Ultra-Ringan (CPU · RAM/Swap · Disk `/` · Network `↓/↑` · Uptime) di Layar Power & Thermal (optional fields di `PowerState`).
-5. **Feature #1:** Mirror Notifikasi Desktop Ubuntu → Android (`notification_event` one-way push).
+### Rebranding (Major Release `v2.0.0`)
+12. **Full Technical Rebrand → `AexDeck`** (`Planned` — Full Clean Break `ucp-1` → `aexdeck-1`, `ubuntu-control-panel` → `aexdeck`, `com.ucp.client` → `com.aexdeck.client`). Lihat blueprint lengkap di [`docs/rebranding-aexdeck.md`](rebranding-aexdeck.md).
+
+---
+
+## Surgical Hardening
+
+### 1. Audio Studio & Master Volume (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Done` (Phase 2 selesai & terverifikasi penuh; MPRIS2 Media Player dikecualikan dari scope ini)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/audio.go`, `internal/service/volume.go`, `internal/service/macro.go`
+  - **Android Client (Kotlin / Compose):** `AudioViewModel.kt`, `AudioScreen.kt`, `DashboardViewModel.kt`, `VolumeControlCard.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/audio.go` (`AudioController.Refresh`, `publishIfChanged`) | **Out-of-order broadcast race:** `Refresh` menjaga `cachedPayload` dengan `gen < appliedSeq`, tetapi `publishIfChanged` tidak mengecek `gen`. Refresh yang lebih lama bisa menimpa `lastPublishedJSON` dan mem-broadcast `audio_state` basi ke Android. | Kirim `gen uint64` ke `publishIfChanged`, batalkan publish di dalam lock `c.mu` jika `gen < c.appliedSeq`, dan serialisasi pemanggilan `onChange` (mis. via callback mutex) agar broadcast luar-lock tidak balapan antar-generasi. | `Done` |
+| 2 | **Gap** | `internal/service/audio.go` (`setMicMuteWithSnapLocked`, `SetAppVolume`, `SetAppMute`) | **Error backend ditelan diam-diam (`_ =`):** Kegagalan restore volume mic/app saat unmute dari `0%` atau auto-mute app di `0%` diabaikan, sehingga device/stream bisa tetap `0%` (bisu) meski respons sukses. | Tangani error pada ketiga pemanggilan backend tersebut dan kembalikan `c.Refresh(ctx), fmt.Errorf(...)` konsisten dengan `SetMicVolume`. | `Done` |
+| 3 | **Gap** | `internal/service/volume.go` (`VolumeController.SetMute`, `ToggleMute`, `SetVolume`, `StartWatcher`, `readStateLocked`) | **Cache basi saat error & nil-backend guard:** Saat `GetState` gagal di `SetMute`/`ToggleMute`, `hasCachedState` tidak di-reset (`unavailableStateLocked` alih-alih `markUnavailableLocked`), sehingga `SetVolume` dalam 2 detik berikutnya masih memakai cache basi. Selain itu belum ada guard `c.backend == nil` seperti di `AudioController`. | Gunakan `c.markUnavailableLocked()` saat `GetState` gagal di `SetMute`/`ToggleMute`, dan tambahkan guard `if c.backend == nil` di `readStateLocked` (mencakup `GetState`/`SyncNow`), `SetVolume`, `SetMute`, `ToggleMute`, dan `StartWatcher`. | `Done` |
+| 4 | **Gap** | `internal/service/macro.go` (`executeMacroWithServices` — `audio_set_default_sink`) | **Desync master volume setelah ganti output sink:** `audio_set_default_sink` langsung mengembalikan sink baru, tapi `VolumeController` masih menyimpan cache sink lama hingga debounce watcher (`80ms+`), membuat slider Output di Android sempat menampilkan/mengirim state sink lama. | Panggil `volumeCtrl.SyncNow(ctx)` (wajib dengan guard `if volumeCtrl != nil`) tepat setelah `audioCtrl.SetDefaultSink` sukses agar cache & broadcast `volume_state` langsung sinkron. | `Done` |
+| 5 | **Gap** | `internal/service/volume.go` (`PactlBackend.Subscribe`) | **Subprocess storm tidak perlu:** `strings.Contains(line, "on sink")` ikut cocok dengan `"on sink-input"`, sehingga setiap drag App Mixer atau bunyi notifikasi memicu 3–4 subprocess `pactl` master volume (`SyncNow`) secara bersamaan. | Kecualikan `"on sink-input"` pada filter `PactlBackend.Subscribe` saja (jangan ubah `PactlAudioBackend.Subscribe` di `audio_pactl.go` yang memang membutuhkan `sink-input`). | `Done` |
+| 6 | **Gap** | `AudioViewModel.kt` (`toggleOutputMute`, `toggleMicMute`, `toggleAppMute`, `moveAppToSink`) & `DashboardViewModel.kt` (`toggleMicMute`) | **Double-tap race & edge case unmute app 0%:** Tidak ada proteksi in-flight job untuk tap cepat (bisa double-toggle / overlap dengan drag slider), tidak dibatalkan saat `cancel*Interaction`/`onCleared`, dan `toggleAppMute` memakai `!stream.muted` alih-alih `!(stream.muted \|\| stream.volume <= 0)` sehingga stream `0%` yang tampil merah malah di-mute ulang. | Lacak in-flight job (`outputMuteJob`, `micMuteJob`, `appMuteJobs`, `movingStreamIds`), cek `if (job?.isActive == true) return` **sebelum** `cancel*Interaction`, cancel pada interaksi baru/`onCleared` (dan disconnect + gate banner `Connected` di Dashboard), serta gunakan `effectivelyMuted = stream.muted \|\| stream.volume <= 0` di `toggleAppMute`. | `Done` |
+| 7 | **Missing** | `AudioViewModel.kt` (`init`, `refresh`) & `AudioScreen.kt` (`OutputSection`, `MicrophoneSection`) | **Feedback cold-open / service unavailable kurang jelas:** `init` mengabaikan error `getAudioStateUseCase()` dan `refresh()` mengabaikan error `refreshVolume()`. Saat `!synced` atau `!available`, UI menampilkan `"No audio output devices found"` / `"No microphone detected"` padahal layanan sedang sync atau unavailable. | Set `isRefreshing = true` saat cold-open hanya jika `!synced`, tampilkan error banner jika `init`/`refreshVolume` gagal, serta bedakan teks state `"Syncing audio..."` vs `"Audio service unavailable"` vs perangkat kosong di `OutputSection`/`MicrophoneSection`. | `Done` |
+| 8 | **Gap** | `DashboardViewModel.kt` (`refreshVolume`, `ensureVolumeDispatchLoopRunning`) | **Gagal drag volume tanpa feedback & retry bertumpuk:** Kegagalan `setVolumeUseCase` saat drag di Dashboard menelan `res.error` tanpa banner error (berbeda dengan `toggleVolumeMute` & `AudioViewModel`). Tap cepat tombol Retry di `VolumeControlCard` juga menumpuk RPC `volume_get`. | Simpan `lastDispatchError` dan tampilkan error banner saat loop dispatch berakhir dengan `lastDispatchFailed` dan `connectionState is ConnectionState.Connected` (bukan hanya saat `refreshVolume()` gagal); dedup `refreshVolume()` dengan `volumeRefreshJob` (dan batalkan di `resetVolumeInteractionState()`) agar tap Retry tidak menumpuk. | `Done` |
+| 9 | **Missing** | `VolumeControlCard.kt` (`VolumeControlCard`) & `AudioScreen.kt` (`AppMixerSection`, `AppStreamCard`) | **Pending slider basi saat ganti sink & minim feedback routing app:** `VolumeControlCard` tidak meneruskan `resetKey = volumeState.sinkName` ke `rememberUcpSteppedSliderState` sehingga pergantian sink saat `pendingCommit` aktif bisa menahan nilai sink lama. Pill routing di `AppStreamCard` juga belum disabled/loading saat `moveAppToSink` berjalan. | Tambahkan `resetKey = volumeState.sinkName` pada `VolumeControlCard`, dan nonaktifkan pill routing + tampilkan spinner mini pada `AppStreamCard` saat stream ID ada di `movingStreamIds`. | `Done` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: ganti output sink cepat + langsung drag slider, double-tap mute (output/mic/app), unmute stream dari `0%`, routing app antar sink, dan uji tampilan saat PipeWire unavailable / cold-open.
+
+### 2. MPRIS2 Media Player (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/media.go`
+  - **Android Client (Kotlin / Compose):** `DashboardViewModel.kt`, `DashboardUiState.kt`, `DashboardScreen.kt`, `MediaControlCard.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/media.go` (`registerArtworkLocked`) & `DashboardViewModel.kt` (`syncMediaArtwork`) | **Dead-end artwork `http://` / URL tersanitasi & cover lama membeku:** Host mengirim `artworkInline = false` untuk `http://`, sedangkan `UcpProtocol.sanitizeArtworkUrl` membuang non-HTTPS menjadi `""`. `syncMediaArtwork` tidak memicu fallback host karena `artworkInline == false`, dan `MediaArtworkThumbnail` tidak memanggil Coil (`directModel == null`), sehingga cover **lagu sebelumnya** terus tertahan lewat `lastArtworkModel`. | Tandai `http://` sebagai `inline = true` (`artworkURL = ""`) di `registerArtworkLocked`, dan picu `fetchMediaArtworkFromHost(id)` di `syncMediaArtwork` bila `media.artworkInline \|\| media.artworkUrl.isBlank()`. | `Planned` |
+| 2 | **Gap** | `MediaControlCard.kt` (`MediaArtworkThumbnail`) & `DashboardViewModel.kt` (`fetchMediaArtworkFromHost`) | **Cover lagu sebelumnya terkunci permanen saat fetch gagal:** Jika artwork track baru gagal dimuat (inline host fetch `null`, atau Coil HTTPS gagal dan fallback host juga gagal), `artworkId` tetap non-blank sementara `directModel` `null` / `hasMatchingBytes` `false`. Baik `effectiveModel` maupun slot `error` terus menampilkan `lastArtworkModel`/`lastDisplayedPainter` milik track lama selamanya alih-alih `DefaultArtworkFallback()`. | Simpan `failedArtworkId` di `DashboardUiState` (ikut diperbarui di `equals()`/`hashCode()` manual, reset saat `artworkId` berubah/`resetMediaInteractionState`), lalu paksa `effectiveModel = null` dan reset `lastArtworkModel`/`lastDisplayedPainter` untuk menampilkan `DefaultArtworkFallback()` saat `artworkId == failedArtworkId`. | `Planned` |
+| 3 | **Gap** | `DashboardViewModel.kt` (`refreshMedia`, `toggleMediaPlayPause`, `selectMediaPlayer`) | **Double-tap & overlapping RPC race:** Tidak ada proteksi in-flight job pada `toggleMediaPlayPause`, `selectMediaPlayer`, dan `refreshMedia`. Double-tap Play/Pause memicu 2 toggle beruntun (balik ke state awal); switch player cepat bisa selesai out-of-order; tap Retry cepat menumpuk RPC `media_get`. | Lacak in-flight job terpisah (`mediaPlayPauseJob`, `mediaSelectPlayerJob`, `mediaRefreshJob` — agar `toggleMediaPlayPause` dan `selectMediaPlayer` tidak saling blokir), abaikan tap duplikat saat job terkait masih aktif, gate error banner pada `Connected`, dan cancel di `resetMediaInteractionState()`. | `Planned` |
+| 4 | **Gap** | `DashboardViewModel.kt` (`accumulateMediaSeek`, `resetMediaInteractionState`) | **Akumulasi seek tanpa batas & sisa bytes artwork saat disconnect:** `pendingSeekDeltaSec` tidak dibatasi (tap spam berpotensi melewati batas `mediaMaxSeekOffsetUs` host); `resetMediaInteractionState()` belum membersihkan `mediaArtworkBytes`/`mediaArtworkBytesId` di `_uiState`. | Clamp `pendingSeekDeltaSec` (dan `queuedSeekDeltaSec`) pada batas aman (mis. `±3600` detik), dan bersihkan `mediaArtworkBytes = null, mediaArtworkBytesId = ""` di `resetMediaInteractionState()`. | `Planned` |
+| 5 | **Gap** | `internal/service/media.go` (`syncLocked`, `scheduleTransitionExpiryLocked`) | **Overwrite & leak `graceTimer` saat multi-player / recovery / error:** `syncLocked` menimpa satu `c.graceTimer` di setiap iterasi player transien (player baru dengan sisa `1400ms` bisa menunda expiry player lain yang tinggal `200ms`), serta tidak menghentikan `c.graceTimer` saat semua player pulih lebih cepat atau saat `ListPlayers` gagal. | Hitung `minRemaining` terpendek di seluruh player transien lalu jadwalkan `c.graceTimer` sekali setelah loop; hentikan & kosongkan `c.graceTimer` jika `ListPlayers` gagal atau tidak ada player transien tersisa. | `Planned` |
+| 6 | **Gap** | `internal/service/media.go` (`newHardenedArtworkHTTPClient` `CheckRedirect`) | **Downgrade redirect `https` → `http`:** `CheckRedirect` mengizinkan redirect dari `https://` turun ke `http://` saat fallback fetch artwork di host. | Tolak redirect ke non-`https` jika request awal (`via[0]`) menggunakan skema `https`. | `Planned` |
+| 7 | **Gap** | `internal/service/media.go` (`StartWatcher`, `syncLocked`) | **Guard `c.backend == nil` belum ada:** Berbeda dari `AudioController`, `MediaController` langsung memanggil `c.backend` tanpa nil check di `StartWatcher`/`syncLocked` (panic bila backend nil). | Tambahkan early return guard `if c.backend == nil` di `StartWatcher` dan `syncLocked` (set `available = false`). | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: ganti track dengan artwork `http://` & URL gagal (pastikan tidak nyangkut cover lagu lama), double-tap Play/Pause & switch player cepat, tap spam ±10s seek, serta disconnect/reconnect saat media aktif.
+
+### 3. Display & Night Light (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/display.go`, `internal/service/display_dbus.go`
+  - **Android Client (Kotlin / Compose):** `DisplayViewModel.kt`, `DisplayScreen.kt`, `DashboardViewModel.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/display.go` (`DisplayController.Refresh`) | **Cancel-context state poisoning:** Saat `Refresh` yang ter-coalesce terkena `<-ctx.Done()` ketika `!c.synced`, kode memanggil `c.syncState(ctx, false)` dengan `ctx` yang sudah dibatalkan. Semua panggilan backend gagal seketika dan menimpa `c.currentState` menjadi `Available = false`, `synced = true`, lalu mem-broadcast state kosong ke Android. | Pada cabang `<-ctx.Done()` di `Refresh`, kembalikan `cloneDisplayState(c.currentState)` tanpa memanggil `syncState` pada context yang sudah batal. | `Planned` |
+| 2 | **Gap** | `internal/service/display.go` (`syncState`, `SetNightLight`) | **Out-of-order overwrite pada `NightLight`:** `syncState` menjaga mutasi `SetBrightness` via `displayMutSeq`, tetapi tidak memiliki guard serupa untuk `NightLight`; `SetNightLight` juga memanggil `SyncFast(ctx)` sebelum menaikkan `mutationSeq` dan menulis `currentState.NightLight`. `Refresh`/`SyncFast` yang lebih lama bisa menimpa state Night Light terbaru. | Tambahkan `nightLightMutSeq uint64`, naikkan bersama `mutationSeq` saat `SetNightLight` selesai mutasi (sebelum publish), dan pertahankan `c.currentState.NightLight` di `syncState` bila `c.nightLightMutSeq > startSeq`. | `Planned` |
+| 3 | **Gap** | `internal/service/display_dbus.go` (`getGsdPowerBacklight`, `setGsdPowerBrightness`, `GetNightLight`, `ClearNightLightDisabledUntilTomorrow`) | **Dead D-Bus conn tidak di-reset & false `Supported`:** Empat fungsi D-Bus tersebut belum memanggil `b.resetConn(conn)` saat `!conn.Connected()` pada error. Di `GetNightLight`, bila Mutter eksplisit mengembalikan `NightLightSupported == false`, baik `colorObj.GetAll` maupun pembacaan `gsettings` tetap memaksa `snap.Supported = true`. | Tambahkan `if !conn.Connected() { b.resetConn(conn) }` pada error di keempat fungsi, dan catat flag `mutterUnsupported` saat Mutter mengembalikan `NightLightSupported == false` agar `gsdColor` maupun `gsettings` tidak menimpanya menjadi `true`. | `Planned` |
+| 4 | **Gap** | `DisplayViewModel.kt` (`toggleNightLight`, `cancelAllPendingInteractions`) & `DisplayScreen.kt` (`NightLightCard`) | **Double-tap race & rollback menimpa lock slider:** `toggleNightLight` belum punya proteksi in-flight job, tidak dibatalkan saat disconnect, dan saat gagal menimpa seluruh `displayState` langsung dari repository (menghapus brightness/temp drag lock yang sedang aktif). | Lacak `nightLightToggleJob` (plus `isTogglingNightLight` di `DisplayUiState`), abaikan tap duplikat di ViewModel saat aktif (`DisplayScreen.kt` `NightLightCard` tidak perlu diubah karena `Switch` tetap enabled agar tidak berkedip abu-abu), gunakan `CoroutineStart.LAZY` (assign field sebelum `.start()`) atau token guard pada `finally`, cancel + reset `isTogglingNightLight` saat disconnect, dan saat gagal rollback hanya field `nightLight` lewat `mergeRemoteDisplayState`. | `Planned` |
+| 5 | **Gap** | `DisplayViewModel.kt` (`applyPreset`, `toggleLinkDisplays`) | **Preset ter-skip oleh cache `lastSentBrightness` & lock stale saat ganti mode Linked/Separate:** `applyPreset` tidak mengecek `controllableDisplays.isNotEmpty()` dan tidak menghapus `lastSentBrightness[TARGET_ALL]` setelah `cancelBrightnessJobs()`, sehingga preset bisa ter-skip jika nilainya sama dengan cache lama; `toggleLinkDisplays` juga belum membersihkan lock/cache mode sebelumnya. | Tambah guard `controllableDisplays.isNotEmpty()` + `lastSentBrightness.remove(TARGET_ALL)` di `applyPreset`, serta panggil `cancelBrightnessJobs()` + bersihkan `lastSentBrightness` di `toggleLinkDisplays`. | `Planned` |
+| 6 | **Missing** | `DisplayViewModel.kt` (`init`, `refresh`) & `DisplayScreen.kt` (`BrightnessControlsSection`, `MasterBrightnessCard`) | **Cold-open offline / reconnect & UI detecting state:** `init` memanggil `refresh()` meski disconnected (memunculkan banner error) dan tidak auto-refresh saat reconnect; saat `isRefreshing && displays.isEmpty()`, UI menampilkan `"No active displays"` alih-alih status detecting; `MasterBrightnessCard` juga belum memakai `resetKey` jika daftar monitor berubah saat `pendingCommit`. | Jalankan initial & reconnect `refresh()` lewat satu jalur transisi di `connectionState.collect` saat `Connected` (agar tidak double-call pada `DisplayViewModelTest`, plus cancel `refreshJob` & reset `isRefreshing` saat disconnect); tampilkan `"Detecting displays..."` saat `isRefreshing && displays.isEmpty()`; teruskan `resetKey` ke `MasterBrightnessCard`. | `Planned` |
+| 7 | **Gap** | `DashboardViewModel.kt` (`toggleNightLight`) | **Job tidak dibatalkan & banner error saat disconnect:** Coroutine `toggleNightLight` di Dashboard belum dilacak/di-cancel saat disconnect dan tetap memunculkan banner error jika koneksi putus di tengah RPC. | Simpan `nightLightToggleJob`, cancel di cleanup disconnect, dan tampilkan banner error hanya jika masih `ConnectionState.Connected`. | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: drag brightness built-in & external DDC/gamma sambil trigger refresh, toggle Night Light cepat (Dashboard & DisplayScreen), tap preset berulang, switch Linked/Separate, serta buka DisplayScreen saat offline lalu reconnect.
+
+### 4. Notification Mirroring (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/notifications_dbus.go`
+  - **Android Client (Kotlin / Compose):** `NotificationMirrorManager.kt`, `NotificationMuteActionReceiver.kt`, `NotificationHistorySheet.kt`, `UcpProtocol.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `NotificationMirrorManager.kt` (`NotificationMirrorRepositoryImpl.init`, `handleIncoming`, `removeAppFromHistory`) | **Startup DataStore race & `_hasUnread` stale:** `latestPreferences` memakai default `AppPreferences()` (`notificationsEnabled = true`, `mutedNotificationApps = emptySet()`). Event yang masuk saat cold-start sebelum emisi DataStore pertama dapat lolos meski mirroring dipause atau app sudah di-mute. Selain itu `removeAppFromHistory` membiarkan `_hasUnread = true` meski `_history` menjadi kosong. | Subscribe `tlsClient.notificationEvents` sejak awal (karena `replay = 0`) sambil `await()` `CompletableDeferred` yang diselesaikan pada emisi pertama / completion `preferencesRepository.preferences` (aman untuk `emptyFlow()` di unit test), serta sinkronkan reset `_hasUnread.value = false` di `removeAppFromHistory` bila list history kosong. | `Planned` |
+| 2 | **Gap** | `NotificationMirrorManager.kt` (`AndroidDesktopNotificationPoster.post`, `cancel`, `clearHistory`) & `NotificationMuteActionReceiver.kt` | **Orphan group summary (`5100`) & shade tidak ikut bersih:** Saat user tap **Mute** pada notifikasi terakhir di shade Android, `poster.cancel(notifId)` hanya membatalkan child notification sehingga group summary `"Ubuntu Notifications"` (`SUMMARY_NOTIFICATION_ID = 5100`) tertinggal menggantung. `clearHistory()` / `clearForHostChange()` juga tidak membatalkan notifikasi yang masih tampil di shade. | Cek sisa child notifications di `GROUP_KEY` via `NotificationManager.activeNotifications` saat `cancel()` lalu batalkan `SUMMARY_NOTIFICATION_ID` bila tidak ada child tersisa; tambahkan `cancelAll()` di `DesktopNotificationPoster` yang mem-filter `activeNotifications` pada `GROUP_KEY`/rentang ID mirroring saja (**jangan** `manager.cancelAll()` agar notifikasi Foreground Service tidak ikut terhapus), lalu panggil dari `clearHistory()`. | `Planned` |
+| 3 | **Gap** | `NotificationMirrorManager.kt` (`AndroidDesktopNotificationPoster.resolveAndroidNotificationId`) | **Tabrakan ID notifikasi `replacesId > 0` vs `replacesId == 0`:** Keduanya memakai rentang ID yang sama (`5200..45199`), sehingga notifikasi baru tanpa `replacesId` dapat menimpa notifikasi replaceable yang sudah ada (atau bertabrakan saat counter wrap). | Pisahkan rentang ID antara replaceable notifications (`replacesId > 0`) dan sequential notifications (`replacesId == 0`) dalam span `5200..45199`. | `Planned` |
+| 4 | **Gap** | `NotificationMuteActionReceiver.kt` (`onReceive`) | **Unhandled error / risiko timeout `goAsync()`:** Coroutine di `goAsync()` memanggil DataStore tanpa `try/catch` maupun batas waktu, sehingga error I/O dapat melempar exception di scope receiver atau melewati batas ~10 detik `goAsync()`. | Bungkus update DataStore di `withTimeoutOrNull(5_000L) { try { ... } catch (e: CancellationException) { throw e } catch (e: Exception) { ... } }` sebelum `pendingResult.finish()`. | `Planned` |
+| 5 | **Gap** | `internal/service/notifications_dbus.go` (`GSettingsDNDChecker.IsDoNotDisturb`) | **Subprocess storm saat `gsettings` error:** Saat `exec.CommandContext(..., "gsettings", ...)` gagal (mis. sesi non-GNOME), `IsDoNotDisturb` langsung return `false` tanpa memperbarui `cachedAt`/`hasCache`, sehingga setiap notifikasi dalam burst terus men-spawn subprocess `gsettings`. | Cache hasil fallback `dnd = false` selama `dndCacheTTL` (2 detik) saat `gsettings` gagal. | `Planned` |
+| 6 | **Gap** | `UcpProtocol.kt` (`parseNotificationEvent`) & `NotificationHistorySheet.kt` (`NotificationHistorySheet`) | **Potensi duplicate key crash di `LazyColumn`:** Bila payload `notification_event` memiliki `id` kosong dan dua event tiba dalam 1 ms yang sama, fallback `"notif-${System.currentTimeMillis()}"` menghasilkan ID kembar yang dapat memicu crash `LazyColumn(key = { it.id })`. | Tambahkan `AtomicLong` counter pada fallback ID di `UcpProtocol.parseNotificationEvent` agar selalu unik. | `Planned` |
+| 7 | **Missing** | `NotificationHistorySheet.kt` (`NotificationHistorySheet`) | **Banner izin `POST_NOTIFICATIONS` tidak auto-refresh:** `isSystemPermissionDenied` hanya dievaluasi saat komposisi awal, sehingga setelah user tap `"Enable"` → izinkan di Android Settings → kembali ke app, banner peringatan tetap tampil hingga sheet dibuka ulang. | Re-evaluasi status izin notifikasi sistem pada event lifecycle `ON_RESUME` di `NotificationHistorySheet`. | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: kirim notifikasi uji saat cold-start (paused/muted), tap action **Mute** di shade pada notifikasi tunggal (pastikan summary `5100` ikut hilang), tap **Clear all** & ganti host, serta uji tombol **Enable** izin notifikasi lalu kembali ke sheet.
+
+### 5. System Power, Power Profile, Fan & Thermal, & Lock Screen (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/power.go`, `internal/service/power_dbus.go`, `internal/service/power_hwmon.go`
+  - **Android Client (Kotlin / Compose):** `PowerViewModel.kt`, `PowerScreen.kt`, `DashboardViewModel.kt`, `DashboardScreen.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/power.go` (`PowerController.ExecutePowerAction`) | **Bypass capability check & eksekusi meski `ctx` batal:** Saat `GetPowerActions(ctx)` mengembalikan error, pengecekan `CanSuspend`/`CanRestart`/`CanShutdown` dilewati (`if err == nil`) dan goroutine `ExecutePowerAction` tetap dijadwalkan meski `ctx` sudah expired. | Fail-closed jika `GetPowerActions(ctx)` error (`return "", fmt.Errorf(...)`) dan cek `if ctx.Err() != nil` sebelum menjadwalkan aksi power. | `Planned` |
+| 2 | **Gap** | `internal/service/power.go` (`SetProfile`, `SetFanMode`, `sync`) | **Out-of-order hardware write & `ctx`-canceled state wipe:** `SetProfile`/`SetFanMode` tidak diserialisasi sehingga panggilan bersamaan bisa menulis D-Bus/hwmon secara out-of-order. Selain itu `sync(ctx, ...)` tidak memeriksa `ctx.Err()` dan langsung menimpa `c.currentState` dengan `defaultPowerState()` (membuat `ProfileAvailable = false`, `Actions = false`, `synced = true`) bila `ctx` habis saat `sync`. | Tambah `opMu sync.Mutex` pada `SetProfile`/`SetFanMode` (jaga urutan lock `opMu` → `c.mu`), dan pada `sync` jika `ctx.Err() != nil` sebelum maupun sesudah probe, kembalikan `clonePowerState(c.currentState)` tanpa menimpa `c.currentState`, tanpa `c.synced = true`, dan tanpa publish (termasuk saat cold-start). | `Planned` |
+| 3 | **Gap** | `internal/service/power_dbus.go` (`DBusPowerBackend.GetPowerActions`) | **Dead system D-Bus conn tidak di-reset pada partial error:** `b.resetConn(conn)` hanya dipanggil jika ketiga panggilan (`CanSuspend`, `CanReboot`, `CanPowerOff`) gagal bersamaan, padahal koneksi bisa putus di tengah panggilan ke-2/3. | Cek `(err1 != nil \|\| err2 != nil \|\| err3 != nil) && !conn.Connected()` untuk memanggil `b.resetConn(conn)`. | `Planned` |
+| 4 | **Gap** | `PowerViewModel.kt` (`init`, `refreshAll`, `selectPowerProfile`, `setFanMode`, `lockScreen`, `confirmPowerAction`) | **In-flight job tidak di-cancel saat disconnect & cold-open offline:** `connectionState.collect` me-reset flag loading saat disconnect tanpa membatalkan `Job` aktif, sehingga `finally` bisa me-reset flag aksi baru pasca-reconnect dan tetap memunculkan banner error saat offline. `init` juga memanggil `getPowerStateUseCase()` meski disconnected sehingga menandai `available = false, synced = true` secara keliru. | Lacak job per aksi (`initialSyncJob`, `refreshJob`, `profileJob`, `fanJob`, `lockJob`, `powerActionJob`), gunakan `CoroutineStart.LAZY` (assign field sebelum `job.start()`) atau generation/token guard di `finally` (karena `Dispatchers.Main.immediate` bisa menjalankan `finally` sebelum assignment field bila selesai sinkron), batalkan saat disconnect/`onCleared`, tampilkan banner error hanya saat `Connected`, dan gate fetch awal pada `ConnectionState.Connected` (plus fetch saat reconnect bila `!synced`). | `Planned` |
+| 5 | **Gap** | `PowerViewModel.kt` (`startPollingLoop`, `refreshAll`) | **Double RPC saat screen dibuka & overlap refresh:** `ON_START` memicu `startPollingLoop()` yang langsung menembak `refreshPowerStateUseCase()` di t=0 bersamaan dengan `init` (`getPowerStateUseCase()`), dan `refreshAll()` dapat tumpang tindih dengan `refreshPowerStateUseCase()` yang sedang berjalan di loop polling. | Tunda tick awal `TELEMETRY_POLL_INTERVAL_MS` hanya jika `init`/`refreshAll` baru saja memicu sync pada sesi ini (pertahankan poll `t=0` saat `powerState.synced == true` tanpa sync baru agar `PowerViewModelTest` tetap lulus) dan pastikan `refreshAll()` tidak bertumpukan dengan poll aktif. | `Planned` |
+| 6 | **Gap** | `DashboardViewModel.kt` (`toggleFanMode`, `cyclePowerProfile`, `lockScreen`, `executeTile`) | **Stuck `executingTileId` & untracked job saat disconnect:** `executingTileId` tidak di-reset saat disconnect di `connectionState.collect`, sehingga jika `lock_screen` / macro tile putus di tengah jalan tombol Lock tetap terkunci. `toggleFanMode`, `cyclePowerProfile`, dan `executeTile` juga belum melacak/membatalkan job saat disconnect. | Reset `executingTileId = null` pada disconnect, lacak & cancel `fanToggleJob`/`powerProfileJob`/`macroTileJob` dengan `CoroutineStart.LAZY` (assign field sebelum `job.start()`) atau token guard di `finally` (menghindari jebakan `Dispatchers.Main.immediate`) saat disconnect, dan tampilkan error banner hanya saat masih `ConnectionState.Connected`. | `Planned` |
+| 7 | **Gap** | `internal/service/power_dbus.go` (`DBusPowerBackend.SetPowerProfile`) | **Error D-Bus asli tertutup oleh fallback endpoint:** Jika endpoint utama `org.freedesktop.UPower.PowerProfiles` menolak aksi (mis. `InvalidArgs` / profil tidak didukung), loop tetap mencoba `net.hadess.PowerProfiles` dan menimpa `lastErr` dengan `ServiceUnknown`, menyembunyikan error asli dari host. | Hanya fallback ke endpoint berikutnya apabila error menandakan service/object D-Bus tidak tersedia (`ServiceUnknown` / `NameHasNoOwner` / `UnknownObject`); untuk error penolakan tetap panggil `resetConn` bila `!conn.Connected()` lalu langsung kembalikan error asli. | `Planned` |
+| 8 | **Gap** | `PowerViewModel.kt` (`selectPowerProfile`) & `PowerScreen.kt` (`PowerProfileCard`) | **Validasi ketersediaan profil & haptic no-op:** `selectPowerProfile` belum mengecek `profileAvailable` atau keanggotaan `profile` di `availableProfiles` (bila tidak kosong), dan di `PowerProfileCard` chip yang sedang `selected` tetap `clickable` (memicu haptic padahal no-op). | Tambahkan guard `profileAvailable` dan `availableProfiles.isEmpty() \|\| profile in availableProfiles` di `selectPowerProfile`, serta nonaktifkan `clickable` pada chip yang sudah `selected` di `PowerProfileCard`. | `Planned` |
+| 9 | **Gap** | `internal/service/power_hwmon.go` (`SysfsHwmonBackend.SetFanMode`, `discoverFanDevice`, `fanDriverPriority`) | **Unserialized sysfs write, silent no-op driver & read-only shadowing:** `SetFanMode` tidak memiliki mutex sehingga write bersamaan ke `pwm*_enable` dapat bertumpuk, dan belum memverifikasi read-back `pwm*_enable` setelah write (driver EC tertentu menerima write `"0\n"` diam-diam tetapi tetap di mode Auto). `discoverFanDevice` juga belum memprioritaskan `controllable == true` dibanding perangkat read-only dengan skor driver sama. | Tambah `mu sync.Mutex` pada `SysfsHwmonBackend` untuk menserialisasi `SetFanMode`, tutup fd write lalu lakukan read-back check `pwm*_enable` setelah write (kembalikan error bila mode tidak berubah sesuai target), dan beri bonus prioritas kecil (mis. `+10`) pada `controllable == true` di `fanDriverPriority` agar `amdgpu` (`-20`) tidak menutupi driver EC laptop read-only seperti `hp` (`+30`). | `Planned` |
+| 10 | **Gap** | `internal/service/power_hwmon.go` (`readBestHwmonTemp`) | **Channel thermal mati `0°C` dapat terpilih:** `readBestHwmonTemp` menerima nilai `tempC >= -20.0`, sehingga channel `tempN_input` tidak terhubung yang bernilai `0` (`0.0°C`) bisa terpilih menggantikan sensor aktif bila berada di indeks lebih kecil tanpa label prioritas. | Utamakan pembacaan `milliC > 0` (jatuhkan `tempC <= 0.0` ke fallback terakhir bila ada kandidat positif) agar channel mati `0°C` tidak menutupi suhu asli. | `Planned` |
+| 11 | **Gap** | `PowerViewModel.kt` (`setFanMode`) & `PowerScreen.kt` (`FanModeSegmentButton`) | **RPC sia-sia saat `!controllable` & haptic no-op:** `setFanMode` mengecek `setupRequired` dan `mode == current`, tetapi tidak menolak panggilan bila `!fan.supported \|\| !fan.controllable`. Di `PowerScreen`, tombol `Auto`/`Max Boost` yang sedang `selected` masih `clickable` sehingga memicu haptic meski no-op. | Tambah guard berurutan `if (!fan.supported) return` → cek `fan.setupRequired` → `if (!fan.controllable) return` di `setFanMode` (agar banner `setupRequired` tidak tertutupi), dan nonaktifkan `clickable` pada tombol segment yang sudah `selected`. | `Planned` |
+| 12 | **Gap** | `DashboardScreen.kt` (`handleFanQuickClick`, `QuickActionsStrip` Fan tile) | **Status `Manual`/`Unknown` tampil `"Auto"` & tap saat `!controllable`:** `fanStatus` di tile Dashboard hanya mengecek `setupRequired` dan `isMax`, sehingga `FanMode.MANUAL` atau `FanMode.UNKNOWN` tampil keliru sebagai `"Auto"`. Selain itu jika `!fan.controllable && !fan.setupRequired`, `handleFanQuickClick` tetap memanggil `toggleFanMode()`. | Petakan status `"Manual"` untuk `FanMode.MANUAL` dan `"--"` / `"Unknown"` untuk `FanMode.UNKNOWN` (hindari `"Fan"` karena label tile sudah `"Fan"`), dan arahkan `handleFanQuickClick` ke `PowerScreen` bila `!fan.controllable`. | `Planned` |
+| 13 | **Missing** | `PowerScreen.kt` (`FanAndThermalCard`) | **Chip RPM kipas terpotong pada PC multi-fan (`> 2` kipas):** `fan.fans` dirender dalam satu `Row` dengan `weight(1f)`. Di layar HP sempit saat ada 3–4 kipas, angka `RPM` terpotong karena `maxLines = 1`. | Render `fan.fans.chunked(2)` (2 kolom per baris saat `fans.size > 2`) tanpa mengubah tampilan 1–2 kipas. | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: toggle power profile & fan mode cepat (Dashboard & PowerScreen), tap Lock & konfirmasi Suspend/Restart/Shutdown, serta disconnect/reconnect saat `PowerScreen` terbuka.
+
+### 6. System Resources (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/power_resources.go`, `internal/service/power.go`
+  - **Android Client (Kotlin / Compose):** `PowerScreen.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/power_resources.go` (`ProcSystemResourcesBackend.ReadResources`) | **Hilangnya reading CPU (`--`) & spike rate network saat call berdekatan:** `ReadResources()` selalu menimpa `b.prevCPU` dan `b.prevNet` di setiap panggilan. Jika `PowerController.sync` dipanggil berdekatan (mis. signal D-Bus `PowerProfiles`, `SetProfile`/`SetFanMode`, `GetState` + poll 2.5s), `elapsed < 10ms` (atau `total == prev.total`) membuat `CPUPercent = nil` (`--` berkedip di UI) dan rasio byte/s network tidak stabil. | Tambah jendela delta minimum (mis. `resourceDeltaMinAge = 250ms`) serta cache `lastCPU`/`lastNet` sementara: bila `0 <= elapsed < resourceDeltaMinAge` dan sampel terakhir masih valid dalam `resourceDeltaMaxAge`, kembalikan nilai terakhir tanpa menggeser baseline `prevCPU`/`prevNet`. | `Planned` |
+| 2 | **Gap** | `internal/service/power.go` (`PowerController.sync`) | **`ReadResources()` mengonsumsi baseline meski `ctx` sudah batal:** Ketika `sync` dipanggil dengan `ctx` yang sudah canceled/expired, `resBackend.ReadResources()` tetap dipanggil dan memajukan `prevCPU`/`prevNet` untuk snapshot yang tidak dipakai. | Lewati `resBackend.ReadResources()` (dan pengubahan state) jika `ctx.Err() != nil` sebelum/sesudah probe D-Bus (selaras dengan Scope #5 item #2). | `Planned` |
+| 3 | **Gap** | `PowerScreen.kt` (`ResourceProgressRow`) | **Mount path panjang membungkus/mendesak angka detail disk:** Di `ResourceProgressRow`, `Text(text = label)` (mis. `Disk /media/user/External_Backup`) tidak memakai `Modifier.weight(1f)`, `maxLines = 1`, maupun `TextOverflow.Ellipsis`, dan `Row` tidak punya `spacedBy`, sehingga path mount panjang membungkus ke banyak baris atau menekan teks usage detail. | Tambah `horizontalArrangement = Arrangement.spacedBy(8.dp)` pada `Row` dan beri `Modifier.weight(1f)`, `maxLines = 1`, `overflow = TextOverflow.Ellipsis` pada `Text(text = label)`. | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: buka `PowerScreen` saat melakukan switch power profile/fan berulang (pastikan CPU & Network tidak berkedip `--`), dan uji partisi mount dengan nama path panjang di `SystemResourcesCard`.
+
+### 7. Batteries & Peripherals (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/battery.go`, `internal/service/battery_dbus.go`
+  - **Android Client (Kotlin / Compose):** `DashboardViewModel.kt`, `PeripheralBatteryCard.kt`, `PowerViewModel.kt`, `PowerScreen.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/battery.go` (`BatteryController.sync`) | **`ctx`-canceled state poisoning & out-of-order broadcast:** Jika `ctx` batal/timeout saat `sync` (`upowerErr != nil && bluezErr != nil`), `sync` menimpa `c.currentState` menjadi `Available: false, Devices: []`, menandai `synced = true`, dan mem-broadcast `BatteryStatePayload{Available: false, Devices: []}`. Selain itu `onChange` dipanggil di luar `c.mu` tanpa serialisasi sehingga 2 sync berurutan dapat mem-broadcast out-of-order. | Kembalikan `cloneBatteryState(c.currentState)` tanpa menimpa/publish bila `ctx.Err() != nil` (sebelum maupun sesudah probe), dan serialisasi commit/publish dengan `cbMu sync.Mutex` (lock `cbMu` sebelum `c.mu`, unlock `c.mu` sebelum memanggil `onChange` seperti `DisplayController.publishCurrentState`). | `Planned` |
+| 2 | **Gap** | `internal/service/battery_dbus.go` (`DBusBatteryBackend.GetUPowerDevices`) | **Baterai hilang palsu & dead D-Bus conn tidak di-reset:** Bila `EnumerateDevices` sukses lalu koneksi D-Bus putus atau `ctx` habis saat loop `.Refresh`/`.GetAll`, setiap error hanya di-`continue` tanpa `b.resetConn(conn)` maupun mengembalikan error. Fungsi mengembalikan `([]UPowerDeviceSnapshot{}, nil)` sehingga `upowerErr == nil` dan seluruh baterai UPower (termasuk baterai laptop) hilang dari UI. | Cek `ctx.Err()` dan `!conn.Connected()` di dalam loop `paths`; bila `!conn.Connected()`, panggil `b.resetConn(conn)` dan kembalikan error (atau bila seluruh `GetAll` gagal saat `len(paths) > 0` dan `ctx.Err() != nil`, kembalikan error). | `Planned` |
+| 3 | **Gap** | `DashboardViewModel.kt` (`init`, `syncBatterySummary`, `refreshBattery`) | **Job baterai tidak dibatalkan saat disconnect & stale banner/state:** `connectionState.collect` me-reset `isRefreshingBattery = false` tanpa membatalkan `Job` aktif. `refreshBattery()` yang gagal setelah putus koneksi masih bisa memanggil `bannerController.show` di status offline, menandai `batteryState` unavailable, dan mereset `isRefreshingBattery` milik refresh baru pasca-reconnect; `syncBatterySummary()` dan `refreshBattery()` juga belum dilacak/dedup. | Lacak `batterySyncJob` dan `batteryRefreshJob`, batalkan saat disconnect, gunakan `CoroutineStart.LAZY` (assign field sebelum `job.start()`) atau token guard di `finally`, dan tampilkan error banner / fallback unavailable hanya saat `ConnectionState.Connected`. | `Planned` |
+| 4 | **Missing** | `PeripheralBatteryCard.kt` (`PeripheralBatteryCard`) | **Teks `"Tap to retry"` di kartu Dashboard tidak melakukan retry:** Saat `!batteryState.available`, body kartu menulis `"Monitor unavailable"` dan `"Tap to retry"`, tetapi tidak punya `.clickable` sendiri sehingga tap jatuh ke `.clickable` kartu luar (`onOpenDetails(null)`) dan malah membuka `PowerScreen`. | Tambah `.clickable(enabled = !isRefreshing) { ... onRefresh() }` langsung pada container state `!batteryState.available` di `PeripheralBatteryCard`. | `Planned` |
+| 5 | **Gap / Missing** | `PowerViewModel.kt` (`init`, `refreshAll`, `connectionState.collect`) | **Cold-open offline & error battery tertelan:** `init` memanggil `getBatteryStateUseCase()` meski disconnected, tidak auto-sync saat reconnect jika `!batteryState.synced`, dan mengabaikan `!res.success` (membuat `BatteriesSectionCard` terjebak di `"Syncing battery status…"`). Di `refreshAll()`, kegagalan `refreshBatteryStateUseCase()` ditelan diam-diam jika `powerRes.success == true`. | Gate initial fetch `getBatteryStateUseCase()` pada `ConnectionState.Connected` (+ sync saat reconnect bila `!synced`), fallback `available = false, synced = true` bila fetch gagal saat terhubung, dan tampilkan banner error di `refreshAll()` juga saat hanya `batteryRes` yang gagal (ketika masih `Connected`). | `Planned` |
+| 6 | **Missing (Low)** | `PeripheralBatteryCard.kt` (`BatteryUnavailableRow`) & `PowerScreen.kt` (`BatteriesSectionCard`) | **Tombol `Retry` tetap clickable saat refresh aktif:** Pada `BatteryUnavailableRow` (dipakai di `PowerScreen` & `BatteryDetailBottomSheet`), tombol `Retry` belum menerima flag `isRefreshing` sehingga tap berulang tetap memicu efek klik saat refresh berlangsung (re-entry RPC sudah dijaga oleh `DashboardViewModel`/`PowerViewModel`, sehingga ini murni polesan UI ripple/disabled state). | Tambah parameter opsional `isRefreshing: Boolean = false` pada `BatteryUnavailableRow`, nonaktifkan `.clickable(enabled = !isRefreshing)`, dan teruskan `state.isRefreshing` / `isRefreshing` dari pemanggil. | `Planned (Optional)` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: tap `"Tap to retry"` pada `PeripheralBatteryCard` saat battery unavailable, refresh cepat saat disconnect/reconnect, serta uji cold-open `PowerScreen` offline → reconnect.
+
+### 8. App Launcher & Macro Deck Pinning (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/apps.go`, `internal/service/apps_xdg.go`
+  - **Android Client (Kotlin / Compose):** `AppsViewModel.kt`, `AppsScreen.kt`, `AppsRepositoryImpl.kt`, `UcpProtocol.kt`, `DashboardViewModel.kt`, `DashboardScreen.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/service/apps.go` (`AppsController.GetCatalog`, `Refresh`) | **Concurrent `Refresh` race:** Pemanggilan `apps_list` / `apps_refresh` / cold-start bersamaan menjalankan walk XDG + `gsettings` ganda dan `Refresh` yang lebih lambat bisa menimpa `c.catalog` / `c.appsByID` / `c.iconSources` dengan hasil basi. | Tambah `refreshMu sync.Mutex` selama eksekusi `Refresh(ctx)` dan cek ulang freshness di `GetCatalog` setelah memperoleh `refreshMu`. | `Planned` |
+| 2 | **Gap** | `internal/service/apps.go` (`AppsController.GetIcon`) | **Missing `iconID` validation, nil-backend panic & context-cancel cache poisoning:** `iconID` tidak dibatasi panjang/karakternya, `c.backend` tidak di-guard bila `catalogLoaded == true`, request paralel untuk `iconID` sama men-rasterize berulang, dan error `ctx.Err() != nil` meracuni `c.iconFailed[id]` secara permanen. | Tambah `isValidIconID(id)` (`<=64` char, `[A-Za-z0-9_-]`), guard `if c.backend == nil`, lewati `c.iconFailed[id] = true` saat `ctx.Err() != nil`, dan dedup rasterize per `id` yang sedang in-flight. | `Planned` |
+| 3 | **Gap** | `internal/service/apps.go` (`AppsController.Launch`) | **Debounce dini sebelum `LaunchDesktopApp` & missing nil-backend guard:** `c.lastLaunchAt[id] = now` dicatat sebelum `LaunchDesktopApp` (yang bisa menunggu 3–6s), sehingga tap kedua dalam 500ms langsung membalas `Launched: true` meski launch pertama gagal, sementara tap >500ms menembus debounce. | Guard `if c.backend == nil`, lacak `inFlightLaunch map[string]bool` selama `LaunchDesktopApp` berjalan, dan catat `lastLaunchAt[id] = c.nowFn()` hanya setelah launch sukses. | `Planned` |
+| 4 | **Gap** | `internal/service/apps_xdg.go` (`XDGAppsBackend.DiscoverApps`) | **`ctx.Err()` tidak dicek di dalam `WalkDir` & loop file:** Jika timeout 15s / cancel terjadi di tengah scan ribuan `.desktop`/icon, goroutine tetap berjalan hingga satu direktori penuh selesai. | Kembalikan `ctx.Err()` di callback `filepath.WalkDir` serta cek `ctx.Err()` di awal loop `desktopFiles`. | `Planned` |
+| 5 | **Gap** | `AppsScreen.kt` (`AppsScreen`) & `AppsViewModel.kt` (`refresh`) | **Flash `"No apps in All"` saat Retry dari error state:** `refresh()` menghapus `errorMessage = ""` saat `isLoading == false` dan `catalog.apps` kosong, sehingga `AppsScreen` sempat menampilkan `AppsEmptyState` sebelum data datang. | Ubah kondisi loading di `AppsScreen.kt` menjadi `(state.isLoading \|\| state.isRefreshing) && state.catalog.apps.isEmpty()`. | `Planned` |
+| 6 | **Gap** | `AppsViewModel.kt` (`loadInitial`, `refresh`) & `AppsScreen.kt` (`AppsTopBar`) | **Overlap `loadInitial` & `refresh`:** `loadInitial()` tidak melacak `Job`, tidak membungkus `isLoading = false` di `try/finally`, dan `AppsTopBar` hanya men-disable Refresh saat `isRefreshing` (bukan `isLoading`), sehingga `loadInitial` yang terlambat dapat menimpa hasil/error `refresh()`. | Lacak `loadJob: Job?`, batalkan `loadJob` di `refresh()`, pastikan `isLoading = false` di `finally` `loadInitial()`, dan nonaktifkan tombol refresh `AppsTopBar` saat `isRefreshing \|\| isLoading`. | `Planned` |
+| 7 | **Missing** | `AppsScreen.kt` (`AppsScreen`, `AppsEmptyState`) | **Tidak ada tombol Refresh saat katalog kosong tanpa filter:** Bila `catalog.synced == true` dan `catalog.apps.isEmpty()` (mis. host `available = false` / 0 app), `AppsEmptyState` menampilkan `"No apps in All"` tanpa CTA Refresh. | Teruskan `hasNoApps = state.catalog.apps.isEmpty()` dan `onRefresh = viewModel::refresh` ke `AppsEmptyState` untuk menampilkan `"No Ubuntu apps available"` + tombol `"Refresh"`. | `Planned` |
+| 8 | **Gap** | `AppsViewModel.kt` (`togglePin`, `launchApp`), `AppsScreen.kt` (`AppListItemCard`), `DashboardViewModel.kt` (`unpinTile`), `DashboardScreen.kt` (`CompactPinnedAppTile`) | **Double-tap pin/unpin race, blank ID banner, & haptic saat launch aktif:** Tap cepat `togglePin`/`unpinTile` memicu tulis DB & banner ganda sebelum Room `Flow` emit; `togglePin` tetap menampilkan banner sukses bila `desktopId` kosong; haptic tetap berbunyi saat `launchingDesktopId`/`executingTileId != null`. | Lacak `pinningDesktopIds`/`unpinningTileIds` + tolak `desktopId.isBlank()` di `togglePin`, dan gate haptic/click pada `launchingDesktopId == null` (Apps) serta `executingTileId == null` (Dashboard non-edit). | `Planned` |
+| 9 | **Gap (Low)** | `AppsViewModel.kt` (`launchApp`) & `DashboardViewModel.kt` (`executeTile`) | **Tidak mengecek `launched == false` dari JSON `AppLaunchResultDto`:** Kedua method menganggap `MacroResult.success` pasti berarti app berhasil dijalankan (di `executeTile` bahkan tidak mem-parse output JSON). Host Go saat ini selalu mengirim `Launched: true` ketika `err == nil`, sehingga ini merupakan pengecekan defensif kontrak protokol. | Parse `AppLaunchResultDto` di `executeTile` juga dan tampilkan error banner jika `parsed?.launched == false` pada `launchApp` maupun `executeTile`. | `Planned (Optional)` |
+| 10 | **Gap** | `AppsViewModel.kt` (`iconBytesById`), `DashboardViewModel.kt` (`appIconBytesById`, `activeAppIconJobs`), `AppsScreen.kt` (`NativeAppIconBox`) | **Map bytes icon tak terbatas, job icon tidak dibersihkan saat disconnect, & decode bitmap tanpa bounds:** State `iconBytesById`/`appIconBytesById` terus membesar tanpa batas, `DashboardViewModel` tidak membatalkan `activeAppIconJobs` / membersihkan `appIconBytesById` saat disconnect, dan `BitmapFactory.decodeByteArray` tidak memvalidasi dimensi terlebih dahulu. | Pangkas `iconBytesById`/`appIconBytesById` ke icon aktif (atau cap 96), cancel `activeAppIconJobs` & bersihkan `appIconBytesById` saat disconnect, dan cek `inJustDecodeBounds = true` sebelum decode di `NativeAppIconBox`. | `Planned` |
+| 11 | **Gap** | `AppsRepositoryImpl.kt` (`fetchApps`, `getAppIcon`, `pruneDiskCache`) | **`negativeCache` tak terbatas & tidak dibersihkan saat `fetchApps(forceRefresh = false)`, disk prune unsynchronized, & duplicate `fetchApps`:** `negativeCache` tidak dibersihkan saat `fetchApps(forceRefresh = false)` sukses (hanya saat `forceRefresh` atau `clearSessionCache()`), `pruneDiskCache()` berjalan paralel di `ioDispatcher` tanpa lock, dan `fetchApps` tidak diserialisasi. | Batasi ukuran `negativeCache` dan bersihkan saat `fetchApps` sukses (atau `forceRefresh`), sinkronkan operasi file + `pruneDiskCache()`, dan serialisasi `fetchApps` dengan `Mutex`. | `Planned` |
+| 12 | **Gap** | `UcpProtocol.kt` (`parseAppsCatalogJson`) & `AppsViewModel.kt` (`onSearchQueryChange`) | **Gagal parse `"apps": null` & search query tanpa batas panjang:** `UcpProtocol.json` tidak memakai `coerceInputValues = true` sehingga `"apps": null` gagal decode dan mengembalikan `null` (`"Invalid apps catalog response"` karena dibungkus `runCatching { ... }.getOrNull()`); `searchQuery` juga tidak dibatasi panjangnya saat paste teks besar. | Tangani `JsonNull` pada `"apps"` di `parseAppsCatalogJson` dan batasi `query.take(100)` di `onSearchQueryChange`. | `Planned` |
+| 13 | **Gap** | `DashboardViewModel.kt` (`commitReorderedTiles`, `reconcileObservedTilesWithPendingReorder`, `unpinTile`) & `DashboardScreen.kt` (`DashboardScreen`) | **Stale `reorderPersistJob` saat unpin & tombol Back saat Edit Deck:** Jika `unpinTile` berjalan dalam jendela debounce 120ms, `reorderPersistJob` tetap mengeksekusi `reorderMacroTiles` dengan daftar ID lama; tombol Back sistem saat `isEditDeckMode == true` langsung keluar layar alih-alih menutup mode Edit Deck. | Batalkan `reorderPersistJob` dan reset `expectedReorderedTileIds` di `unpinTile` (serta saat himpunan ID berbeda), lalu tambah `BackHandler(enabled = state.isEditDeckMode) { viewModel.exitEditDeckMode() }` di `DashboardScreen`. | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: retry dari error state di `AppsScreen`, double-tap pin/unpin & launch cepat, reorder pinned apps lalu langsung unpin, dan tekan tombol Back sistem saat Edit Deck aktif.
+
+### 9. Web Links & Chrome Profiles (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/service/web.go`, `internal/service/web_chrome.go`
+  - **Android Client (Kotlin / Compose):** `WebLinksViewModel.kt`, `WebLinksScreen.kt`, `WebBrandIcons.kt`, `WebAndPreferencesRepositories.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1`, dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Missing** | `WebLinksViewModel.kt` (`WebLinksUiState`, `confirmLaunch`) & `WebLinksScreen.kt` (`WebLinkLaunchSheetContent`) | **Error launch tidak terlihat di balik `ModalBottomSheet`:** Saat `confirmLaunch()` gagal, `pendingLaunchLink` tidak di-reset sehingga sheet tetap terbuka di window terpisah di atas `UcpFloatingBannerHost` dan error banner tertutup oleh scrim sheet (terkonfirmasi: `UcpFloatingBannerHost` adalah composable biasa, bukan popup/dialog). | Tambah `launchError: String? = null` di `WebLinksUiState` (reset saat buka sheet, pilih profil/mode, mulai launch, atau dismiss) dan tampilkan pesan error inline di dalam `WebLinkLaunchSheetContent`. | `Planned` |
+| 2 | **Gap (Low)** | `WebLinksScreen.kt` (`WebLinksScreen` — `rememberModalBottomSheetState` di blok `launchLink`, `WebLinkLaunchSheetContent`) & `WebLinksViewModel.kt` (`selectLaunchProfile`, `selectLaunchOpenMode`) | **Swipe-dismiss & chip aktif saat launch berjalan:** `rememberModalBottomSheetState(skipPartiallyExpanded = true)` tanpa `confirmValueChange`, sementara `dismissLaunchSheet()` mengabaikan dismiss saat `isLaunching` — sheet beranimasi ke `Hidden` sementara `pendingLaunchLink` tetap terisi. Chip profil/mode juga tetap bisa diklik saat launch (hanya kosmetik; nilai launch sudah ditangkap di awal `confirmLaunch`). *Klaim double-tap launch dibatalkan: `viewModelScope` memakai `Dispatchers.Main.immediate`, sehingga `isLaunching = true` di dalam `launch` dieksekusi inline sebelum tap kedua.* | Gunakan `val currentIsLaunching by rememberUpdatedState(state.isLaunching)` dengan `confirmValueChange = { !currentIsLaunching }` (atau `{ !viewModel.uiState.value.isLaunching }`) agar tidak terkena stale lambda capture di `rememberSaveable`, dan abaikan `selectLaunchProfile`/`selectLaunchOpenMode` saat `isLaunching`. | `Planned (Optional)` |
+| 3 | **Gap** | `WebLinksViewModel.kt` (`WebLinksUiState`, `saveLink`, `deleteLink`) & `WebLinksScreen.kt` (`WebLinkEditorSheetContent`) | **Double-submit duplikat link (tidak ada flag guard sama sekali; sheet baru ditutup setelah `upsertWebLink` selesai), title tak terbatas, & exception Room tak tertangkap:** `saveLink()` menulis ke Room secara async tanpa flag `isSaving` (double-tap `"Add Link"` membuat 2 row UUID berbeda), `cleanTitle` tidak punya batas panjang, dan `upsertWebLink`/`deleteWebLink` belum memakai `runCatching`. | Tambah `isSaving: Boolean = false` (set sinkron di `saveLink()` & disable tombol editor saat saving), batasi panjang `cleanTitle` (mis. 80 char), dan bungkus operasi DB di `runCatching` dengan error banner bila gagal. | `Planned` |
+| 4 | **Missing** | `WebLinksViewModel.kt` (`refreshProfiles`) & `WebLinksScreen.kt` (`ChromeProfileSwitcherCard`) | **Kartu profil macet di `"Connecting…"` tanpa Retry saat sync gagal:** `init` memanggil `refreshProfiles(silent = true)` yang menelan error; bila gagal, `catalog.synced` tetap `false` sehingga UI menampilkan `"Connecting…"` / `"Loading Google Chrome profiles from Ubuntu…"` dan tombol `Retry` (`if (catalog.synced)`, baris ~500) tersembunyi. (Klaim race `isRefreshingProfiles` dibatalkan: guard + `Main.immediate` sudah cukup.) | Simpan `profileSyncError: String? = null` di `WebLinksUiState` (diisi saat `fetchChromeProfiles` gagal, dibersihkan saat sukses/mulai refresh) dan tampilkan pesan + tombol `Retry` di `ChromeProfileSwitcherCard` saat `profileSyncError != null` meski `!catalog.synced`. | `Planned` |
+| 5 | **Gap** | `WebAndPreferencesRepositories.kt` (`WebLinksRepositoryImpl.openWebLink`) & `WebLinksViewModel.kt` (`confirmLaunch`) | **Payload `WebOpenUrlResultDto` diabaikan:** `UcpProtocol.parseWebOpenUrlResultJson` tidak pernah dipanggil. Jika host mengembalikan `opened == false` atau fallback ke `xdg-open`/`gio` (`profile_dir = ""`, `open_mode = "new_tab"`), Android tetap menampilkan banner sukses dengan profil/mode yang diminta. | Parse `res.output` dengan `UcpProtocol.parseWebOpenUrlResultJson`: gagalkan jika `dto?.opened == false`, dan tampilkan browser/mode fallback aktual pada banner sukses bila `dto != null && dto.browser != "google-chrome"`. | `Planned` |
+| 6 | **Gap (Low)** | `WebAndPreferencesRepositories.kt` (`WebLinksRepositoryImpl.fetchChromeProfiles`) | **Defensif terhadap `profile_dir` blank/duplikat dari host:** Host asli sudah memfilter token tidak aman termasuk blank (`isSafeProfileDirToken`) dan memakai map key unik, sehingga crash `LazyRow` (`key = { it.profileDir }`) hanya mungkin terjadi pada host buggy/tidak standar. | Trim `profileDir`, filter `isNotBlank()`, dan `.distinctBy { it.profileDir }` di `fetchChromeProfiles()`. | `Planned (Optional)` |
+| 7 | **Gap** | `internal/service/web_chrome.go` (`ChromeWebBackend.OpenURL`) | **Incognito diam-diam terbuka di browser non-incognito saat Chrome absen:** Bila `chromeBin == ""` dan `openMode == WebOpenModeIncognito`, `useChrome` bernilai `false` sehingga `OpenURL` jatuh ke `xdg-open`/`gio open` dalam mode biasa dan mengembalikan `Opened: true`. | Kembalikan error eksplisit sebelum fallback `xdg-open`/`gio` apabila `openMode == WebOpenModeIncognito && chromeBin == ""` (tetap pertahankan fallback `new_tab`/`new_window`; test `web_test.go` yang ada hanya menguji argumen Chrome). | `Planned` |
+| 8 | **Gap (Low)** | `WebBrandIcons.kt` (`profileAvatarColor`, baris 155–158) | **`abs(Int.MIN_VALUE)` tetap negatif:** `kotlin.math.abs` (diimpor di baris 38) pada seed yang `hashCode()`-nya tepat `Int.MIN_VALUE` menghasilkan indeks negatif → `IndexOutOfBoundsException`. Kemungkinan sangat kecil, perbaikan satu baris. | Ganti dengan `(seed.ifBlank { "default" }.hashCode() and 0x7fffffff)`. | `Planned` |
+| 9 | **Gap (Low)** | `internal/service/web.go` (`WebController.GetProfiles`, `WebController.OpenURL`) | **Tidak ada guard `ctx.Err()`:** `ChromeWebBackend` mengabaikan `context.Context`; konteks RPC dibatasi 15 detik (`macro.go:155`) dan operasi ini cepat, sehingga dampak praktis sangat kecil. | Cek `if err := ctx.Err(); err != nil` di awal `GetProfiles` dan sebelum `c.backend.OpenURL`. | `Planned (Optional)` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...`.
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: launch web link saat host gagal/offline (pastikan error terlihat di dalam bottom sheet), double-tap tombol Open & Add Link, swipe sheet saat loading, dan buka `WebLinksScreen` saat host belum terhubung.
+
+### 10. Pairing, Session & Connection Lifecycle (Full-Stack: Ubuntu Host Go + Android Client Kotlin)
+- **Status:** `Audited & Verified` (Phase 1 selesai — belum dipatch)
+- **Catatan audit:** Sub-agent auditor kehabisan kuota, sehingga temuan di bawah diaudit langsung dari kode (`handshake.go`, `session.go`, `UcpTlsClient.kt`, `PairingViewModel.kt`, `AppSessionViewModel.kt`, `PairingScreen.kt`). Area `discovery`, `UdpConnectRequestListener`, `NetworkMonitor`, dan `UcpConnectionService` ditinjau dan tidak ditemukan gap (replay-cache, verifikasi pinned key, & bounded bind-retry sudah ada; TCP keepalive host berasal dari perilaku bawaan stdlib Go pada `tls.Listen("tcp")` di `internal/transport/ip/ip_transport.go`, bukan kode proyek).
+- **Scope File:**
+  - **Ubuntu Host (Go):** `internal/connmanager/handshake.go`
+  - **Android Client (Kotlin / Compose):** `UcpTlsClient.kt`, `PairingViewModel.kt`, `PairingScreen.kt`, `AppSessionViewModel.kt`
+- **Guardrails:** Patch minimal langsung pada titik masalah, tanpa mengubah struktur folder/arsitektur/layout UI yang ada, tanpa perubahan skema protokol `ucp-1` (signing string handshake tidak boleh berubah), dan tanpa menambah dependency baru.
+
+#### Daftar Temuan & Rencana Patch Minimal
+
+| No | Type | File & Function | Risk / Impact | Minimal Patch Plan | Status |
+|---:|---|---|---|---|---|
+| 1 | **Gap** | `internal/connmanager/handshake.go` (`ApprovePairing`) | **Trust tersimpan meski approval gagal terkirim:** `store.SetTrusted(deviceID, true)` dipersist **sebelum** `sendHandshakeResponse(StatusApproved)`. Bila klien sudah membatalkan/putus saat dialog host masih terbuka (koneksi pending tidak dipantau hingga TTL 2 menit), write gagal dan fungsi return error, tetapi perangkat tetap `Trusted = true` di `known_devices.json` padahal pengguna tidak berhasil memasangkan. | Bila `sendHandshakeResponse` gagal, rollback trust (`m.store.SetTrusted(deviceID, false)` lalu `m.store.RemoveIfUntrusted(deviceID)`) sebelum return error; tanpa mengubah urutan pesan protokol. | `Planned` |
+| 2 | **Gap (Low)** | `UcpTlsClient.kt` (`connectLocked`, cabang `STATUS_PENDING_APPROVAL`) | **State `PendingApproval` ditulis di luar `socketStateLock` & tanpa cek abort:** `_state.value = ConnectionState.PendingApproval(...)` tidak memeriksa `intentionalDisconnect` / `networkResetAbort`. Dampak terbatas: baris berikutnya `tlsSocket.soTimeout = ...` melempar `SocketException` pada socket yang sudah ditutup sehingga `catch` mengembalikan state ke `Disconnected`, jadi hanya terjadi kedip state sesaat (bukan macet 130 detik). | Opsional/kosmetik: set `PendingApproval` di dalam `synchronized(socketStateLock)` hanya bila `!intentionalDisconnect && !networkResetAbort && socket === tlsSocket`. | `Planned (Optional)` |
+| 3 | **Gap (Low)** | `PairingViewModel.kt` (`updateManualAddress`, `connectManual`, `parseManualHostAddress`) | **Alamat manual tanpa validasi format/panjang:** `parseManualHostAddress` hanya mengecek blank & port (belum ada unit test untuk fungsi ini); string apa pun (panjang ribuan karakter, spasi/karakter kontrol) diteruskan ke `InetSocketAddress` (resolusi DNS) dan disimpan ke DataStore via `setManualAddress(raw)`. Hostname tetap harus diizinkan (mis. `ubuntu.local`), dan risiko keamanan kecil karena koneksi tetap melewati pinning & handshake Ed25519. | Tolak input `> 253` karakter atau berisi whitespace/karakter kontrol di `parseManualHostAddress`, dan pastikan `address` berupa IP literal (IPv4/IPv6) atau hostname label RFC-1123 sederhana (`[A-Za-z0-9.-]`); kembalikan `Invalid("Enter a valid IP or hostname")`. | `Planned` |
+| 4 | **Gap** | `AppSessionViewModel.kt` (`init` — collector `connectionRepository.connectionState`) | **Exception di collector mematikan seluruh handling sesi:** Cabang `Connected` memanggil `preferencesRepository.setManualDisconnect(false)` dan `savedHostRepository.saveConnectedHost(...)` tanpa `try/catch`. Error I/O DataStore/Room melempar exception ke `viewModelScope.launch` sehingga collector berhenti: Foreground Service tidak lagi disinkronkan, `startAutoReconnectLoop` tidak pernah terpicu lagi pada drop berikutnya sampai proses di-restart. | Bungkus body `collect` (atau setiap panggilan persistensi di cabang `Connected`) dengan `runCatching`/`try-catch` yang me-rethrow `CancellationException` dan hanya `Timber.w` untuk error lain. | `Planned` |
+| 5 | **Gap** | `PairingViewModel.kt` (`connect`) | **Race connect ganda menimpa flag job baru:** `connect()` membatalkan `connectJob` lama lalu menjalankan job baru; `finally` job lama (`PairingViewModel.kt:306`) selalu mereset `fallbackInProgress = false` secara unconditional (cek `connectJob === coroutineContext[Job]` hanya mengamankan `connectJob`, bukan `fallbackInProgress`), sehingga dapat menimpa nilai milik job baru. | Reset `fallbackInProgress = false` di `finally` hanya bila `connectJob === coroutineContext[Job]`. | `Planned` |
+| 6 | **Gap** | `PairingScreen.kt` (`SavedHostCard`) & `PairingViewModel.kt` (`forgetSavedHost`) | **Forget host aktif menghapus pinned key tanpa memutus sesi:** `SavedHostCard` tetap menampilkan dan mengaktifkan tombol Forget (`DeleteOutline`) saat `isConnected == true`. Konfirmasi Forget memanggil `savedHostRepository.removeSavedHost(...)` yang menghapus pinned host public key (`identityManager.unpinHostPublicKey`) sementara sesi TLS tetap aktif. | Sembunyikan atau nonaktifkan tombol Forget di `SavedHostCard` saat `isConnected || isConnecting` (dan/atau putus sesi aktif di `forgetSavedHost` bila endpoint cocok dengan host yang sedang terhubung). | `Planned` |
+
+- **Verifikasi Setelah Patch (Phase 2):**
+  - Host Go: `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race ./...` (pastikan `connmanager_test.go` & `hardening_test.go` lulus; tidak ada perubahan canonical signing string).
+  - Android: `./scripts/detekt.sh`, `./gradlew testDebugUnitTest lintDebug --no-daemon`.
+  - Manual: pairing lalu batalkan dari Android sebelum menekan Approve di host (pastikan perangkat tidak menjadi trusted), disconnect/ganti Wi-Fi tepat saat `PendingApproval`, input IP manual tidak valid/sangat panjang, serta paksa error DataStore saat reconnect untuk memastikan auto-reconnect tetap berjalan.
 
 ---
 
 ## Bugfixes
 
-### 1. Fix `lock_screen` Polkit Admin Password Dialog di Ubuntu Desktop
-- **Status:** `Implemented` (menunggu verifikasi manual di Ubuntu GNOME)
-- **Scope:** Ubuntu Host (`internal/service/macro.go` & test terkait)
-- **Masalah:**
-  Action `lock_screen` saat ini menjalankan `loginctl lock-sessions` (plural) yang membutuhkan Polkit `org.freedesktop.login1.lock-sessions` (`implicit active: auth_admin_keep`), sehingga memunculkan dialog password admin di desktop. Berbeda dengan `Suspend`, `Restart`, dan `Shutdown` yang memanggil `org.freedesktop.login1.Manager` (`interactive=false`, `implicit active: yes`).
-- **Keputusan Desain:**
-  - **Host:** Ubah `lock_screen` dengan urutan fallback:
-    1. Session D-Bus `org.gnome.ScreenSaver` (`/org/gnome/ScreenSaver`, method `Lock`) — berjalan langsung di bawah `systemd --user` tanpa prompt Polkit.
-    2. Fallback Session D-Bus `org.freedesktop.ScreenSaver` (`/org/freedesktop/ScreenSaver`, method `Lock`).
-    3. Fallback terakhir: kunci session milik user sendiri saja (`org.freedesktop.login1.Manager` `LockSession` untuk session aktif milik user / `loginctl lock-session <id>`, **bukan** `lock-sessions` plural).
-  - **Android:** Tetap 1x tap langsung tanpa dialog konfirmasi di `PowerScreen` maupun tile `Lock Screen` di Dashboard/Macro Deck (karena Lock bersifat non-destruktif).
-- **Verifikasi:**
-  - Unit test Go untuk urutan prioritas lock & fallback (mocked runner/D-Bus).
-  - Tes manual pada Ubuntu 24.04+ GNOME (mode dev dan `systemd --user`) dari tombol Lock di Power Screen dan Dashboard — layar langsung terkunci tanpa dialog Polkit.
-
----
-
-## Features
-
-### 1. Mirror Notifikasi Desktop Ubuntu → Android
-- **Status:** `Implemented` (Phase 2 — menunggu tes manual `notify-send` Ubuntu ↔ Android)
-- **Scope:** Cross-stack (`ucp-1` protocol `notification_event` + Ubuntu Host private Session D-Bus monitor + Android NotificationManager, BroadcastReceiver/Service action, TopBar Bell & History Sheet)
-- **Keputusan Desain:**
-  - **Arsitektur & Arah Sync:**
-    - **One-way murni (Ubuntu → Android):** Host cukup memantau `org.freedesktop.Notifications.Notify` dan mendorong event ke Android. Tidak melakukan sync dismissal balik (`NotificationClosed`) agar sederhana, stabil, dan notifikasi yang auto-expire 5 detik di GNOME tidak mendadak hilang di HP.
-    - **Client-side Filtering untuk Preferensi User:** Status `Pause/Mute` dan daftar `Mute per-app` dievaluasi sepenuhnya di sisi Android (tanpa command RPC baru ke host).
-  - **Host (Ubuntu):**
-    - Gunakan koneksi D-Bus privat terpisah (`dbus.SessionBusPrivate()` + `org.freedesktop.DBus.Monitoring.BecomeMonitor` — **jangan pernah** memakai shared session bus agar tidak mengganggu service D-Bus lain) untuk memantau `type='method_call',interface='org.freedesktop.Notifications',member='Notify'`.
-    - Kirim payload `notification_event` (`id`, `app_name`, `summary`, `body`, `replaces_id`, `urgency`, `timestamp`) via `ucp-1` setelah sanitasi: strip basic HTML/Pango markup (`<b>`, `<i>`, `<u>`, `<a ...>`, dsb. + unescape entity), normalisasi whitespace, dan batas panjang karakter.
-    - Filter sisi host:
-      - Anti-loop (abaikan notifikasi dari `Ubuntu Control Panel` sendiri).
-      - Hormati **GNOME Do Not Disturb** (`org.gnome.desktop.notifications show-banners`).
-      - Abaikan noise/transient bawaan GNOME seperti `"<App> is ready"` / `"ready to launch"` (termasuk saat launch app dari UCP App Launcher) serta OSD hint (`x-canonical-private-synchronous`).
-      - Rate-limit ringan (burst cap) untuk mencegah banjir frame.
-    - Tetap mirror saat layar Ubuntu terkunci.
-  - **UI / UX Android:**
-    - **TopBar:** Tambah tombol squircle 36dp **Bell** di TopBar Dashboard (dengan dot badge saat ada notifikasi belum dilihat dan state visual muted saat dipause) untuk membuka **Notification History Sheet**.
-    - **Native Android Notification:**
-      - Channel terpisah `ucp_ubuntu_notifications` (`Ubuntu Notifications`, `IMPORTANCE_DEFAULT`) agar user bisa atur suara/getar sendiri.
-      - Gunakan **Android Notification Grouping** (`setGroup` + summary) agar rapi saat banyak notifikasi masuk.
-      - Set **`VISIBILITY_PRIVATE`** agar mengikuti kebijakan privasi lockscreen HP Android (tidak membocorkan isi OTP/chat saat HP terkunci).
-      - **Selalu post** notifikasi native baik saat UCP di foreground maupun background/screen-off (supaya tetap masuk shade & smartwatch).
-      - Dedupe/update notifikasi berdasarkan `replaces_id` (jika > 0).
-      - **Tap notifikasi** langsung membuka Dashboard dan memunculkan **Notification History Sheet**.
-      - Sediakan tombol aksi cepat **`Mute <App>`** langsung di notification shade Android (menambah app ke daftar mute DataStore dan langsung men-cancel notifikasi tersebut).
-      - Cek runtime permission `POST_NOTIFICATIONS` di Android 13+ (jika ditolak, History Sheet tetap berjalan normal dengan prompt inline untuk mengaktifkan notifikasi sistem).
-    - **Filtering, Riwayat & Unmute:**
-      - Default **aktif** saat tersambung. Persistensi `notificationsEnabled` dan `mutedNotificationApps` (`stringSetPreferencesKey`) di `AppPreferencesDataSource` (DataStore).
-      - Saat `Pause/Mute` aktif atau `app_name` ada di daftar mute: **skip total** (tidak di-post ke `NotificationManager` dan tidak masuk list riwayat).
-      - **History Sheet** menampilkan 15–20 notifikasi terakhir (in-memory, tidak hilang saat reconnect singkat ke host yang sama), tombol cepat **Pause/Mute**, **Clear**, tombol mute per item, serta section chip **`Muted Apps (N)`** untuk 1-tap unmute (juga dapat diakses dari `Settings & Diagnostics`).
-- **Verifikasi:**
-  - Protocol contract lockstep (`ucp-1` `notification_event` + golden fixtures + contract tests Go & Kotlin + `docs/android-server-protocol.md`).
-  - Unit test filter noise (`is ready`, self-loop, DND, OSD hint, rate-limit, panjang payload, strip HTML/Pango markup, dedupe `replaces_id`) dan persistensi DataStore mute per-app + client-side filtering.
-  - Tes manual kirim `notify-send` di Ubuntu dan verifikasi tampil di Android (foreground & screen-off), tap → History Sheet, inline `Mute <App>`, unmute via chip, serta koneksi D-Bus lain tetap normal.
-
-### 2. System Resources Telemetry Ultra-Ringan di Layar Power & Thermal
-- **Status:** `Implemented` (Phase 2 — menunggu verifikasi visual Portrait & Landscape)
-- **Scope:** Cross-stack (`ucp-1` `PowerState` optional `resources` payload + Ubuntu Host `/proc` & `unix.Statfs` reader + Android `PowerScreen`)
-- **Keputusan Desain:**
-  - **Prinsip Zero-Overhead (< 0.2 ms/poll, zero subprocess, zero sleep):** Semua metrik dibaca langsung dari kernel via syscall Go tanpa spawn proses eksternal dan tanpa `time.Sleep` di request handler.
-  - **Metrik Host:**
-    - **CPU%:** Hitung dari **delta 2 sampel** `/proc/stat`. Jika belum ada baseline atau sampel sebelumnya stale (`> 10 detik`), reset baseline dan kirim `null` (`omitempty`) — Android menampilkan `--` sebentar lalu langsung live pada poll 2.5 detik berikutnya.
-    - **RAM & Swap:** RAM terpakai dari `MemTotal - MemAvailable` di `/proc/meminfo` (cocok dengan GNOME System Monitor), plus Swap (`SwapTotal - SwapFree`, hanya ditampilkan di UI jika `swap_used_bytes > 0`).
-    - **Disk `/`:** Baca via `unix.Statfs("/")` (`used / total GB` + `%`), di-cache 30 detik karena jarang berubah.
-    - **Live Network Speed (`↓ / ↑`):** Hitung delta RX/TX bytes/sec dari `/proc/net/dev` khusus interface fisik/aktif non-loopback & non-virtual (memeriksa `/sys/class/net/<iface>/device` dengan fallback filter prefix `lo`/`docker*`/`br-*`/`veth*`/`virbr*`/`tun*`/`tap*`/`wg*`/`tailscale*` agar traffic container/VPN tidak terhitung ganda). Menggunakan aturan stale baseline `> 10 detik` → `null` (`--`) yang sama seperti CPU%.
-    - **Uptime:** Baca dari `/proc/uptime` (detik).
-  - **UI / UX Android (`PowerScreen`):**
-    - 1 kartu khusus **`SYSTEM RESOURCES`** (`ucpGlassSurface`) dengan progress bar ringkas untuk CPU/RAM/(opsional Swap)/Disk `/`, angka monospace `↓ / ↑` untuk Network, dan `Uptime` di header kartu.
-    - **Posisi Kartu:**
-      - **Portrait:** Tepat di bawah `Fan & Thermal` (sebelum `System Power Actions`).
-      - **Landscape:** Di **kolom kanan paling atas** (di atas `Batteries`) agar tinggi kolom kiri dan kanan seimbang.
-    - **Efisiensi:** Hanya di-poll saat `PowerScreen` aktif (mengikuti polling 2.5 detik yang sudah ada di `PowerViewModel`).
-- **Verifikasi:**
-  - Protocol contract lockstep (`ucp-1` backward-compatible optional `resources` field + golden fixtures + contract tests + `docs/android-server-protocol.md`).
-  - Unit test parser delta `/proc/stat` (termasuk cold/stale baseline), `MemTotal - MemAvailable` & Swap `/proc/meminfo`, `unix.Statfs`, delta `/proc/net/dev` + filter interface virtual, dan `/proc/uptime` di Go.
-  - Verifikasi visual di `PowerScreen` (Portrait & Landscape).
-
-### 3. Battery-Aware Keep Screen Awake (Android) & Settings Sheet
-- **Status:** `Implemented` (Phase 1 — menunggu verifikasi manual di HP Android)
-- **Scope:** Android Client (`MainActivity.kt`, `AppPreferencesDataSource.kt`, `AppPreferences`, `AboutDiagnosticsSheet.kt` → `Settings & Diagnostics`, `DashboardScreen.kt` TopBar, serta unit test terkait; tanpa perubahan protokol `ucp-1` dan tanpa permission Android baru)
-- **Masalah:**
-  - Layar Android sering auto-lock saat UCP digunakan sebagai companion control panel, namun memaksa layar selalu menyala tanpa batas baterai berisiko menguras baterai HP saat low battery.
-- **Keputusan Desain:**
-  - **Mekanisme & Cakupan:** Gunakan `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` pada `MainActivity` sehingga **aktif di semua layar app** (Dashboard, Power, Audio, Display, Apps, Web Links) selama tersambung dan app di foreground, dikendalikan reaktif dari state koneksi, DataStore, dan `Intent.ACTION_BATTERY_CHANGED` (level baterai & status charging).
-  - **Syarat Aktif:** Aktif apabila **tersambung ke Ubuntu**, app di **foreground**, toggle ON, dan (**`baterai HP ≥ batas%` ATAU HP sedang di-charge**). Otomatis dilepas saat disconnect, masuk background, atau baterai turun di bawah batas (saat tidak di-charge).
-  - **Default & Kontrol:**
-    - Toggle **default ON** dengan batas default **`30%`**.
-    - Preset chips: **`15%` · `20%` · `30%` · `50%` · `Always`** (`0%`).
-    - Indikator status live cukup di dalam sheet (`"Active · Battery 72%"`, `"Active · Charging"`, `"Paused · Battery 22% (< 30%)"`, `"Off"`, `"Inactive · Disconnected"`) agar Dashboard tetap bersih.
-    - Disimpan di `AppPreferencesDataSource` (DataStore, tanpa migrasi Room).
-  - **Upgrade TopBar & Sheet:**
-    - Ubah tombol Info di TopBar Dashboard menjadi ikon **Settings (gear)** yang membuka sheet **Settings & Diagnostics** (section *Client Preferences* di atas — memuat Keep Screen Awake + chips baterai + status live, dan di Phase 2 ditambah kontrol Mirror Notifikasi — lalu section *About & Diagnostics* di bawah).
-    - Ringkas tombol **Ping** di TopBar menjadi squircle 36dp (ikon saja, karena angka latency `ms` sudah tampil di subtitle host) supaya TopBar tetap lega di HP layar sempit saat tombol Bell ditambahkan di Phase 2.
-- **Verifikasi:**
-  - Unit test pure function evaluator `shouldKeepScreenAwake(enabled, isConnected, batteryPercent, isCharging, minBatteryPercent)` untuk semua kombinasi edge case (`Always`/0%, charging di bawah threshold, disconnect, toggle off).
-  - `./scripts/detekt.sh` dan `./gradlew testDebugUnitTest lintDebug --no-daemon`.
-  - Tes manual di HP Android (termasuk Huawei): pastikan layar tetap menyala di semua screen saat connected di atas threshold / sedang dicas, dan kembali normal saat di bawah threshold atau toggle dimatikan.
-
----
-
-## UI / UX & Polish
-
-### 1. Redesign Homepage Bento Layout (Display & Quick Actions Strip)
-- **Status:** `Implemented` (Phase 1 — menunggu cek visual Portrait & Landscape)
-- **Scope:** Android Client (`DashboardScreen.kt`, `DashboardViewModel.kt`, serta unit test terkait)
-- **Masalah:**
-  - `QuickActionsBentoRow` saat ini menjejalkan hingga 3 tile (`Lock`, `Mic`, `Fan`) di dalam kolom kanan yang lebarnya hanya 50%, sehingga tile terasa sempit/sesak.
-  - Tinggi kolom kiri (`PeripheralBatteryCard`, hingga 3 device baterai) dan kolom kanan (`DisplayBentoCard` + `QuickActionsBentoRow`) sering tidak seimbang dan menyisakan ruang kosong.
-  - Ingin menambah/memperluas quick actions di area homepage.
-- **Keputusan Desain:**
-  - **Baris 1 — Bento 2-Kolom Simetris (`Power & Battery` | `Display`):**
-    - `Power & Battery` (kiri) dan `Display` (kanan) duduk sejajar 2 kolom dengan tinggi seimbang (`IntrinsicSize.Min` + `fillMaxHeight()`).
-    - Perkaya `DisplayBentoCard` agar simetris secara visual dengan kartu Power: tampilkan ringkasan per-monitor (nama display, persentase brightness, dan mini brightness bar, maks 2–3 baris; atau tampilan ringkas hero `%` + bar + info Night Light untuk single display).
-  - **Baris 2 — Strip Quick Actions Full-Width (100% lebar):**
-    - Pisahkan Quick Actions keluar dari kolom kanan menjadi 1 baris penuh tepat di bawah Bento 2-kolom (konsisten di Portrait HP dan Landscape left pane Tablet).
-    - **4 Slot sejajar dengan lebar sama (`ucpGlassSurface`, ikon + label + status singkat):**
-      1. **`Lock`** — 1x tap langsung lock screen.
-      2. **`Mic`** (`Muted`/`Live`) — toggle mute mic; fallback ke **`Audio`** (buka Audio Studio) jika mic tidak tersedia.
-      3. **`Fan`** (`Auto`/`Max`) — toggle Auto/Max (atau buka `PowerScreen` jika `setupRequired`). Jika host tidak mendukung Fan control, fallback ke **`Power Profile`** yang **langsung cycle profile di tempat** (`Power Saver` → `Balanced` → `Performance`, mengikuti `available_profiles` di host) dengan banner feedback; jika power profile juga tidak didukung, buka `PowerScreen`.
-      4. **`Night Light`** (`On`/`Off`) — quick toggle langsung via action `display_set_night_light` di `DashboardViewModel`; fallback ke **`Display`** (buka Display Screen) jika Night Light tidak didukung.
-  - **Drag-to-Reorder Safety:** Ubah `headerItemCount` di `PortraitDashboardContent` menjadi **dinamis** (mengikuti susunan header termasuk *Quick Actions Strip* yang terpisah) agar drag-to-reorder `PinnedApps` tidak pernah salah index atau crash.
-- **Verifikasi:**
-  - Unit test `DashboardViewModelTest` untuk quick toggle baru (`Night Light`, `Power Profile` cycle fallback) serta index mapping drag-to-reorder dengan header dinamis.
-  - `./scripts/detekt.sh` dan `./gradlew testDebugUnitTest lintDebug --no-daemon`.
-  - Cek visual pada HP Portrait (Compact) dan Tablet Landscape (Expanded), baik saat 1 monitor maupun multi-monitor, serta host dengan & tanpa dukungan Fan.
+- _Belum ada item di luar surgical hardening — akan ditambahkan bertahap._
 
 ---
 
@@ -157,6 +295,8 @@
 
 ## Release Readiness Checklist
 
-- [x] Update versi ke `v1.2.0` di `CHANGELOG.md`, packaging, `build.gradle.kts`, dan `site/`.
-- [x] Jalankan `./scripts/daily-check.sh` & `./.agents/skills/ucp-release-and-packaging/scripts/preflight-release.sh` dan pastikan semua check lulus.
-- [ ] Push branch `release/v1.2.0`, buka PR/MR ke `main` (protected), tunggu CI hijau & merge, lalu tag `v1.2.0` di `main`.
+- [ ] Selesaikan eksekusi patch & verifikasi untuk semua scope surgical hardening (Tahap A `v2.0.0`).
+- [ ] Selesaikan seluruh fase Full Technical Rebrand ke **AexDeck** sesuai [`docs/rebranding-aexdeck.md`](rebranding-aexdeck.md) (Tahap B `v2.0.0`).
+- [ ] Update versi ke `v2.0.0` di `CHANGELOG.md` (termasuk panduan migrasi Clean Break v1.x → v2.0.0), packaging, `build.gradle.kts`, dan `site/`.
+- [ ] Jalankan `./scripts/daily-check.sh` & release preflight script dan pastikan semua check lulus.
+- [ ] Push branch `release/v2.0.0`, buka PR/MR ke `main` (protected), tunggu CI hijau & merge, lalu tag `v2.0.0` di `main`.

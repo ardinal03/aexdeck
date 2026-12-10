@@ -79,6 +79,7 @@ fun VolumeControlCard(
     valueRange = 0f..100f,
     step = 1,
     enabled = volumeState.available,
+    resetKey = volumeState.sinkName,
   )
   val isLocalDragging = sliderState.isDragging
 
