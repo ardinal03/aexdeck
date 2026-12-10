@@ -5,7 +5,7 @@ All notable changes to **AEXDeck** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-10
 
 ### Breaking Changes (Clean Break Rebrand)
 - **Full Technical Rebrand to AEXDeck:**
@@ -15,6 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Clean Installation Guide:** Purge any previous host package, install `aexdeck_2.0.0_amd64.deb`, install the new `AEXDeck` Android APK, and pair once.
 
 ### Added
-- **Redesigned 3×2 Hardware Deck Icon:** New dark-navy & electric-blue/cyan 3×2 tactile deck silhouette across Linux desktop SVG/PNGs, Android adaptive/monochrome/status-bar icons, and website favicon.
+- **Redesigned Minimalist 2×2 Tiles Icon:** Clean dark-navy 2×2 rounded keycap silhouette with electric blue/cyan accent across Linux desktop SVG/PNGs, Android adaptive/monochrome/status-bar icons, and website favicon.
 - **Full-Stack Surgical Hardening (80 Findings Across 10 Scopes):**
   - Hardened Audio Studio & Master Volume, MPRIS2 Media Player, Multi-Monitor Display & Night Light, Notification Mirroring, System Power/Profile/Fan/Thermal & Lock Screen, System Resources, Batteries & Peripherals, App Launcher & Macro Deck Pinning, Web Links & Chrome Profiles, and Pairing/Session/Connection Lifecycle across both Go host and Android client.

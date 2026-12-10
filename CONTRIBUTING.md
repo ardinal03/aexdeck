@@ -64,5 +64,5 @@ aexdeck.signing.keyPassword=...
 ```
 Then run:
 ```bash
-cd android && ./gradlew assembleRelease -PaexdeckVersionName=1.0.0 -PaexdeckVersionCode=10000 --no-daemon
+cd android && ./gradlew assembleRelease -PaexdeckVersionName=2.0.0 -PaexdeckVersionCode=20000 --no-daemon
 ```
