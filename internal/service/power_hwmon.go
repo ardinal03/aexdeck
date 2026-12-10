@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 	"ubuntu-control-panel/internal/transport"
@@ -25,6 +26,7 @@ var (
 // SysfsHwmonBackend reads Linux /sys/class/hwmon fan RPM, pwm*_enable control mode,
 // and CPU/GPU thermal sensors without spawning external subprocesses.
 type SysfsHwmonBackend struct {
+	mu      sync.Mutex
 	rootDir string
 	// writeCheck allows unit tests to simulate non-writable sysfs attributes even under root/CI.
 	writeCheck func(path string) bool
@@ -84,8 +86,9 @@ func (b *SysfsHwmonBackend) ReadFanState() transport.FanStatePayload {
 }
 
 func (b *SysfsHwmonBackend) SetFanMode(mode string) error {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
 	var targetValue string
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch normalized {
 	case FanModeAuto:
 		targetValue = "2\n"
 	case FanModeMax:
@@ -93,6 +96,9 @@ func (b *SysfsHwmonBackend) SetFanMode(mode string) error {
 	default:
 		return fmt.Errorf("invalid fan mode %q", mode)
 	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
 	dev := b.discoverFanDevice()
 	if dev == nil || dev.pwmPath == "" {
@@ -106,10 +112,21 @@ func (b *SysfsHwmonBackend) SetFanMode(mode string) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w (run sudo ./scripts/setup-fan-control.sh on Ubuntu)", dev.pwmPath, err)
 	}
-	defer f.Close()
 
 	if _, err := f.WriteString(targetValue); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write fan mode %s to %s: %w", mode, dev.pwmPath, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", dev.pwmPath, err)
+	}
+
+	raw, err := os.ReadFile(dev.pwmPath)
+	if err != nil {
+		return fmt.Errorf("verify fan mode %s on %s: %w", mode, dev.pwmPath, err)
+	}
+	if actual := parsePWMEnableMode(string(raw)); actual != normalized {
+		return fmt.Errorf("fan mode write to %s did not take effect (expected %s, got %s)", dev.pwmPath, normalized, actual)
 	}
 	return nil
 }
@@ -185,8 +202,8 @@ func (b *SysfsHwmonBackend) discoverFanDevice() *discoveredFanDevice {
 			continue
 		}
 
-		priority := fanDriverPriority(driver, pwmPath != "", len(fans) > 0)
 		controllable := pwmPath != "" && b.isWritable(pwmPath)
+		priority := fanDriverPriority(driver, pwmPath != "", len(fans) > 0, controllable)
 		candidate := &discoveredFanDevice{
 			dir:          dir,
 			driver:       driver,
@@ -346,11 +363,24 @@ func readBestHwmonTemp(dir string, preferredLabels []string) (float64, bool) {
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].num < candidates[j].num })
 
+	// Prefer active positive readings over dead 0°C channels on both preferred-label and fallback passes.
+	for _, pref := range preferredLabels {
+		for _, c := range candidates {
+			if c.tempC > 0.0 && (c.label == pref || strings.Contains(c.label, pref)) {
+				return c.tempC, true
+			}
+		}
+	}
 	for _, pref := range preferredLabels {
 		for _, c := range candidates {
 			if c.label == pref || strings.Contains(c.label, pref) {
 				return c.tempC, true
 			}
+		}
+	}
+	for _, c := range candidates {
+		if c.tempC > 0.0 {
+			return c.tempC, true
 		}
 	}
 	return candidates[0].tempC, true
@@ -369,13 +399,16 @@ func parsePWMEnableMode(raw string) string {
 	}
 }
 
-func fanDriverPriority(driver string, hasPWM, hasFans bool) int {
+func fanDriverPriority(driver string, hasPWM, hasFans, controllable bool) int {
 	score := 0
 	if hasPWM {
 		score += 100
 	}
 	if hasFans {
 		score += 50
+	}
+	if controllable {
+		score += 10
 	}
 	switch driver {
 	case "hp", "asus-nb-wmi", "asus_ec_sensors", "dell_smm", "thinkpad", "acer", "msi-ec", "legion_hwmon", "gigabyte_wmi":

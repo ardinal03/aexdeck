@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ type fakePowerBackend struct {
 	actionCalls []string
 	actionCh    chan string
 	setErr      error
+	actionsErr  error
 	execErr     error
 }
 
@@ -44,6 +46,9 @@ func (f *fakePowerBackend) SetPowerProfile(_ context.Context, profile string) er
 func (f *fakePowerBackend) GetPowerActions(_ context.Context) (transport.PowerActionsPayload, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.actionsErr != nil {
+		return transport.PowerActionsPayload{}, f.actionsErr
+	}
 	return f.actions, nil
 }
 
@@ -329,5 +334,76 @@ func TestPowerHwmonNaNRejectionAndPWMNumericSort(t *testing.T) {
 	pwmPath := findPWMEnablePath(devDir)
 	if !strings.HasSuffix(pwmPath, "pwm2_enable") {
 		t.Fatalf("expected numeric sort to select pwm2_enable over pwm10_enable, got %q", pwmPath)
+	}
+}
+
+func TestPowerExecuteActionFailsClosedAndSyncPreservesOnCanceledCtx(t *testing.T) {
+	pBackend := &fakePowerBackend{
+		profile: PowerProfileSnapshot{
+			Available:         true,
+			ActiveProfile:     PowerProfileBalanced,
+			AvailableProfiles: []string{PowerProfileSaver, PowerProfileBalanced, PowerProfilePerformance},
+		},
+		actions: transport.PowerActionsPayload{CanSuspend: true, CanRestart: true, CanShutdown: true},
+	}
+	ctrl := NewPowerController(pBackend, nil, nil)
+
+	// Warm initial state.
+	st := ctrl.GetState(context.Background())
+	if !st.ProfileAvailable {
+		t.Fatalf("expected initial state synced and available")
+	}
+
+	// Canceled ctx during sync must NOT wipe currentState.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	afterCanceled := ctrl.Refresh(canceledCtx)
+	if !afterCanceled.ProfileAvailable || afterCanceled.ActiveProfile != PowerProfileBalanced {
+		t.Fatalf("expected canceled Refresh to preserve currentState, got %+v", afterCanceled)
+	}
+
+	// ExecutePowerAction must reject canceled ctx.
+	if _, err := ctrl.ExecutePowerAction(canceledCtx, PowerActionSuspend); err == nil {
+		t.Fatalf("expected ExecutePowerAction to fail on canceled context")
+	}
+
+	// ExecutePowerAction must fail closed when GetPowerActions errors.
+	pBackend.mu.Lock()
+	pBackend.actionsErr = errors.New("logind unreachable")
+	pBackend.mu.Unlock()
+	if _, err := ctrl.ExecutePowerAction(context.Background(), PowerActionSuspend); err == nil {
+		t.Fatalf("expected ExecutePowerAction to fail closed when GetPowerActions fails")
+	}
+}
+
+func TestPowerHwmonControllablePriorityAndZeroTempFallback(t *testing.T) {
+	// Controllable tie-breaker (+10) beats read-only of same driver tier, while not allowing amdgpu (-20) to beat hp (+30).
+	if fanDriverPriority("hp", true, true, true) <= fanDriverPriority("hp", true, true, false) {
+		t.Fatalf("expected controllable device to outrank read-only device of same driver")
+	}
+	if fanDriverPriority("amdgpu", true, true, true) >= fanDriverPriority("hp", true, true, false) {
+		t.Fatalf("expected read-only laptop EC (hp) to still outrank controllable amdgpu")
+	}
+
+	// Dead 0°C channel at temp1_input must not shadow active 58°C channel at temp2_input.
+	hwmonRoot := t.TempDir()
+	devDir := filepath.Join(hwmonRoot, "hwmon0")
+	writeHwmonFixtureFile(t, devDir, "name", "k10temp\n")
+	writeHwmonFixtureFile(t, devDir, "temp1_input", "0\n")
+	writeHwmonFixtureFile(t, devDir, "temp2_input", "58000\n")
+
+	backend := NewSysfsHwmonBackendWithRoot(hwmonRoot)
+	thermal := backend.ReadThermalState()
+	if !thermal.Available || len(thermal.Sensors) != 1 || thermal.Sensors[0].TempC != 58.0 {
+		t.Fatalf("expected active 58.0C sensor to beat dead 0C channel, got %+v", thermal)
+	}
+}
+
+func TestIsDBusServiceUnavailableErr(t *testing.T) {
+	if !isDBusServiceUnavailableErr(errors.New("org.freedesktop.DBus.Error.ServiceUnknown: not found")) {
+		t.Fatalf("expected ServiceUnknown to trigger fallback")
+	}
+	if isDBusServiceUnavailableErr(errors.New("org.freedesktop.DBus.Error.InvalidArgs: unsupported profile")) {
+		t.Fatalf("expected InvalidArgs NOT to trigger fallback")
 	}
 }

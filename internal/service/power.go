@@ -63,6 +63,7 @@ type HwmonBackend interface {
 // PowerController manages Ubuntu power profiles, fan Auto/Max control,
 // live CPU/GPU thermal readings, and confirmed suspend/restart/shutdown actions.
 type PowerController struct {
+	opMu             sync.Mutex
 	mu               sync.Mutex
 	powerBackend     PowerBackend
 	hwmonBackend     HwmonBackend
@@ -143,6 +144,9 @@ func (c *PowerController) SetProfile(ctx context.Context, profile string) (trans
 		return c.GetState(ctx), fmt.Errorf("power profile backend unavailable")
 	}
 
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	if err := c.powerBackend.SetPowerProfile(ctx, normalized); err != nil {
 		return c.GetState(ctx), err
 	}
@@ -160,6 +164,9 @@ func (c *PowerController) SetFanMode(ctx context.Context, mode string) (transpor
 	if c.hwmonBackend == nil {
 		return c.GetState(ctx), fmt.Errorf("fan control hardware unavailable")
 	}
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 
 	if err := c.hwmonBackend.SetFanMode(normalized); err != nil {
 		// Refresh state so setup_required / mode flags stay accurate.
@@ -190,6 +197,9 @@ func (c *PowerController) ExecutePowerAction(ctx context.Context, action string)
 	if c.powerBackend == nil {
 		return "", fmt.Errorf("power backend unavailable")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	c.mu.Lock()
 	if !c.lastPowerAction.IsZero() && time.Since(c.lastPowerAction) < powerActionCooldown {
@@ -199,21 +209,25 @@ func (c *PowerController) ExecutePowerAction(ctx context.Context, action string)
 	c.mu.Unlock()
 
 	caps, err := c.powerBackend.GetPowerActions(ctx)
-	if err == nil {
-		switch normalized {
-		case PowerActionSuspend:
-			if !caps.CanSuspend {
-				return "", fmt.Errorf("suspend is not permitted on this host")
-			}
-		case PowerActionRestart:
-			if !caps.CanRestart {
-				return "", fmt.Errorf("restart is not permitted on this host")
-			}
-		case PowerActionShutdown:
-			if !caps.CanShutdown {
-				return "", fmt.Errorf("shutdown is not permitted on this host")
-			}
+	if err != nil {
+		return "", fmt.Errorf("verify power action capability: %w", err)
+	}
+	switch normalized {
+	case PowerActionSuspend:
+		if !caps.CanSuspend {
+			return "", fmt.Errorf("suspend is not permitted on this host")
 		}
+	case PowerActionRestart:
+		if !caps.CanRestart {
+			return "", fmt.Errorf("restart is not permitted on this host")
+		}
+	case PowerActionShutdown:
+		if !caps.CanShutdown {
+			return "", fmt.Errorf("shutdown is not permitted on this host")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	c.mu.Lock()
@@ -337,6 +351,13 @@ func (c *PowerController) StartWatcher(ctx context.Context) {
 }
 
 func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport.PowerStatePayload {
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := clonePowerState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
+
 	c.mu.Lock()
 	c.syncSeq++
 	gen := c.syncSeq
@@ -372,6 +393,13 @@ func (c *PowerController) sync(ctx context.Context, forcePublish bool) transport
 		state.Actions.CanSuspend || state.Actions.CanRestart || state.Actions.CanShutdown ||
 		state.Fan.Supported || len(state.Fan.Fans) > 0 || state.Thermal.Available ||
 		(state.Resources != nil && state.Resources.Available)
+
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := clonePowerState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
 
 	c.mu.Lock()
 	if gen < c.appliedSeq {

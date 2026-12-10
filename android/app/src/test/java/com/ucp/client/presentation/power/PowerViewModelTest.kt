@@ -30,6 +30,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -190,5 +191,64 @@ class PowerViewModelTest {
     batteryFlow.value = BatteryState(available = true, devices = emptyList(), synced = true)
     advanceUntilIdle()
     assertNull(vm.uiState.value.focusedBatteryDeviceId)
+  }
+
+  @Test
+  fun coldOpenOfflineSkipsFetchAndGuardsUnsupportedProfileAndUncontrollableFan() = runTest(testDispatcher) {
+    connectionFlow.value = ConnectionState.Disconnected
+    powerFlow.value = PowerState(
+      available = true,
+      profileAvailable = false,
+      activeProfile = PowerProfile.BALANCED,
+      availableProfiles = listOf(PowerProfile.POWER_SAVER, PowerProfile.BALANCED),
+      fan = FanState(supported = true, controllable = false, setupRequired = false, mode = FanMode.AUTO),
+      synced = false,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Disconnected cold-open must NOT fetch or poison synced=true.
+    coVerify(exactly = 0) { powerRepo.getPower() }
+    assertEquals(false, vm.uiState.value.powerState.synced)
+
+    // profileAvailable == false -> selectPowerProfile ignored.
+    vm.selectPowerProfile(PowerProfile.POWER_SAVER)
+    // controllable == false (with setupRequired == false) -> setFanMode ignored.
+    vm.setFanMode(FanMode.MAX)
+    advanceUntilIdle()
+    coVerify(exactly = 0) { powerRepo.setPowerProfile(any()) }
+    coVerify(exactly = 0) { powerRepo.setFanMode(any()) }
+
+    // setupRequired == true -> shows INFO banner even though controllable == false.
+    powerFlow.value = powerFlow.value.copy(
+      fan = FanState(supported = true, controllable = false, setupRequired = true, mode = FanMode.AUTO),
+    )
+    advanceUntilIdle()
+    vm.setFanMode(FanMode.MAX)
+    runCurrent()
+    assertEquals(BannerSeverity.INFO, vm.uiState.value.banner?.severity)
+    coVerify(exactly = 0) { powerRepo.setFanMode(any()) }
+  }
+
+  @Test
+  fun disconnectCancelsInFlightProfileJobAndSkipsOfflineBanner() = runTest(testDispatcher) {
+    coEvery { powerRepo.setPowerProfile(PowerProfile.PERFORMANCE) } coAnswers {
+      delay(200)
+      MacroResult(success = false, error = "socket closed")
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.selectPowerProfile(PowerProfile.PERFORMANCE)
+    runCurrent()
+    assertEquals(true, vm.uiState.value.isSettingProfile)
+
+    connectionFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    assertEquals(false, vm.uiState.value.isSettingProfile)
+    assertNull(vm.uiState.value.banner)
   }
 }

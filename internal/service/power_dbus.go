@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -118,6 +119,26 @@ func (b *DBusPowerBackend) GetPowerProfile(ctx context.Context) (PowerProfileSna
 	return PowerProfileSnapshot{}, fmt.Errorf("power profiles unavailable: %w", lastErr)
 }
 
+func isDBusServiceUnavailableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dbusErr dbus.Error
+	if errors.As(err, &dbusErr) {
+		switch dbusErr.Name {
+		case "org.freedesktop.DBus.Error.ServiceUnknown",
+			"org.freedesktop.DBus.Error.NameHasNoOwner",
+			"org.freedesktop.DBus.Error.UnknownObject":
+			return true
+		}
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "ServiceUnknown") ||
+		strings.Contains(msg, "NameHasNoOwner") ||
+		strings.Contains(msg, "UnknownObject")
+}
+
 func (b *DBusPowerBackend) SetPowerProfile(ctx context.Context, profile string) error {
 	conn, err := b.getConn()
 	if err != nil {
@@ -132,6 +153,12 @@ func (b *DBusPowerBackend) SetPowerProfile(ctx context.Context, profile string) 
 			return nil
 		}
 		lastErr = call.Err
+		if !isDBusServiceUnavailableErr(call.Err) {
+			if !conn.Connected() {
+				b.resetConn(conn)
+			}
+			return fmt.Errorf("set power profile %q: %w", profile, call.Err)
+		}
 	}
 
 	if !conn.Connected() {
@@ -159,10 +186,10 @@ func (b *DBusPowerBackend) GetPowerActions(ctx context.Context) (transport.Power
 	canSuspend, err1 := canCall("CanSuspend")
 	canReboot, err2 := canCall("CanReboot")
 	canPowerOff, err3 := canCall("CanPowerOff")
+	if (err1 != nil || err2 != nil || err3 != nil) && !conn.Connected() {
+		b.resetConn(conn)
+	}
 	if err1 != nil && err2 != nil && err3 != nil {
-		if !conn.Connected() {
-			b.resetConn(conn)
-		}
 		return transport.PowerActionsPayload{}, fmt.Errorf("logind capabilities unavailable: %w", err1)
 	}
 
