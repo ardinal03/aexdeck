@@ -1,32 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
   <defs>
-    <linearGradient id="aexdeckBg" x1="10" y1="8" x2="98" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#141925"/>
-      <stop offset="1" stop-color="#0D1017"/>
+    <linearGradient id="aexdeckBg" x1="8" y1="6" x2="100" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141925"/>
+      <stop offset="100%" stop-color="#0D1017"/>
     </linearGradient>
-    <linearGradient id="aexdeckRing" x1="26" y1="26" x2="82" y2="82" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#82B6FF"/>
-      <stop offset="0.55" stop-color="#4F8CFF"/>
-      <stop offset="1" stop-color="#2563EB"/>
+    <linearGradient id="aexdeckDeck" x1="16" y1="22" x2="92" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#192234"/>
+      <stop offset="100%" stop-color="#0F1521"/>
+    </linearGradient>
+    <linearGradient id="aexdeckKeyBlue" x1="23" y1="36" x2="41" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="aexdeckKeyCyan" x1="45" y1="58" x2="63" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
     </linearGradient>
   </defs>
-
-  <!-- Rounded squircle base -->
+  <!-- Outer dark navy squircle -->
   <rect x="4" y="4" width="100" height="100" rx="24" fill="url(#aexdeckBg)" stroke="#243047" stroke-width="2"/>
-
-  <!-- Subtle inner control surface dial -->
-  <circle cx="54" cy="54" r="38" fill="#151A24"/>
-
-  <!-- Signature radar ring -->
-  <circle cx="54" cy="54" r="28" stroke="url(#aexdeckRing)" stroke-width="3.8" stroke-linecap="round"/>
-
-  <!-- 2x2 Tactile Macropad key grid -->
-  <rect x="37" y="38" width="15" height="14" rx="3.2" fill="#4F8CFF"/>
-  <rect x="56" y="38" width="15" height="14" rx="3.2" fill="#F1F5F9"/>
-  <rect x="37" y="56" width="15" height="14" rx="3.2" fill="#94A3B8"/>
-  <rect x="56" y="56" width="15" height="14" rx="3.2" fill="#82B6FF"/>
-
-  <!-- Live session emerald beacon on 45-deg radar arc -->
-  <circle cx="73.8" cy="34.2" r="6.2" fill="#151A24"/>
-  <circle cx="73.8" cy="34.2" r="4.2" fill="#10B981"/>
+  <!-- Hardware Deck bevel chassis -->
+  <rect x="15" y="21" width="78" height="66" rx="14" fill="url(#aexdeckDeck)" stroke="#2A3954" stroke-width="2"/>
+  <!-- Top status strip & emerald LED -->
+  <circle cx="26" cy="29" r="2.6" fill="#10B981"/>
+  <rect x="33" y="27.5" width="16" height="3" rx="1.5" fill="#2A3954"/>
+  <rect x="73" y="27.5" width="11" height="3" rx="1.5" fill="#38BDF8" fill-opacity="0.55"/>
+  <!-- Row 1: 3 tactile keycaps -->
+  <rect x="23" y="36" width="18" height="18" rx="5" fill="url(#aexdeckKeyBlue)"/>
+  <rect x="26" y="39" width="8" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.65"/>
+  <rect x="45" y="36" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+  <rect x="49" y="43.5" width="10" height="3" rx="1.5" fill="#38BDF8"/>
+  <rect x="67" y="36" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+  <circle cx="76" cy="45" r="3.4" fill="#4F8CFF"/>
+  <!-- Row 2: 3 tactile keycaps -->
+  <rect x="23" y="58" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+  <rect x="28" y="65.5" width="8" height="3" rx="1.5" fill="#64748B"/>
+  <rect x="45" y="58" width="18" height="18" rx="5" fill="url(#aexdeckKeyCyan)"/>
+  <rect x="48" y="61" width="8" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.65"/>
+  <rect x="67" y="58" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+  <circle cx="76" cy="67" r="3.4" fill="#10B981"/>
 </svg>

@@ -1,15 +1,15 @@
 ---
-name: ucp-git-pr-workflow
+name: aexdeck-git-pr-workflow
 description: >-
   Use this skill when creating branches, committing changes, pushing code,
   opening Pull Requests / Merge Requests (PR/MR), syncing local main with
-  origin/main, or preparing a release for Ubuntu Control Panel. Enforces the
+  origin/main, or preparing a release for AEXDeck. Enforces the
   protected-main branch workflow where direct pushes to main are prohibited.
 ---
 
 # Protected `main` & PR/MR Workflow Runbook
 
-The `main` branch on `origin` (`github.com/ardinal03/ubuntu-control-panel`) is **branch-protected**. Direct pushes to `origin/main` are strictly prohibited.
+The `main` branch on `origin` (`github.com/ardinal03/aexdeck`) is **branch-protected**. Direct pushes to `origin/main` are strictly prohibited.
 
 ## 1. Non-Negotiable Git Rules
 
@@ -21,6 +21,7 @@ The `main` branch on `origin` (`github.com/ardinal03/ubuntu-control-panel`) is *
    - Unified SemVer releases: `release/vX.Y.Z`
 3. **Never tag a release on an unmerged branch.** Create and push `vX.Y.Z` tags ONLY on `main` after the `release/vX.Y.Z` PR/MR has passed CI and been merged into `origin/main`.
 4. **Never force-push `main`** or rewrite shared history.
+5. **Strict local Git identity (`ardinal03` only):** Only `ardinal03 <ardinal.arif.s@gmail.com>` is allowed to commit and push in this local repository. Before committing or pushing, verify `git config user.name` == `ardinal03` and `git config user.email` == `ardinal.arif.s@gmail.com`, and never bypass `.git/hooks/{pre-commit,pre-push}` with `--no-verify`.
 
 ## 2. Standard PR/MR Flow
 
@@ -52,7 +53,7 @@ git branch -f main origin/main
 
 1. Run the appropriate verification gate before pushing:
    - Regular PR/MR: `./scripts/daily-check.sh --quick` (or full `./scripts/daily-check.sh` for cross-stack / protocol changes).
-   - Release PR/MR: `./.agents/skills/ucp-release-and-packaging/scripts/preflight-release.sh`.
+   - Release PR/MR: `./.agents/skills/aexdeck-release-and-packaging/scripts/preflight-release.sh`.
 2. Push the branch to `origin`:
    ```bash
    git push -u origin <branch-name>
@@ -74,7 +75,7 @@ git branch -f main origin/main
   ```
 - **If `gh` CLI is not installed:** Open the GitHub compare URL directly:
   ```text
-  https://github.com/ardinal03/ubuntu-control-panel/compare/main...<branch-name>?expand=1
+  https://github.com/ardinal03/aexdeck/compare/main...<branch-name>?expand=1
   ```
 
 ## 3. Post-Merge Sync & Release Tagging

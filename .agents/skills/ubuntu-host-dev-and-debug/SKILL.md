@@ -21,7 +21,7 @@ Run the bundled probe script first to check running instances, ports (`8443` pro
 
 ## 2. Safe Dev Loop (Isolated From Production `.deb`)
 
-Always run development builds under `UCP_DEV=1` (`TCP 18443` / `UDP 18444`, `~/.local/share/ubuntu-control-panel-dev/`) so they never collide with a system `.deb` installation (`TCP 8443` / `UDP 8444`):
+Always run development builds under `AEXDECK_DEV=1` (`TCP 18443` / `UDP 18444`, `~/.local/share/aexdeck-dev/`) so they never collide with a system `.deb` installation (`TCP 8443` / `UDP 8444`):
 
 ```bash
 # Vet, race-test, and build with stamped buildinfo
@@ -30,22 +30,22 @@ go test -race -cover ./...
 ./scripts/build.sh
 
 # Inspect binary metadata and host prerequisites
-./build/ubuntu-control-panel --version
-UCP_DEV=1 ./build/ubuntu-control-panel doctor
+./build/aexdeck --version
+AEXDECK_DEV=1 ./build/aexdeck doctor
 
 # Run foreground with debug slog output, or restart background dev daemon
-UCP_DEV=1 ./build/ubuntu-control-panel --debug
+AEXDECK_DEV=1 ./build/aexdeck --debug
 ./scripts/restart.sh
 ```
 
 ## 3. Inspecting Logs & Service State
 
-- **Dev log:** `tail -n 100 ~/.local/share/ubuntu-control-panel-dev/application.log`
-- **Prod log:** `tail -n 100 ~/.local/share/ubuntu-control-panel/application.log`
+- **Dev log:** `tail -n 100 ~/.local/share/aexdeck-dev/application.log`
+- **Prod log:** `tail -n 100 ~/.local/share/aexdeck/application.log`
 - **Systemd user service (prod `.deb`):**
   ```bash
-  systemctl --user status ubuntu-control-panel.service
-  journalctl --user -u ubuntu-control-panel.service -n 80 --no-pager
+  systemctl --user status aexdeck.service
+  journalctl --user -u aexdeck.service -n 80 --no-pager
   ```
 
 ## 4. Safe Read-Only Backend Probes (When Debugging Hardware Integrations)
@@ -62,4 +62,4 @@ UCP_DEV=1 ./build/ubuntu-control-panel --debug
 Before finishing any Go host change:
 1. `go vet ./...`
 2. `go test -race -cover ./...`
-3. `./scripts/build.sh && ./build/ubuntu-control-panel --version`
+3. `./scripts/build.sh && ./build/aexdeck --version`

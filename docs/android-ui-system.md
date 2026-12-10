@@ -6,21 +6,21 @@ Covers the Android client foundation (Hilt DI, Room v3, native Android Keystore,
 
 ## 1. Client Architecture & Core Subsystems
 
-### Package & Module Map (`android/app/src/main/java/com/ucp/client/`)
+### Package & Module Map (`android/app/src/main/java/com/aexdeck/client/`)
 - **DI (`di/`):** `CoreModules.kt` (`DispatchersModule`, `StorageModule`, `NetworkModule` with `OkHttpClient` + Coil `ImageLoader` — no Retrofit), `AppModule.kt` (binds repositories).
-- **Crypto (`data/crypto/Ed25519IdentityManager.kt`):** BouncyCastle Ed25519 keypair + native **Android Keystore AES-256-GCM** (`ucp_identity_aes_gcm_v1`, 12-byte random IV + key-name AAD, stored in `ucp_identity_ks_v1` `SharedPreferences`, migrating legacy plain `ucp_identity` once). Zero deprecated `security-crypto` alpha dependency; `allowBackup="false"` in `AndroidManifest.xml`.
-- **Storage (`data/local/UcpDatabase.kt`, `data/preferences/AppPreferencesDataSource.kt`):**
+- **Crypto (`data/crypto/Ed25519IdentityManager.kt`):** BouncyCastle Ed25519 keypair + native **Android Keystore AES-256-GCM** (`aexdeck_identity_aes_gcm_v1`, 12-byte random IV + key-name AAD, stored in `aexdeck_identity_ks_v1` `SharedPreferences`, migrating legacy plain `aexdeck_identity` once). Zero deprecated `security-crypto` alpha dependency; `allowBackup="false"` in `AndroidManifest.xml`.
+- **Storage (`data/local/AexDeckDatabase.kt`, `data/preferences/AppPreferencesDataSource.kt`):**
   - Room `version = 3` (`saved_hosts`, `macro_tiles`, `web_links`), `exportSchema = true` (`android/app/schemas/.../3.json`), explicit `MIGRATION_1_2` + `MIGRATION_2_3`, and `.fallbackToDestructiveMigrationOnDowngrade()` (never wipes forward upgrades).
   - DataStore holds `devMode` (defaults to `BuildConfig.DEBUG`), `manualAddress`, `linkDisplays`, `selectedChromeProfile`, `lastWebOpenMode`, `webLinksSeeded`.
-- **Transport & Discovery (`data/remote/UcpTlsClient.kt`, `data/discovery/`, `data/network/NetworkMonitor.kt`):**
+- **Transport & Discovery (`data/remote/AexDeckTlsClient.kt`, `data/discovery/`, `data/network/NetworkMonitor.kt`):**
   - TLS 1.2/1.3 socket client with `ioMutex` command serialization, pinned Ed25519 mutual auth, `host_version` capture into `ConnectionState.Connected`, and `StateFlow` broadcasters for Volume, Media, Display, Battery, Audio, and Power.
   - Parallel mDNS (`NsdDiscoveryDataSource`) + UDP fallback (`UdpDiscoveryDataSource`) + signed UDP wake listener (`UdpConnectRequestListener`).
 - **Repositories (`data/repository/`):** Split by domain: `ConnectionRepositories.kt`, `MacroAndMediaRepositories.kt`, `DeviceControlRepositories.kt`, `AppsRepositoryImpl.kt`, `WebAndPreferencesRepositories.kt`.
-- **Foreground Service (`service/UcpConnectionService.kt`) & Session (`presentation/session/AppSessionViewModel.kt`):**
+- **Foreground Service (`service/AexDeckConnectionService.kt`) & Session (`presentation/session/AppSessionViewModel.kt`):**
   - Connected-only `foregroundServiceType="connectedDevice"` (manifest declares `CHANGE_WIFI_MULTICAST_STATE` + `CHANGE_NETWORK_STATE`). Starts on `Connected`, stops immediately on `Disconnected`/`Error`, calls `stopSelf()` immediately if `startForeground` fails, and handles Android 15 `onTimeout`.
   - `AppSessionViewModel` manages Splash preload, smart auto-reconnect on Wi-Fi recovery / foreground resume (suppressed on manual disconnect), and UDP wake routing.
-- **Navigation (`presentation/navigation/UcpNavHost.kt`):** Type-safe Compose Navigation routes: `PairingRoute(manageMode)`, `DashboardRoute`, `PowerRoute(focusDeviceId)`, `DisplayRoute`, `AudioRoute`, `AppsRoute`, `WebLinksRoute`. Any connected route auto-returns to `PairingRoute(manageMode = false)` on disconnect/error.
-- **About & Diagnostics (`presentation/common/AboutDiagnosticsSheet.kt`):** Displays client version/build type, `ucp-1` protocol, connected host address/source/`host_version`, RTT latency, and network status, with 1-tap **Copy Report** (`DiagnosticReportFormatter`, sanitized Markdown with truncated IDs and zero secrets). Accessible from both Dashboard top bar (`Info` button) and `PairingSettingsSheet`.
+- **Navigation (`presentation/navigation/AexDeckNavHost.kt`):** Type-safe Compose Navigation routes: `PairingRoute(manageMode)`, `DashboardRoute`, `PowerRoute(focusDeviceId)`, `DisplayRoute`, `AudioRoute`, `AppsRoute`, `WebLinksRoute`. Any connected route auto-returns to `PairingRoute(manageMode = false)` on disconnect/error.
+- **About & Diagnostics (`presentation/common/AboutDiagnosticsSheet.kt`):** Displays client version/build type, `aexdeck-1` protocol, connected host address/source/`host_version`, RTT latency, and network status, with 1-tap **Copy Report** (`DiagnosticReportFormatter`, sanitized Markdown with truncated IDs and zero secrets). Accessible from both Dashboard top bar (`Info` button) and `PairingSettingsSheet`.
 
 ---
 
@@ -32,21 +32,21 @@ Covers the Android client foundation (Hilt DI, Room v3, native Android Keystore,
 - **Semantic Status:** `EmeraldConnected #10B981`, `AmberPending #F59E0B`, `RoseError #EF4444`.
 - **Typography:** Bundled `Ubuntu` (`regular`/`medium`/`bold`) + `UbuntuMono` for IPs, ports, percentages, RPM, temperatures, and IDs.
 
-### Selective Glass vs. Simple Tonal Hierarchy (`presentation/common/UcpGlassVisuals.kt`)
-- **`Modifier.ucpAmbientBackdrop()`:** Static cached (`drawWithCache`, 0% idle CPU) soft-blue radial ambient glow applied to all 6 connected screens (`Dashboard`, `Power`, `Display`, `Audio`, `Apps`, `WebLinks`). `PairingScreen` intentionally keeps its own state-tinted Horizon Signal backdrop.
-- **`Modifier.ucpGlassSurface(...)`:** Reserved strictly for primary/focal cards (`surfaceAlpha ~0.68–0.72`, top-left specular sheen, subtle rim gradient): `VolumeControlCard`, `PeripheralBatteryCard`, `DisplayBentoCard`, active `MediaControlCard`, Display brightness/Night Light cards, Audio Output/Mic/Mixer cards, Power Profile & Fan/Thermal cards, `AppsSearchBar`, `ChromeProfileSwitcherCard`, `WebLinksSearchBar`.
+### Selective Glass vs. Simple Tonal Hierarchy (`presentation/common/AexDeckGlassVisuals.kt`)
+- **`Modifier.aexDeckAmbientBackdrop()`:** Static cached (`drawWithCache`, 0% idle CPU) soft-blue radial ambient glow applied to all 6 connected screens (`Dashboard`, `Power`, `Display`, `Audio`, `Apps`, `WebLinks`). `PairingScreen` intentionally keeps its own state-tinted Horizon Signal backdrop.
+- **`Modifier.aexDeckGlassSurface(...)`:** Reserved strictly for primary/focal cards (`surfaceAlpha ~0.68–0.72`, top-left specular sheen, subtle rim gradient): `VolumeControlCard`, `PeripheralBatteryCard`, `DisplayBentoCard`, active `MediaControlCard`, Display brightness/Night Light cards, Audio Output/Mic/Mixer cards, Power Profile & Fan/Thermal cards, `AppsSearchBar`, `ChromeProfileSwitcherCard`, `WebLinksSearchBar`.
 - **Simple Tonal Surfaces (no glass):** Quick actions (`Lock`, `Mic`, `Fan`), `CompactPinnedAppTile`, idle `MediaControlCard`, TopBar pills, category chips, `AppListItemCard`, `WebLinkCard` (tonal + subtle corner brand glow).
 
 ### Shared Interactive Components
-- **Tactile Pill Slider (`presentation/common/UcpPillSlider.kt`):** `UcpTactilePillSlider` (`40–48.dp`, tap-to-seek + horizontal drag with zero vertical scroll conflict, integrated monospace readout) used across Volume, Display Brightness, Night Light (`1700K–6500K`), Mic Gain, and App Mixer.
-- **Unified Auto-Hide Interactive Scrollbar (`presentation/common/UcpScrollbars.kt`):**
+- **Tactile Pill Slider (`presentation/common/AexDeckPillSlider.kt`):** `AexDeckTactilePillSlider` (`40–48.dp`, tap-to-seek + horizontal drag with zero vertical scroll conflict, integrated monospace readout) used across Volume, Display Brightness, Night Light (`1700K–6500K`), Mic Gain, and App Mixer.
+- **Unified Auto-Hide Interactive Scrollbar (`presentation/common/AexDeckScrollbars.kt`):**
   - Overloads for `ScrollState`, `LazyListState`, and `LazyGridState` attached across all 7 active screens.
   - Renders nothing when non-overflowing; fades in `150 ms`, stays visible `1,200 ms`, fades out `400 ms`.
   - Trailing `16.dp` outer gutter (`4.dp` idle → `6.dp` dragged, min `36.dp` thumb) supports fast-scroll drag & tap-to-jump without intercepting horizontal sliders or reorder drag handles.
-- **Auto-Dismiss Floating Banners (`presentation/common/InAppBanner.kt`, `UcpFloatingBannerHost.kt`):**
+- **Auto-Dismiss Floating Banners (`presentation/common/InAppBanner.kt`, `AexDeckFloatingBannerHost.kt`):**
   - ViewModel-scoped `InAppBannerController` (survives rotation, monotonic `id` resets countdown on repeated identical messages): `3,000 ms` for `INFO`/`SUCCESS`, `5,000 ms` for `ERROR`.
   - Opaque floating bottom pill (`Alignment.BottomCenter`, zero layout shift, `lastRenderedBanner` exit-animation caching, `×` tap + axis-locked horizontal/downward swipe-to-dismiss fly-out `160 ms`).
-  - Used across all control screens (`Dashboard`, `Power`, `Display`, `Audio`, `Apps`, `WebLinks`). Live status indicators (`PairingScreen`, empty-catalog `AppsErrorState`, card-level unavailable retries, `UcpConnectionService` notification) remain intentionally persistent.
+  - Used across all control screens (`Dashboard`, `Power`, `Display`, `Audio`, `Apps`, `WebLinks`). Live status indicators (`PairingScreen`, empty-catalog `AppsErrorState`, card-level unavailable retries, `AexDeckConnectionService` notification) remain intentionally persistent.
 
 ---
 
@@ -56,7 +56,7 @@ Covers the Android client foundation (Hilt DI, Room v3, native Android Keystore,
 - **Dashboard (`DashboardScreen.kt`, `DashboardUiState.kt`, `DashboardViewModel.kt`):**
   - **Unified Top Bar:** Tappable host identity (`● Name ›`, monospace `IP · SOURCE · RTT`) → `PairingRoute(manageMode = true)` + trailing `Ping` pill + `Info` diagnostics button + `Disconnect` squircle.
   - **Portrait Flow (`LazyVerticalGrid`, `headerItemCount = 4`, 3-col compact / 4-col tablet):** `VolumeControlCard` → `SystemBentoBlock` (`PeripheralBatteryCard` left | `DisplayBentoCard` + 2-or-3-tile `QuickActionsBentoRow` [`Lock` | `Mic` | optional `Fan`] right) → Adaptive `MediaControlCard` → `PinnedAppsHeader` (`Edit`, `Web`, `All Apps`) → reorderable `CompactPinnedAppTile` grid.
-  - **Landscape:** 2-pane split (Left `weight(1f)` Bento controls; Right `weight(1.25f)` 4-col Pinned Apps), independent `UcpScrollbarOverlay`.
+  - **Landscape:** 2-pane split (Left `weight(1f)` Bento controls; Right `weight(1.25f)` 4-col Pinned Apps), independent `AexDeckScrollbarOverlay`.
 - **Pairing (`PairingScreen.kt`, `PairingSheets.kt`, `PairingViewModel.kt`):**
   - **Split Horizon Stage + Adaptive Raised Device Panel:** Upper `HorizonSignalStage` draws 3 concentric arcs + `2,400 ms` staggered pulse rings **only** while `isDiscovering == true` (0% idle draw cost), switching to `ConnectedBridgeVisual` (`Phone ↔ Lock ↔ PC`) when connected.
   - Lower `RaisedDevicePanel` shrink-wraps content in portrait (`max 60%` height, `640.dp` max width on tablets), surfaces nearby discovered hosts + deduplicated `Saved Hosts` (with `Forget` confirmation dialog), and docks `Connect via IP Address` (or `Disconnect` + `Manual IP` in `manageMode`).

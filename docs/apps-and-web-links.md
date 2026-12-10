@@ -19,7 +19,7 @@ Covers the Hybrid XDG Application Launcher, native Ubuntu PNG/SVG icon rasteriza
   5. `$XDG_DATA_DIRS/applications` (`/usr/local/share/applications`, `/usr/share/applications`)
 - **INI & Usability Filters:**
   - Parse `[Desktop Entry]` only (stop at `[Desktop Action ...]`).
-  - Exclude: `Type != "Application"`, empty `Name`/`Exec` (unless `DBusActivatable=true`), `Hidden=true`, `NoDisplay=true`, `Terminal=true` or `ConsoleOnly` (GUI `TerminalEmulator` with `Terminal=false` like Ptyxis stays included under `dev`), `OnlyShowIn`/`NotShowIn` mismatch against `XDG_CURRENT_DESKTOP` (default `GNOME`), missing `TryExec` or `Exec` primary binary (handles `env KEY=VAL`), and self-entry `ubuntu-control-panel.desktop`.
+  - Exclude: `Type != "Application"`, empty `Name`/`Exec` (unless `DBusActivatable=true`), `Hidden=true`, `NoDisplay=true`, `Terminal=true` or `ConsoleOnly` (GUI `TerminalEmulator` with `Terminal=false` like Ptyxis stays included under `dev`), `OnlyShowIn`/`NotShowIn` mismatch against `XDG_CURRENT_DESKTOP` (default `GNOME`), missing `TryExec` or `Exec` primary binary (handles `env KEY=VAL`), and self-entry `aexdeck.desktop`.
 - **GNOME Dock Favorites:** `gsettings get org.gnome.shell favorite-apps` (`2 s` timeout) populates `is_favorite` + 0-based `favorite_order` (`-1` for non-favorites); degrades cleanly on non-GNOME sessions.
 - **Categories (priority order):** `dev` (`Development`, `IDE`, `TerminalEmulator`, …), `internet` (`WebBrowser`, `Network`, `Chat`, …), `system` (`System`, `Settings`, `Monitor`, … excl. `FileManager`), `utilities` (`Utility`, `FileManager`, `Office`, `Graphics`, default fallback).
 - **Icon Rasterization (`apps_icon_cgo.go`):**
@@ -33,9 +33,9 @@ Covers the Hybrid XDG Application Launcher, native Ubuntu PNG/SVG icon rasteriza
 - **Two-Tier Icon Cache (`AppsRepositoryImpl`):**
   - Tier 1: Memory LRU (`96` `ByteArray` entries + `96` decoded `ImageBitmap` `AppIconBitmapCache`).
   - Tier 2: Disk (`cacheDir/app_icons/<icon_id>.png`, max `128` files / `128 KiB` each; content-hashed so immutable).
-  - Concurrency: `inFlightIcons` deduplication + `Semaphore(permits = 1)` so background icon fetches never starve interactive `app_launch` / volume / media RPCs on `UcpTlsClient.ioMutex`. Negative cache prevents retry loops on broken icons.
+  - Concurrency: `inFlightIcons` deduplication + `Semaphore(permits = 1)` so background icon fetches never starve interactive `app_launch` / volume / media RPCs on `AexDeckTlsClient.ioMutex`. Negative cache prevents retry loops on broken icons.
 - **Dashboard Pinned Apps Deck:** 3-col on compact phones, 4-col on portrait tablets & landscape (`98.dp` simple tonal `CompactPinnedAppTile`). Portrait `LazyVerticalGrid` uses `headerItemCount = 4` (`Volume`, `SystemBento`, `Media`, `PinnedAppsHeader`); `reorderPinnedApps()` maps indices cleanly back into full Room tile order (`120 ms` debounce + Room reconciliation). `Edit`/`Done` mode reveals top-right `×` quick-unpin badges.
-- **`AppsScreen` (`AppsRoute`):** Search bar (`ucpGlassSurface`), chips (`All`, `Favorites`, `Dev`, `Internet`, `System`, `Utilities`), `GNOME FAVORITES` section above `ALL APPLICATIONS` when unfiltered, 1-tap launch + `PushPin` toggle, Portrait `LazyColumn` / Wide 2-col `LazyVerticalGrid` + `UcpScrollbarOverlay`.
+- **`AppsScreen` (`AppsRoute`):** Search bar (`aexDeckGlassSurface`), chips (`All`, `Favorites`, `Dev`, `Internet`, `System`, `Utilities`), `GNOME FAVORITES` section above `ALL APPLICATIONS` when unfiltered, 1-tap launch + `PushPin` toggle, Portrait `LazyColumn` / Wide 2-col `LazyVerticalGrid` + `AexDeckScrollbarOverlay`.
 
 ---
 
@@ -60,6 +60,6 @@ Covers the Hybrid XDG Application Launcher, native Ubuntu PNG/SVG icon rasteriza
 - **Offline Brand Glyphs (`WebBrandIcons.kt`):** Zero phone internet calls. `resolveWebBrandKey(url, title)` normalizes host (`www.`/`m.`/`mobile.` stripped) and draws crisp Compose `Canvas` brand glyphs for the 8 presets + popular bonus sites (`WhatsApp`, `LinkedIn`, `Reddit`, `Discord`, `Spotify`, `Notion`, `Figma`, `Netflix`, `Twitch`, `Claude`, `Google Drive`, `Google`); custom URLs fall back to an elevated gradient monogram badge (`WebBrandBadge`).
 - **UI & Uniform Geometry (`WebLinksScreen.kt`):**
   - Top bar aligned with `Apps`/`Display`/`Audio` (`headlineSmall`, `38.dp` `12.dp`-radius buttons).
-  - `ChromeProfileSwitcherCard` (`ucpGlassSurface`) uses fixed-height `56.dp` `UniformChromeProfileCard` items (`min 132.dp`, `max 204.dp`) with guaranteed 2-line hierarchy (name + email / `"Local profile"` / `"System default"`) so cards never misalign.
+  - `ChromeProfileSwitcherCard` (`aexDeckGlassSurface`) uses fixed-height `56.dp` `UniformChromeProfileCard` items (`min 132.dp`, `max 204.dp`) with guaranteed 2-line hierarchy (name + email / `"Local profile"` / `"System default"`) so cards never misalign.
   - Responsive `LazyVerticalGrid` (2-col portrait, 3-col wide landscape) of `142.dp` Ambient Brand `WebLinkCard` tiles with spring press/drag scale, `MoreVert` (`Edit`/`Delete`), and mandatory **Launch Confirmation Bottom Sheet** on every tap (profile + open mode selector, dynamic `"Open in Default Browser"` vs `"Open in Chrome"` CTA).
 - **Synchronous Optimistic Drag-to-Reorder (`WebLinksViewModel.kt`):** Reordering is active when `selectedCategory == ALL && searchQuery.isBlank() && links.size > 1`. `reorderLinks(from, to)` mutates `_uiState` **synchronously** inside `onMove` (required by `sh.calvin.reorderable`), tracks `expectedReorderedLinkIds`, debounces Room writes (`120 ms`), flushes via `flushPendingReorder()` on `onDragStopped`, and reconciles incoming Room `Flow` emissions so cards never jump backward during drag.

@@ -48,10 +48,10 @@ else
   pass "Android client avoids destructive forward Room migrations"
 fi
 
-if grep -q 'exportSchema = true' android/app/src/main/java/com/ucp/client/data/local/UcpDatabase.kt; then
-  pass "UcpDatabase.kt enforces exportSchema = true"
+if grep -q 'exportSchema = true' android/app/src/main/java/com/aexdeck/client/data/local/AexDeckDatabase.kt; then
+  pass "AexDeckDatabase.kt enforces exportSchema = true"
 else
-  fail "UcpDatabase.kt does not have exportSchema = true"
+  fail "AexDeckDatabase.kt does not have exportSchema = true"
 fi
 
 # 4. No deprecated security-crypto alpha or unused Retrofit
@@ -61,11 +61,11 @@ else
   pass "No deprecated security-crypto or unused Retrofit in Gradle config"
 fi
 
-# 5. .gitignore keeps /ubuntu-control-panel anchored so cmd/ubuntu-control-panel/ is never hidden
-if grep -qx 'ubuntu-control-panel' .gitignore; then
-  fail ".gitignore contains unanchored 'ubuntu-control-panel' (would hide cmd/ubuntu-control-panel/)"
+# 5. .gitignore keeps /aexdeck anchored so cmd/aexdeck/ is never hidden
+if grep -qx 'aexdeck' .gitignore; then
+  fail ".gitignore contains unanchored 'aexdeck' (would hide cmd/aexdeck/)"
 else
-  pass ".gitignore anchors /ubuntu-control-panel cleanly"
+  pass ".gitignore anchors /aexdeck cleanly"
 fi
 
 # 6. No committed private keys, certificates, signing keystores, or .env files
@@ -95,4 +95,4 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Security invariant audit FAILED." >&2
   exit 1
 fi
-echo "OK: All UCP security invariants verified."
+echo "OK: All AEXDeck security invariants verified."

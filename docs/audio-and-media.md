@@ -24,15 +24,15 @@ Covers Master Volume, Audio Studio (Output/Input switcher, Mic Mute/Gain, Per-Ap
 
 ### Android UX & Anti-Jitter Invariants
 - **Dashboard (`VolumeControlCard` + `QuickActionsBentoRow`):**
-  - Uses `UcpTactilePillSlider` (`48.dp`, `0..100%` / `MUTED`) + leading `48.dp` mute squircle (dynamic icons `VolumeOff` / `VolumeMute` `1–33` / `VolumeDown` `34–66` / `VolumeUp` `67–100`) + clickable output sink header + trailing `Tune` button opening `AudioRoute`.
+  - Uses `AexDeckTactilePillSlider` (`48.dp`, `0..100%` / `MUTED`) + leading `48.dp` mute squircle (dynamic icons `VolumeOff` / `VolumeMute` `1–33` / `VolumeDown` `34–66` / `VolumeUp` `67–100`) + clickable output sink header + trailing `Tune` button opening `AudioRoute`.
   - Drag pacing on Dashboard: `25 ms` dispatch interval, `220 ms` settle grace.
   - 1-tap Mic Mute lives in `QuickActionsBentoRow` (muted = `RoseError` + `MicOff`; unmuted + `micInUse` = `EmeraldConnected` + live dot; falls back to `Audio` shortcut tile when `!audioState.synced || !audioState.micAvailable`).
 - **Dedicated `AudioScreen` (`AudioRoute`):**
-  - Symmetrical **Output** and **Microphone** glass cards (`ucpGlassSurface`, `20.dp` radius): header with active device friendly name (or `"Mic in use · <apps>"`), `46.dp` Mute squircle + `46.dp` `UcpTactilePillSlider`, and compact 1-line switcher rows shown only when `devices.size > 1`.
+  - Symmetrical **Output** and **Microphone** glass cards (`aexDeckGlassSurface`, `20.dp` radius): header with active device friendly name (or `"Mic in use · <apps>"`), `46.dp` Mute squircle + `46.dp` `AexDeckTactilePillSlider`, and compact 1-line switcher rows shown only when `devices.size > 1`.
   - **Output slider reuses `MacroRepository.volumeState`** (zero duplicate protocol path); switching output calls `cancelOutputVolumeInteraction(clearLastSent = true)` so the newly selected sink's volume syncs immediately.
   - **App Volume Mixer (`AppStreamCard`):** Compact 2-row card (Row 1: app/stream title + inline `max 136.dp` output routing pill opening a `SlateSurfaceHigh` `DropdownMenu` when `sinks.size > 1`; Row 2: `40.dp` mute + `40.dp` slider).
   - **Anti-jitter in `AudioViewModel`:** Local drag lock, `SLIDER_THROTTLE_MS = 60 ms`, `SETTLE_WINDOW_MS = 260 ms`, guaranteed final value on release.
-  - **Responsive layout:** Portrait = single column; Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`) = 2-column split (Left: Output + Mic; Right: App Mixer), each with `UcpScrollbarOverlay`.
+  - **Responsive layout:** Portrait = single column; Landscape (`maxWidth > maxHeight && windowWidthSizeClass != Compact`) = 2-column split (Left: Output + Mic; Right: App Mixer), each with `AexDeckScrollbarOverlay`.
 
 ### Non-Goals (Intentional Exclusions)
 Over-amplification (`> 100%`), multi-mic simultaneous mute, Bluetooth A2DP/HFP profile switching, DSP/EQ, and persistent WirePlumber routing rules.
@@ -57,7 +57,7 @@ Operates completely independently of Volume Control with zero periodic polling.
   - Remote `http://`/`https://` art → passed to Android Coil directly (`artwork_inline = false`), with host HTTP fetch fallback (`4 s` timeout, `5 MiB` cap) via `media_get_artwork` if Coil fails.
 
 ### Android UX & Seek Tap Pooling Invariants
-- **Placement:** Full-width `MediaControlCard` below `SystemBentoBlock` on Dashboard so idle ↔ active height changes never shift Volume or Bento tiles above. Collapses to a single-line non-glass `SlateSurface` bar (`"No media playing"` / `"Idle"`) when no player is active, expanding via `animateContentSize()` into `ucpGlassSurface` (`22.dp`) when active.
+- **Placement:** Full-width `MediaControlCard` below `SystemBentoBlock` on Dashboard so idle ↔ active height changes never shift Volume or Bento tiles above. Collapses to a single-line non-glass `SlateSurface` bar (`"No media playing"` / `"Idle"`) when no player is active, expanding via `animateContentSize()` into `aexDeckGlassSurface` (`22.dp`) when active.
 - **Controls:** `Previous`, `-10s`, primary circular `Play/Pause`, `+10s`, `Next`. Capability-driven: `-10s`/`+10s` hidden when `!canSeek`; `Previous`/`Next` disabled when unsupported. Interactive seek bar / elapsed timestamps are intentionally deferred.
 - **Player badge:** Right-aligned `PlayerSourceBadge` (`max 112.dp`) in Row 1; shows dropdown picker (`Player · N ▾`) when `players.size > 1`.
 - **Tap pooling (`380 ms` trailing debounce):** Rapid ±10s taps accumulate algebraically (`+30s` + `-10s` → single `+20s` command; netting to `0s` cancels with zero RPCs). Pending seeks cancel on `Next`/`Previous`/player switch/track change/disconnect. Shows zero-layout-shift scrim overlay (`+30s` / `-20s`) over artwork, held `280 ms` after dispatch.

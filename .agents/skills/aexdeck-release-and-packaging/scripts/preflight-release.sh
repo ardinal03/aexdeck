@@ -10,7 +10,7 @@ fi
 
 echo "==> 1. Checking version alignment across control, Gradle, and CHANGELOG"
 CTRL_VER="$(sed -n 's/^Version: //p' packaging/debian/control | head -n1 | tr -d '[:space:]')"
-GRADLE_VER="$(sed -n 's/.*ucpVersionName.*?: "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n1 | tr -d '[:space:]')"
+GRADLE_VER="$(sed -n 's/.*aexdeckVersionName.*?: "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n1 | tr -d '[:space:]')"
 echo "    packaging/debian/control : $CTRL_VER"
 echo "    android/app/build.gradle : $GRADLE_VER"
 if [ -z "$CTRL_VER" ] || [ "$CTRL_VER" != "$GRADLE_VER" ]; then
@@ -26,23 +26,23 @@ echo "==> 2. Running Go vet, race tests, and .deb packaging"
 go vet ./...
 go test -race ./...
 ./scripts/package.sh
-./build/ubuntu-control-panel --version
+./build/aexdeck --version
 
-DEB_FILE="dist/ubuntu-control-panel_${CTRL_VER}_$(dpkg --print-architecture).deb"
+DEB_FILE="dist/aexdeck_${CTRL_VER}_$(dpkg --print-architecture).deb"
 test -f "$DEB_FILE"
 CONTENTS="$(dpkg-deb --contents "$DEB_FILE")"
 for required in \
-  "./usr/bin/ubuntu-control-panel" \
-  "./usr/share/icons/hicolor/scalable/apps/ubuntu-control-panel.svg" \
-  "./usr/share/icons/hicolor/256x256/apps/ubuntu-control-panel.png" \
-  "./usr/lib/systemd/user/ubuntu-control-panel.service" \
-  "./usr/lib/systemd/user/graphical-session.target.wants/ubuntu-control-panel.service" \
-  "./usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh" \
-  "./usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh" \
-  "./usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh" \
-  "./usr/lib/udev/rules.d/60-ubuntu-control-panel-i2c.rules" \
-  "./usr/lib/udev/rules.d/60-ubuntu-control-panel-fan.rules" \
-  "./usr/lib/modules-load.d/ubuntu-control-panel-i2c.conf"; do
+  "./usr/bin/aexdeck" \
+  "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg" \
+  "./usr/share/icons/hicolor/256x256/apps/aexdeck.png" \
+  "./usr/lib/systemd/user/aexdeck.service" \
+  "./usr/lib/systemd/user/graphical-session.target.wants/aexdeck.service" \
+  "./usr/share/aexdeck/scripts/setup-ddcutil.sh" \
+  "./usr/share/aexdeck/scripts/setup-bluez-battery.sh" \
+  "./usr/share/aexdeck/scripts/setup-fan-control.sh" \
+  "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules" \
+  "./usr/lib/udev/rules.d/60-aexdeck-fan.rules" \
+  "./usr/lib/modules-load.d/aexdeck-i2c.conf"; do
   echo "$CONTENTS" | grep -Fq "$required" || {
     echo "ERROR: .deb missing required entry: $required" >&2
     exit 1

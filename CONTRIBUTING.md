@@ -1,6 +1,6 @@
-# Contributing to Ubuntu Control Panel
+# Contributing to AEXDeck
 
-Thank you for your interest in contributing to Ubuntu Control Panel!
+Thank you for your interest in contributing to AEXDeck!
 
 ## Development Prerequisites
 
@@ -19,7 +19,7 @@ Thank you for your interest in contributing to Ubuntu Control Panel!
 
 ## Dev vs Production Isolation
 
-Both the dev host (`./scripts/run.sh`, `./scripts/restart.sh`) and Android debug builds default to **Dev Mode** (`TCP 18443` / `UDP 18444`) and isolated XDG paths (`ubuntu-control-panel-dev`), so local development never interferes with an installed production `.deb` daemon (`TCP 8443` / `UDP 8444`).
+Both the dev host (`./scripts/run.sh`, `./scripts/restart.sh`) and Android debug builds default to **Dev Mode** (`TCP 18443` / `UDP 18444`) and isolated XDG paths (`aexdeck-dev`), so local development never interferes with an installed production `.deb` daemon (`TCP 8443` / `UDP 8444`).
 
 ## Local Verification Checklist
 
@@ -38,8 +38,8 @@ cd android
 ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 ```
 
-If you change any `ucp-1` wire message schema:
-1. Update both Go (`internal/transport/protocol.go`) and Android (`UcpProtocol.kt`).
+If you change any `aexdeck-1` wire message schema:
+1. Update both Go (`internal/transport/protocol.go`) and Android (`AexDeckProtocol.kt`).
 2. Update `testdata/protocol_golden/fixtures.json` and both contract tests (`internal/transport/contract_test.go` and `ProtocolContractTest.kt`).
 3. Update `docs/android-server-protocol.md`.
 
@@ -49,20 +49,20 @@ Unified releases are built automatically when pushing a SemVer tag (`vX.Y.Z`) vi
 
 ### GitHub Actions Secrets (for signed release APKs)
 Configure these repository secrets in **Settings → Secrets and variables → Actions**:
-- `UCP_KEYSTORE_BASE64`: Base64-encoded release `.jks` keystore (`base64 -w0 release.jks`)
-- `UCP_KEYSTORE_PASSWORD`: Keystore password
-- `UCP_KEY_ALIAS`: Signing key alias
-- `UCP_KEY_PASSWORD`: Signing key password
+- `AEXDECK_KEYSTORE_BASE64`: Base64-encoded release `.jks` keystore (`base64 -w0 release.jks`)
+- `AEXDECK_KEYSTORE_PASSWORD`: Keystore password
+- `AEXDECK_KEY_ALIAS`: Signing key alias
+- `AEXDECK_KEY_PASSWORD`: Signing key password
 
 ### Local Signed APK Builds
 Add the following keys to your gitignored `android/local.properties`:
 ```properties
-ucp.signing.storeFile=/absolute/path/to/release.jks
-ucp.signing.storePassword=...
-ucp.signing.keyAlias=...
-ucp.signing.keyPassword=...
+aexdeck.signing.storeFile=/absolute/path/to/release.jks
+aexdeck.signing.storePassword=...
+aexdeck.signing.keyAlias=...
+aexdeck.signing.keyPassword=...
 ```
 Then run:
 ```bash
-cd android && ./gradlew assembleRelease -PucpVersionName=1.0.0 -PucpVersionCode=10000 --no-daemon
+cd android && ./gradlew assembleRelease -PaexdeckVersionName=1.0.0 -PaexdeckVersionCode=10000 --no-daemon
 ```

@@ -1,45 +1,45 @@
 <div align="center">
 
-<img src="packaging/icons/ubuntu-control-panel.svg" alt="Ubuntu Control Panel Icon" width="88" height="88" />
+<img src="packaging/icons/aexdeck.svg" alt="AEXDeck Icon" width="88" height="88" />
 
-# Ubuntu Control Panel (UCP)
+# AEXDeck (AEXDeck)
 
 **Turn your Android device into a real-time, Stream Deck–style control surface for your Ubuntu GNOME desktop over local Wi-Fi/LAN.**
 
-[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v1.1.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/ubuntu-control-panel/)
+[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v1.1.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
 [![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
-[![Protocol](https://img.shields.io/badge/Protocol-ucp--1%20(TLS%20%2B%20Ed25519)-10B981)](docs/android-server-protocol.md)
-[![CI](https://github.com/ardinal03/ubuntu-control-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/ardinal03/ubuntu-control-panel/actions/workflows/ci.yml)
+[![Protocol](https://img.shields.io/badge/Protocol-aexdeck--1%20(TLS%20%2B%20Ed25519)-10B981)](docs/android-server-protocol.md)
+[![CI](https://github.com/ardinal03/aexdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/ardinal03/aexdeck/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](LICENSE)
 
 </div>
 
 ---
 
-Ubuntu Control Panel pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no background polling storms, and zero arbitrary shell execution.
+AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no background polling storms, and zero arbitrary shell execution.
 
 ## 📸 Interface Preview (`v1.1.0`)
 
 <p align="center">
-  <a href="https://ardinal03.github.io/ubuntu-control-panel/">
-    <img src="site/assets/screenshots/01-dashboard.webp" alt="Ubuntu Control Panel v1.1.0 2-Pane Dashboard & Macro Deck" width="100%" />
+  <a href="https://ardinal03.github.io/aexdeck/">
+    <img src="site/assets/screenshots/01-dashboard.webp" alt="AEXDeck v1.1.0 2-Pane Dashboard & Macro Deck" width="100%" />
   </a>
 </p>
 
 | Audio Studio & Per-App Mixer | Multi-Monitor & Night Light | Power, Thermal & Fan Control |
 | :---: | :---: | :---: |
 | ![Audio Studio](site/assets/screenshots/02-audio-studio.webp) | ![Display & Night Light](site/assets/screenshots/03-display-nightlight.webp) | ![Power & Thermal](site/assets/screenshots/04-power-thermal.webp) |
-| **Hybrid XDG App Launcher** | **Web Links & Chrome Profiles** | **Trusted Host Bridge (`ucp-1`)** |
+| **Hybrid XDG App Launcher** | **Web Links & Chrome Profiles** | **Trusted Host Bridge (`aexdeck-1`)** |
 | ![Apps Launcher](site/assets/screenshots/05-apps-launcher.webp) | ![Web Links](site/assets/screenshots/06-web-links.webp) | ![Host Bridge](site/assets/screenshots/07-connected-bridge.webp) |
 
-> 🌐 **Explore the full interactive `v1.1.0` showcase:** [https://ardinal03.github.io/ubuntu-control-panel/](https://ardinal03.github.io/ubuntu-control-panel/)
+> 🌐 **Explore the full interactive `v1.1.0` showcase:** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
 
 ## ✨ Key Features
 
 - **🔐 Local-First Discovery & Mutual Ed25519 Security**
-  - Automatic discovery via **mDNS** (`_ubuntu-control._tcp`) + **UDP LAN fallback** and signed host-initiated wake (`connect_req`).
+  - Automatic discovery via **mDNS** (`_aexdeck._tcp`) + **UDP LAN fallback** and signed host-initiated wake (`connect_req`).
   - **TLS 1.2+** transport with mutual **Ed25519** key-pinning, single-use challenge nonces, and an interactive Ubuntu GTK3 pairing approval dialog.
   - Persistent trusted device management and seamless automatic reconnect.
 
@@ -78,7 +78,7 @@ flowchart LR
     subgraph Android["Android Client (Kotlin + Compose)"]
         UI["Pairing · Dashboard · Audio · Display · Apps · Web"]
         VM["Hilt ViewModels + Room + Icon Cache"]
-        TLS["UcpTlsClient (TLS 1.2+ + Ed25519)"]
+        TLS["AexDeckTlsClient (TLS 1.2+ + Ed25519)"]
         UI --> VM --> TLS
     end
 
@@ -94,41 +94,41 @@ flowchart LR
         MAC --> BT
     end
 
-    TLS <-->|"ucp-1 (4-byte framed JSON over TLS)"| CM
+    TLS <-->|"aexdeck-1 (4-byte framed JSON over TLS)"| CM
 ```
 
 ---
 
 ## 📦 Installation (GitHub Releases — Recommended)
 
-Pre-built **Ubuntu 24.04 LTS+ (`.deb`)** packages and **Android (`.apk`)** binaries are published on the [GitHub Releases](https://github.com/ardinal03/ubuntu-control-panel/releases) page with `SHA256SUMS.txt`.
+Pre-built **Ubuntu 24.04 LTS+ (`.deb`)** packages and **Android (`.apk`)** binaries are published on the [GitHub Releases](https://github.com/ardinal03/aexdeck/releases) page with `SHA256SUMS.txt`.
 
 ### 1. Install the Ubuntu Host (`.deb`)
 ```bash
-sudo apt install ./ubuntu-control-panel_<version>_amd64.deb
+sudo apt install ./aexdeck_<version>_amd64.deb
 
 # Start & enable automatic startup with your GNOME session (systemd --user)
 systemctl --user daemon-reload
-systemctl --user enable --now ubuntu-control-panel.service
+systemctl --user enable --now aexdeck.service
 
 # Verify prerequisites, permissions, and ports
-ubuntu-control-panel doctor
+aexdeck doctor
 ```
 
 Optional hardware enhancements (bundled inside the `.deb`):
 ```bash
 # External monitor brightness via DDC/CI (most monitors work out-of-the-box via uaccess)
-sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh
+sudo /usr/share/aexdeck/scripts/setup-ddcutil.sh
 
 # Bluetooth headset battery reporting (BlueZ Experimental)
-sudo /usr/share/ubuntu-control-panel/scripts/setup-bluez-battery.sh
+sudo /usr/share/aexdeck/scripts/setup-bluez-battery.sh
 
-# Laptop fan Auto <-> Max Boost control (adds user to ucp-fan group)
-sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh
+# Laptop fan Auto <-> Max Boost control (adds user to aexdeck-fan group)
+sudo /usr/share/aexdeck/scripts/setup-fan-control.sh
 ```
 
 ### 2. Install the Android Client (`.apk`)
-Download `ubuntu-control-panel-android-v<version>.apk` from Releases, install on Android 7.0+ (API 24+), connect both devices to the same Wi-Fi/LAN, and approve the pairing dialog on Ubuntu.
+Download `aexdeck-android-v<version>.apk` from Releases, install on Android 7.0+ (API 24+), connect both devices to the same Wi-Fi/LAN, and approve the pairing dialog on Ubuntu.
 
 ---
 
@@ -165,7 +165,7 @@ Optional hardware enhancements:
 # Run unit tests
 go test ./...
 
-# Build single binary -> build/ubuntu-control-panel
+# Build single binary -> build/aexdeck
 ./scripts/build.sh
 
 # Run in isolated dev mode (ports 18443/18444, foreground)
@@ -174,7 +174,7 @@ go test ./...
 # Or restart background dev instance
 ./scripts/restart.sh
 
-# Build Debian package -> dist/ubuntu-control-panel_<ver>_<arch>.deb
+# Build Debian package -> dist/aexdeck_<ver>_<arch>.deb
 ./scripts/package.sh
 ```
 
@@ -197,20 +197,20 @@ Install the generated APK on your phone:
 ## 📁 Project Structure
 
 ```text
-ubuntu-control-panel/
-├── cmd/ubuntu-control-panel/   # Entrypoint, single-instance lock, GTK3 tray bootstrap
+aexdeck/
+├── cmd/aexdeck/   # Entrypoint, single-instance lock, GTK3 tray bootstrap
 ├── internal/
 │   ├── config/                 # Dev/prod runtime isolation, XDG paths, ports
 │   ├── connmanager/            # Mutual Ed25519 handshake, challenge auth, reconnect
 │   ├── desktop/                # GTK3 Known Devices UI, pairing dialog, AppIndicator tray
-│   ├── discovery/              # mDNS (_ubuntu-control._tcp) + UDP fallback & wake
+│   ├── discovery/              # mDNS (_aexdeck._tcp) + UDP fallback & wake
 │   ├── identity/               # Ed25519 host keypair & trusted device store
 │   ├── service/                # Volume, Audio Studio, Media, Display, Battery, Galaxy Buds, Apps, Web Links
 │   ├── singleinstance/         # Per-session Unix socket lock
-│   └── transport/              # ucp-1 4-byte length-prefixed JSON over TLS
+│   └── transport/              # aexdeck-1 4-byte length-prefixed JSON over TLS
 ├── android/                    # Kotlin + Jetpack Compose + Hilt + Room Android client
 ├── packaging/ & scripts/       # systemd user unit, .desktop, udev rules, .deb & helper scripts
-├── testdata/                   # Shared Go <-> Android ucp-1 golden contract fixtures
+├── testdata/                   # Shared Go <-> Android aexdeck-1 golden contract fixtures
 ├── AGENTS.md                   # AI-agent context router, invariants & build commands
 └── docs/                       # Living architecture, protocol & domain context docs
 ```
@@ -221,8 +221,8 @@ ubuntu-control-panel/
 
 Run the built-in host diagnostic tool first:
 ```bash
-ubuntu-control-panel doctor
-journalctl --user -u ubuntu-control-panel.service -n 50 --no-pager
+aexdeck doctor
+journalctl --user -u aexdeck.service -n 50 --no-pager
 ```
 
 - **Phone cannot discover or reach Ubuntu host:** Ensure both devices are on the same Wi-Fi/LAN (AP/client isolation disabled). If UFW is enabled, allow LAN ports:
@@ -230,10 +230,10 @@ journalctl --user -u ubuntu-control-panel.service -n 50 --no-pager
   sudo ufw allow 8443/tcp
   sudo ufw allow 8444/udp
   ```
-- **External monitor brightness says unavailable:** Run `sudo /usr/share/ubuntu-control-panel/scripts/setup-ddcutil.sh` (or install `ddcutil` with `sudo apt install ddcutil`). Software Mutter gamma dimming is used automatically if the monitor lacks DDC/CI.
-- **Fan Boost shows "Setup required":** Run `sudo /usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh`, then log out and back in so the `ucp-fan` group takes effect.
-- **Connection drops when phone screen locks:** Disable aggressive OEM battery optimization for **UCP Client** in Android Settings → Apps → Battery → Unrestricted.
-- **Filing a bug report:** Paste both `ubuntu-control-panel doctor` output and the Android **About & Diagnostics → Copy Report** snippet into a GitHub Issue.
+- **External monitor brightness says unavailable:** Run `sudo /usr/share/aexdeck/scripts/setup-ddcutil.sh` (or install `ddcutil` with `sudo apt install ddcutil`). Software Mutter gamma dimming is used automatically if the monitor lacks DDC/CI.
+- **Fan Boost shows "Setup required":** Run `sudo /usr/share/aexdeck/scripts/setup-fan-control.sh`, then log out and back in so the `aexdeck-fan` group takes effect.
+- **Connection drops when phone screen locks:** Disable aggressive OEM battery optimization for **AEXDeck** in Android Settings → Apps → Battery → Unrestricted.
+- **Filing a bug report:** Paste both `aexdeck doctor` output and the Android **About & Diagnostics → Copy Report** snippet into a GitHub Issue.
 
 ---
 
@@ -245,7 +245,7 @@ See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBU
 |---|---|
 | [AGENTS.md](AGENTS.md) | Concise AI-agent context router, build/test commands, and core repo invariants |
 | [docs/architecture.md](docs/architecture.md) | Host runtime (`systemd --user`, CLI `doctor`, `log/slog`), discovery, pairing trust, security hardening, and CI/packaging |
-| [docs/android-server-protocol.md](docs/android-server-protocol.md) | Canonical `ucp-1` wire protocol, TLS/Ed25519 framing, signing strings, payload schemas, and golden contract fixtures |
+| [docs/android-server-protocol.md](docs/android-server-protocol.md) | Canonical `aexdeck-1` wire protocol, TLS/Ed25519 framing, signing strings, payload schemas, and golden contract fixtures |
 | [docs/audio-and-media.md](docs/audio-and-media.md) | PipeWire Master Volume, Audio Studio, Mic Mute/Gain, Per-App Mixer, and native MPRIS2 Media Control |
 | [docs/display-power-battery.md](docs/display-power-battery.md) | Multi-monitor Display (Mutter/DDC/CI/gamma) & Night Light, UPower/BlueZ/Galaxy Buds Battery, and Power/Thermal/Fan Control |
 | [docs/apps-and-web-links.md](docs/apps-and-web-links.md) | Hybrid XDG Application Launcher, native icon rasterization/caching, Macro Deck pinning, and Web Links / Chrome Profiles |

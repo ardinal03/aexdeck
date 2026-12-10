@@ -1,15 +1,15 @@
 # Full-Stack Security & Reliability Audit Playbook
 
-This playbook defines a repeatable, 5-phase parallel audit workflow for **Ubuntu Control Panel** across the Go host daemon, desktop service backends, Android client, and packaging/CI layers. Use it before every release tag or major protocol/feature PR.
+This playbook defines a repeatable, 5-phase parallel audit workflow for **AEXDeck** across the Go host daemon, desktop service backends, Android client, and packaging/CI layers. Use it before every release tag or major protocol/feature PR.
 
 ---
 
 ## Non-Negotiable Invariants
 
 1. **Zero arbitrary shell execution:** Every remote macro action must be allowlisted in `internal/service/macro.go` with strict parameter bounds, `desktop_id` allowlisting, and `http://`/`https://` URL validation.
-2. **Protocol contract lockstep (`ucp-1`):** Any wire schema change must update `internal/transport/protocol.go`, `android/app/src/main/java/com/ucp/client/data/protocol/UcpProtocol.kt`, `testdata/protocol_golden/fixtures.json`, both contract tests (`internal/transport/contract_test.go` and `ProtocolContractTest.kt`), and `docs/android-server-protocol.md`.
-3. **Dev vs. Prod isolation:** Dev runs on `UCP_DEV=1` (`TCP 18443` / `UDP 18444`, `ubuntu-control-panel-dev` XDG dirs); Prod runs on `TCP 8443` / `UDP 8444`.
-4. **Non-destructive Android DB upgrades:** `UcpDatabase.kt` uses `exportSchema = true` (`android/app/schemas/`) and `.fallbackToDestructiveMigrationOnDowngrade()`. Never drop forward user data.
+2. **Protocol contract lockstep (`aexdeck-1`):** Any wire schema change must update `internal/transport/protocol.go`, `android/app/src/main/java/com/aexdeck/client/data/protocol/AexDeckProtocol.kt`, `testdata/protocol_golden/fixtures.json`, both contract tests (`internal/transport/contract_test.go` and `ProtocolContractTest.kt`), and `docs/android-server-protocol.md`.
+3. **Dev vs. Prod isolation:** Dev runs on `AEXDECK_DEV=1` (`TCP 18443` / `UDP 18444`, `aexdeck-dev` XDG dirs); Prod runs on `TCP 8443` / `UDP 8444`.
+4. **Non-destructive Android DB upgrades:** `AexDeckDatabase.kt` uses `exportSchema = true` (`android/app/schemas/`) and `.fallbackToDestructiveMigrationOnDowngrade()`. Never drop forward user data.
 5. **Fail-closed credential & trust storage:** Host `host_key.pem` and `known_devices.json` enforce `0700` dir + `0600` regular file (no symlinks via `O_NOFOLLOW`). Android stores its Ed25519 seed and pinned host keys via Android Keystore AES-256-GCM without silent plaintext fallback.
 
 ---
@@ -20,17 +20,17 @@ Run baseline automated checks before diving into code review:
 
 ```bash
 # 1. Repo-wide security invariants (shell exec, Room DB, manifest, tracked secrets, hardening tests)
-./.agents/skills/ucp-security-review/scripts/audit-invariants.sh
+./.agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
 
 # 2. Protocol contract lockstep
-./.agents/skills/ucp-protocol-feature/scripts/verify-protocol-lockstep.sh
+./.agents/skills/aexdeck-protocol-feature/scripts/verify-protocol-lockstep.sh
 
 # 3. Go static analysis, race tests, and script linting
 ./scripts/golangci-lint.sh
 go vet ./...
 go test -race -count=1 ./...
 bash -n scripts/*.sh
-shellcheck scripts/*.sh .agents/skills/ucp-security-review/scripts/audit-invariants.sh
+shellcheck scripts/*.sh .agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
 
 # 4. Android static analysis, unit tests, Lint, and R8 release build
 ./scripts/detekt.sh
@@ -44,7 +44,7 @@ cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
 Split the audit across four independent tracks so each reviewer/agent owns disjoint paths:
 
 ### Track 1: Go Host Core & Networking
-**Scope:** `cmd/ubuntu-control-panel/`, `internal/{config,connmanager,desktop,discovery,identity,singleinstance,transport}/`
+**Scope:** `cmd/aexdeck/`, `internal/{config,connmanager,desktop,discovery,identity,singleinstance,transport}/`
 
 Checklist:
 - **Challenge/Auth boundaries:** Verify 64-char hex nonce validation before Ed25519 signing, timestamp window (`±5m`), and `DeviceID == sha256(PublicKey)`.
@@ -67,8 +67,8 @@ Checklist:
 
 Checklist:
 - **Crypto & Keystore:** Verify `AndroidKeystoreSecretStore` retries Keystore failures under lock, fails closed (never writes plaintext fallback or overwrites `"v1:..."` entries), uses `.commit()`, and unpins `trusted_host_pub_<hostId>` when the last matching `saved_hosts` row is forgotten.
-- **TLS & Challenge safety:** Verify `UcpProtocol.isValidChallengeHex` before signing, `connectManual()` resolving saved `hostId` as `expectedHostId`, `socketStateLock` protecting `socket`/`pendingPong`/`pendingMacro`/`_state`, and `https://`-only `artworkUrl` sanitization.
-- **FGS, Wake & Discovery:** Verify `UcpConnectionService` complies with Android 8–15 `startForeground` requirements before `stopSelf(startId)`, `UdpConnectRequestListener` handles bind errors gracefully, `CancellationException` is rethrown in discovery loops, and DataStore handles `CorruptionException`/`IOException`.
+- **TLS & Challenge safety:** Verify `AexDeckProtocol.isValidChallengeHex` before signing, `connectManual()` resolving saved `hostId` as `expectedHostId`, `socketStateLock` protecting `socket`/`pendingPong`/`pendingMacro`/`_state`, and `https://`-only `artworkUrl` sanitization.
+- **FGS, Wake & Discovery:** Verify `AexDeckConnectionService` complies with Android 8–15 `startForeground` requirements before `stopSelf(startId)`, `UdpConnectRequestListener` handles bind errors gracefully, `CancellationException` is rethrown in discovery loops, and DataStore handles `CorruptionException`/`IOException`.
 - **Manifest & Caches:** Verify `allowBackup="false"`, `usesCleartextTraffic="false"`, `dataExtractionRules`, byte-bounded icon/artwork caches, and `WebLinksRepository.clearSessionCache()` on host switch/disconnect.
 
 ### Track 4: Packaging, Systemd, Udev, Scripts & CI
@@ -101,7 +101,7 @@ rg -n '\$\{\{' .github/workflows/
 
 ## Phase 2–4 — Correlation, Hardening & Final Gate
 
-1. **Phase 2 (Cross-Stack Correlation):** Confirm host and Android enforce symmetric constraints (e.g., 64-char hex challenge validation on both sides, matching `ucp-1` timestamps/framing, mutual unpairing/revocation behavior).
+1. **Phase 2 (Cross-Stack Correlation):** Confirm host and Android enforce symmetric constraints (e.g., 64-char hex challenge validation on both sides, matching `aexdeck-1` timestamps/framing, mutual unpairing/revocation behavior).
 2. **Phase 3 (Lockstep Hardening & Regression Tests):** Fix verified issues in small, backward-compatible changes and add targeted regression tests for every High/Medium finding.
 3. **Phase 4 (Full-Stack Verification Gate):** Re-run all Phase 0 gates (`audit-invariants.sh`, `verify-protocol-lockstep.sh`, `scripts/golangci-lint.sh`, `go vet`, `go test -race -count=1 ./...`, `scripts/package.sh`, `shellcheck`, `scripts/detekt.sh`, and Android `testDebugUnitTest lintDebug assembleRelease`) and inspect `git diff` before tagging.
 
@@ -110,8 +110,8 @@ rg -n '\$\{\{' .github/workflows/
 ## Reusable AI Reviewer Prompt Template
 
 ```text
-Run a full-stack security, concurrency, and reliability audit of Ubuntu Control Panel
-following docs/audit-workflow.md (Phases 0-4). Preserve 100% ucp-1 wire compatibility,
+Run a full-stack security, concurrency, and reliability audit of AEXDeck
+following docs/audit-workflow.md (Phases 0-4). Preserve 100% aexdeck-1 wire compatibility,
 zero arbitrary shell execution, and non-destructive Room DB migrations. Report verified
 findings by severity (High / Medium / Low) with exact file:line citations, propose
 minimal fixes, and add regression unit tests before running the Phase 4 verification gate.

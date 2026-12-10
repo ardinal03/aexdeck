@@ -15,7 +15,7 @@ Covers Multi-Monitor Display & GNOME Night Light, Host & Peripheral Battery (inc
   1. `org.gnome.Mutter.DisplayConfig` (`GetCurrentState`, `Backlight` property, `SetBacklight(serial, connector, raw)` + `PropertiesChanged` / `MonitorsChanged` signals). Maps UI `0–100%` to Mutter's safe hardware `[min, max]` so `0%` stays dimly visible.
   2. Fallback: `org.gnome.SettingsDaemon.Power.Screen` (`0..100`) → `/sys/class/backlight/*` (enforcing `max(1, round(max * 0.01))` floor; writes via `login1.Session.SetBrightness` or writable sysfs).
   - Inactive built-in panels (clamshell mode, `active: false`) are omitted.
-  - **Upstream GNOME Shell 50.1 quirk:** On GNOME 50.1 (Ubuntu 26.04), `SetBacklight` updates physical brightness and Mutter's `Backlight` property immediately, but GNOME Shell's `BrightnessManager._sync` leaves the top-right Quick Settings slider visually stale until locally nudged. UCP intentionally stays on the sanctioned `Mutter.DisplayConfig.SetBacklight` API.
+  - **Upstream GNOME Shell 50.1 quirk:** On GNOME 50.1 (Ubuntu 26.04), `SetBacklight` updates physical brightness and Mutter's `Backlight` property immediately, but GNOME Shell's `BrightnessManager._sync` leaves the top-right Quick Settings slider visually stale until locally nudged. AEXDeck intentionally stays on the sanctioned `Mutter.DisplayConfig.SetBacklight` API.
 - **External monitors (`HybridExternalDisplayBackend`):**
   1. **Primary — Hardware DDC/CI (`ddcutil`):** `ddcutil detect` (`8 s` timeout), `getvcp 10 --brief` / `setvcp 10 <raw> --noverify --bus <N>` (`3 s` timeout). Correlates with Mutter EDID/connector → stable ID `ext:<connector>`. Zero periodic I2C polling; re-probes only on startup, `MonitorsChanged` (`500 ms` debounce), entering `DisplayScreen`, or manual Refresh.
   2. **Automatic fallback — `mutter_gamma` CRTC software dimming:** If DDC/CI fails (missing `ddcutil`, `/dev/i2c-*` permission, USB-C dock, or unsupported monitor), probes `Mutter.DisplayConfig` (`GetResources`/`GetCrtcGamma`/`SetCrtcGamma`) and linearly scales the 16-bit gamma LUT across `[0.15, 1.0]` (`minSoftwareGammaScale = 0.15`).
@@ -55,7 +55,7 @@ Covers Multi-Monitor Display & GNOME Night Light, Host & Peripheral Battery (inc
 
 ### Module Map
 - **Host (Go):** `internal/service/power.go` (`PowerController`), `power_dbus.go` (`UPower.PowerProfiles` + `net.hadess.PowerProfiles` fallback; `org.freedesktop.login1.Manager` + `systemctl` fallback), `power_hwmon.go` (`SysfsHwmonBackend`, injectable `/sys/class/hwmon` root).
-- **Packaging / Setup:** `packaging/60-ubuntu-control-panel-fan.rules` (`ucp-fan` group, `0664` on `pwm*_enable`), `scripts/setup-fan-control.sh` (also bundled at `/usr/share/ubuntu-control-panel/scripts/setup-fan-control.sh`; applies `setfacl` so fan writes work immediately without re-login).
+- **Packaging / Setup:** `packaging/60-aexdeck-fan.rules` (`aexdeck-fan` group, `0664` on `pwm*_enable`), `scripts/setup-fan-control.sh` (also bundled at `/usr/share/aexdeck/scripts/setup-fan-control.sh`; applies `setfacl` so fan writes work immediately without re-login).
 - **Android (Kotlin / Compose):** `data/repository/DeviceControlRepositories.kt` (`PowerRepositoryImpl`), `domain/usecase/PowerUseCases.kt`, `presentation/power/PowerScreen.kt`, `PowerViewModel.kt`, `PowerRoute(focusDeviceId: String? = null)`.
 
 ### Host & Firmware Invariants
