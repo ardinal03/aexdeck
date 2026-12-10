@@ -15,7 +15,7 @@ body:
       options:
         - Ubuntu Host Daemon (Go / .deb)
         - Android Client (Kotlin / APK)
-        - Both / Protocol (ucp-1)
+        - Both / Protocol (aexdeck-1)
     validations:
       required: true
 
@@ -41,8 +41,8 @@ body:
   - type: textarea
     id: host-doctor
     attributes:
-      label: Ubuntu Host Diagnostics (`ubuntu-control-panel doctor`)
-      description: Run `ubuntu-control-panel doctor` in a terminal and paste the output here.
+      label: Ubuntu Host Diagnostics (`aexdeck doctor`)
+      description: Run `aexdeck doctor` in a terminal and paste the output here.
       render: shell
 
   - type: textarea

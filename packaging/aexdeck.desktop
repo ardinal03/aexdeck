@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Ubuntu Control Panel
+Name=AEXDeck
 Comment=Ubuntu System Control Panel
-Exec=/usr/bin/ubuntu-control-panel
-Icon=ubuntu-control-panel
+Exec=/usr/bin/aexdeck
+Icon=aexdeck
 Terminal=false
 Categories=System;Utility;
 StartupNotify=false
