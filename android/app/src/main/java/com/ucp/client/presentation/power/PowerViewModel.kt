@@ -168,7 +168,13 @@ class PowerViewModel @Inject constructor(
           }
         }
         if (!batteryRepository.batteryState.value.synced) {
-          getBatteryStateUseCase()
+          val batRes = getBatteryStateUseCase()
+          if (!batRes.success &&
+            !batteryRepository.batteryState.value.synced &&
+            connectionRepository.connectionState.value is ConnectionState.Connected
+          ) {
+            _uiState.update { it.copy(batteryState = it.batteryState.copy(available = false, synced = true)) }
+          }
         }
       } finally {
         if (initialSyncJob === coroutineContext[Job]) {
@@ -249,14 +255,18 @@ class PowerViewModel @Inject constructor(
       try {
         val powerRes = refreshPowerStateUseCase()
         val batteryRes = refreshBatteryStateUseCase()
-        if (!powerRes.success &&
-          !batteryRes.success &&
-          connectionRepository.connectionState.value is ConnectionState.Connected
-        ) {
-          bannerController.show(
-            message = powerRes.error.ifBlank { batteryRes.error.ifBlank { "Refresh failed" } },
-            severity = BannerSeverity.ERROR,
-          )
+        if (connectionRepository.connectionState.value is ConnectionState.Connected) {
+          if (!powerRes.success && !batteryRes.success) {
+            bannerController.show(
+              message = powerRes.error.ifBlank { batteryRes.error.ifBlank { "Refresh failed" } },
+              severity = BannerSeverity.ERROR,
+            )
+          } else if (!batteryRes.success) {
+            bannerController.show(
+              message = batteryRes.error.ifBlank { "Battery refresh failed" },
+              severity = BannerSeverity.ERROR,
+            )
+          }
         }
       } finally {
         if (refreshJob === coroutineContext[Job]) {

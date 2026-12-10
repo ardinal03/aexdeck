@@ -514,3 +514,40 @@ func TestCmdlineHasBluetoothdExperimental(t *testing.T) {
 		t.Error("expected false for non-bluetoothd process")
 	}
 }
+
+func TestBatterySyncCanceledCtxDoesNotPoisonState(t *testing.T) {
+	backend := &fakeBatteryBackend{
+		upowerDevices: []UPowerDeviceSnapshot{
+			{
+				ObjectPath:  "/org/freedesktop/UPower/devices/battery_BAT0",
+				NativePath:  "BAT0",
+				Type:        upowerTypeBattery,
+				PowerSupply: true,
+				IsPresent:   true,
+				Percentage:  82,
+				State:       upowerStateDischarging,
+			},
+		},
+		subscribeTrigger: make(chan struct{}, 1),
+	}
+	var broadcasts int
+	ctrl := NewBatteryController(backend, func(transport.BatteryStatePayload) {
+		broadcasts++
+	})
+
+	st := ctrl.GetState(context.Background())
+	if !st.Available || len(st.Devices) != 1 || st.Devices[0].Percentage != 82 {
+		t.Fatalf("expected initial battery state 82%%, got %+v", st)
+	}
+	prevBroadcasts := broadcasts
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	afterCanceled := ctrl.Refresh(canceledCtx)
+	if !afterCanceled.Available || len(afterCanceled.Devices) != 1 || afterCanceled.Devices[0].Percentage != 82 {
+		t.Fatalf("expected canceled Refresh to preserve currentState, got %+v", afterCanceled)
+	}
+	if broadcasts != prevBroadcasts {
+		t.Fatalf("expected canceled Refresh not to broadcast, got %d -> %d", prevBroadcasts, broadcasts)
+	}
+}

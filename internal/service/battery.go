@@ -139,6 +139,7 @@ type BatteryBackend interface {
 // BatteryController manages host & peripheral battery snapshots, deduplication,
 // BlueZ Experimental hint detection, and real-time battery_state broadcasts.
 type BatteryController struct {
+	cbMu                    sync.Mutex
 	mu                      sync.Mutex
 	backend                 BatteryBackend
 	galaxyBuds              GalaxyBudsBatteryProvider
@@ -296,6 +297,12 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 			BlueZHint: transport.BlueZBatteryHintPayload{MissingDevices: []string{}},
 		}
 	}
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := cloneBatteryState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
 
 	c.mu.Lock()
 	c.syncSeq++
@@ -314,6 +321,12 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 
 	upowerDevices, upowerErr := c.backend.GetUPowerDevices(ctx, forceRefresh)
 	bluezDevices, bluezErr := c.backend.GetBlueZDevices(ctx)
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := cloneBatteryState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
 
 	c.mu.Lock()
 	budsProvider := c.galaxyBuds
@@ -335,6 +348,9 @@ func (c *BatteryController) sync(ctx context.Context, forceRefresh bool, forceBr
 
 	var publish bool
 	var onChange func(transport.BatteryStatePayload)
+
+	c.cbMu.Lock()
+	defer c.cbMu.Unlock()
 
 	c.mu.Lock()
 	if gen < c.appliedSeq {

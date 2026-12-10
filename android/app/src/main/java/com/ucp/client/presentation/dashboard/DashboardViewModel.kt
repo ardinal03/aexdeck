@@ -151,6 +151,8 @@ class DashboardViewModel @Inject constructor(
   private var fanToggleJob: Job? = null
   private var powerProfileJob: Job? = null
   private var macroTileJob: Job? = null
+  private var batterySyncJob: Job? = null
+  private var batteryRefreshJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
@@ -208,6 +210,10 @@ class DashboardViewModel @Inject constructor(
           powerProfileJob = null
           macroTileJob?.cancel()
           macroTileJob = null
+          batterySyncJob?.cancel()
+          batterySyncJob = null
+          batteryRefreshJob?.cancel()
+          batteryRefreshJob = null
           bannerController.dismiss()
           appsRepository.clearSessionCache()
         }
@@ -361,16 +367,28 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun syncBatterySummary() {
-    viewModelScope.launch {
-      val result = getBatteryStateUseCase()
-      if (!result.success && !batteryRepository.batteryState.value.synced) {
-        _uiState.update { current ->
-          current.copy(
-            batteryState = current.batteryState.copy(available = false, synced = true),
-          )
+    if (batterySyncJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val result = getBatteryStateUseCase()
+        if (!result.success &&
+          !batteryRepository.batteryState.value.synced &&
+          _uiState.value.connectionState is ConnectionState.Connected
+        ) {
+          _uiState.update { current ->
+            current.copy(
+              batteryState = current.batteryState.copy(available = false, synced = true),
+            )
+          }
+        }
+      } finally {
+        if (batterySyncJob === coroutineContext[Job]) {
+          batterySyncJob = null
         }
       }
     }
+    batterySyncJob = job
+    job.start()
   }
 
   fun selectBatteryDevice(deviceId: String) {
@@ -391,11 +409,12 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun refreshBattery() {
-    if (_uiState.value.isRefreshingBattery) return
-    viewModelScope.launch {
+    if (_uiState.value.isRefreshingBattery || batteryRefreshJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshingBattery = true) }
       try {
         val result = refreshBatteryStateUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         if (!result.success) {
           val isUnsupported = result.error.contains("not allowlisted", ignoreCase = true)
           _uiState.update { current ->
@@ -413,9 +432,14 @@ class DashboardViewModel @Inject constructor(
           )
         }
       } finally {
-        _uiState.update { it.copy(isRefreshingBattery = false) }
+        if (batteryRefreshJob === coroutineContext[Job]) {
+          batteryRefreshJob = null
+          _uiState.update { it.copy(isRefreshingBattery = false) }
+        }
       }
     }
+    batteryRefreshJob = job
+    job.start()
   }
 
   private fun syncAppsSummary() {
@@ -731,12 +755,17 @@ class DashboardViewModel @Inject constructor(
       powerProfileJob = null
       macroTileJob?.cancel()
       macroTileJob = null
+      batterySyncJob?.cancel()
+      batterySyncJob = null
+      batteryRefreshJob?.cancel()
+      batteryRefreshJob = null
       _uiState.update {
         it.copy(
           isDraggingVolume = false,
           isTogglingNightLight = false,
           isTogglingFan = false,
           isCyclingPowerProfile = false,
+          isRefreshingBattery = false,
           executingTileId = null,
         )
       }

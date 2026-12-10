@@ -263,7 +263,14 @@ fun PeripheralBatteryCard(
     when {
       !batteryState.available -> {
         Column(
-          modifier = Modifier.weight(1f, fill = true),
+          modifier = Modifier
+            .weight(1f, fill = true)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = !isRefreshing) {
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onRefresh()
+            },
           verticalArrangement = Arrangement.Center,
           horizontalAlignment = Alignment.Start,
         ) {
@@ -565,7 +572,7 @@ fun BatteryDetailBottomSheet(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           if (!batteryState.available) {
-            BatteryUnavailableRow(onRetry = onRefresh)
+            BatteryUnavailableRow(onRetry = onRefresh, isRefreshing = isRefreshing)
           } else if (batteryState.devices.isEmpty()) {
             Text(
               text = "No battery-powered devices detected on Ubuntu.",
@@ -882,6 +889,7 @@ internal fun BlueZExperimentalHintBanner(
 @Composable
 internal fun BatteryUnavailableRow(
   onRetry: () -> Unit,
+  isRefreshing: Boolean = false,
 ) {
   Row(
     modifier = Modifier
@@ -917,7 +925,7 @@ internal fun BatteryUnavailableRow(
       modifier = Modifier
         .clip(RoundedCornerShape(10.dp))
         .background(UcpColors.UbuntuOrange.copy(alpha = 0.16f))
-        .clickable(onClick = onRetry)
+        .clickable(enabled = !isRefreshing, onClick = onRetry)
         .padding(horizontal = 10.dp, vertical = 5.dp),
     )
   }

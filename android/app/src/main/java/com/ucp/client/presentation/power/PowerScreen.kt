@@ -214,6 +214,7 @@ fun PowerScreen(
                 BatteriesSectionCard(
                   batteryState = state.batteryState,
                   focusedDeviceId = state.focusedBatteryDeviceId,
+                  isRefreshing = state.isRefreshing,
                   onRetry = viewModel::refreshAll,
                 )
               }
@@ -260,6 +261,7 @@ fun PowerScreen(
               BatteriesSectionCard(
                 batteryState = state.batteryState,
                 focusedDeviceId = state.focusedBatteryDeviceId,
+                isRefreshing = state.isRefreshing,
                 onRetry = viewModel::refreshAll,
               )
             }
@@ -953,6 +955,7 @@ private fun PowerActionButton(
 private fun BatteriesSectionCard(
   batteryState: BatteryState,
   focusedDeviceId: String?,
+  isRefreshing: Boolean = false,
   onRetry: () -> Unit,
 ) {
   Column(
@@ -989,7 +992,7 @@ private fun BatteriesSectionCard(
     }
 
     if (!batteryState.available) {
-      BatteryUnavailableRow(onRetry = onRetry)
+      BatteryUnavailableRow(onRetry = onRetry, isRefreshing = isRefreshing)
     } else if (!batteryState.synced && batteryState.devices.isEmpty()) {
       Text(
         text = "Syncing battery status…",
