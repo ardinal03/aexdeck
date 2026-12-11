@@ -28,19 +28,53 @@ AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppI
   </a>
 </p>
 
-| Audio Studio & Per-App Mixer | Multi-Monitor & Night Light | Power, Thermal & Fan Control |
-| :---: | :---: | :---: |
-| ![Audio Studio](site/assets/screenshots/02-audio-studio.webp) | ![Display & Night Light](site/assets/screenshots/03-display-nightlight.webp) | ![Power & Thermal](site/assets/screenshots/04-power-thermal.webp) |
-| **Hybrid XDG App Launcher** | **Web Links & Chrome Profiles** | **Trusted Host Bridge (`aexdeck-1`)** |
-| ![Apps Launcher](site/assets/screenshots/05-apps-launcher.webp) | ![Web Links](site/assets/screenshots/06-web-links.webp) | ![Host Bridge](site/assets/screenshots/07-connected-bridge.webp) |
+> 🌐 **Explore the full interactive `v2.0.0` multi-orientation showcase (all 7 screens in Landscape & Portrait):** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
 
-### 📱 Adaptive Portrait Layout
+<details>
+  <summary><strong>Explore all 6 additional landscape screens</strong> (Audio Studio, Display &amp; Night Light, Power &amp; Thermal, Apps, Web Links, Host Bridge)</summary>
+  <br />
+  <table>
+    <tr>
+      <th align="center">Audio Studio &amp; Per-App Mixer</th>
+      <th align="center">Multi-Monitor &amp; Night Light</th>
+      <th align="center">Power, Thermal &amp; Fan Control</th>
+    </tr>
+    <tr>
+      <td align="center"><img src="site/assets/screenshots/02-audio-studio.webp" alt="Audio Studio" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/03-display-nightlight.webp" alt="Display &amp; Night Light" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/04-power-thermal.webp" alt="Power &amp; Thermal" loading="lazy" /></td>
+    </tr>
+    <tr>
+      <th align="center">Hybrid XDG App Launcher</th>
+      <th align="center">Web Links &amp; Chrome Profiles</th>
+      <th align="center">Trusted Host Bridge (<code>aexdeck-1</code>)</th>
+    </tr>
+    <tr>
+      <td align="center"><img src="site/assets/screenshots/05-apps-launcher.webp" alt="Apps Launcher" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/06-web-links.webp" alt="Web Links" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/07-connected-bridge.webp" alt="Host Bridge" loading="lazy" /></td>
+    </tr>
+  </table>
+</details>
 
-| Dashboard (Portrait) | Audio Studio (Portrait) | Power & Thermal (Portrait) | Web Links (Portrait) |
-| :---: | :---: | :---: | :---: |
-| ![Dashboard Portrait](site/assets/screenshots/01-dashboard-portrait.webp) | ![Audio Portrait](site/assets/screenshots/02-audio-studio-portrait.webp) | ![Power Portrait](site/assets/screenshots/04-power-thermal-portrait.webp) | ![Web Links Portrait](site/assets/screenshots/06-web-links-portrait.webp) |
-
-> 🌐 **Explore the full interactive `v2.0.0` multi-orientation showcase:** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
+<details>
+  <summary><strong>Explore adaptive portrait layouts</strong> (Dashboard, Audio Studio, Power &amp; Thermal, Web Links)</summary>
+  <br />
+  <table>
+    <tr>
+      <th align="center">Dashboard (Portrait)</th>
+      <th align="center">Audio Studio (Portrait)</th>
+      <th align="center">Power &amp; Thermal (Portrait)</th>
+      <th align="center">Web Links (Portrait)</th>
+    </tr>
+    <tr>
+      <td align="center"><img src="site/assets/screenshots/01-dashboard-portrait.webp" alt="Dashboard Portrait" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/02-audio-studio-portrait.webp" alt="Audio Portrait" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/04-power-thermal-portrait.webp" alt="Power Portrait" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/06-web-links-portrait.webp" alt="Web Links Portrait" loading="lazy" /></td>
+    </tr>
+  </table>
+</details>
 
 ## ✨ Key Features
 
