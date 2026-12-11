@@ -12,7 +12,7 @@
     name="keywords"
     content="ubuntu, gnome, linux desktop, wayland, android, stream deck, macro pad, pipewire, dbus, mpris, ddcutil, golang, jetpack compose, ed25519"
   />
-  <meta name="theme-color" content="#0d1017" />
+  <meta name="theme-color" content="#070a10" />
   <link rel="canonical" href="https://ardinal03.github.io/aexdeck/" />
 
   <!-- Open Graph / Social -->
@@ -40,7 +40,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="styles.css" />
@@ -61,512 +61,908 @@
   </script>
 </head>
 <body>
+  <div class="ambient-canvas" aria-hidden="true">
+    <span class="ambient-orb orb-1"></span>
+    <span class="ambient-orb orb-2"></span>
+    <span class="ambient-orb orb-3"></span>
+    <span class="ambient-cursor" id="ambient-cursor"></span>
+    <div class="bg-dot-grid"></div>
+    <svg class="bg-geometric" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none">
+      <g stroke="rgba(148, 163, 184, 0.11)" stroke-width="1">
+        <circle cx="1050" cy="430" r="210" />
+        <circle class="geo-ring-spin" cx="1050" cy="430" r="325" stroke-dasharray="5 9" stroke="rgba(130, 182, 255, 0.15)" />
+        <circle cx="1050" cy="430" r="450" stroke="rgba(148, 163, 184, 0.065)" />
+        <line x1="0" y1="760" x2="1440" y2="140" stroke="rgba(148, 163, 184, 0.055)" />
+      </g>
+      <g stroke="rgba(148, 163, 184, 0.28)" stroke-width="1.2" stroke-linecap="round">
+        <path d="M112 162v12M106 168h12" />
+        <path d="M336 610v12M330 616h12" />
+        <path d="M784 162v12M778 168h12" />
+        <path d="M1232 274v12M1226 280h12" />
+        <path d="M1008 722v12M1002 728h12" />
+      </g>
+      <g fill="rgba(148, 163, 184, 0.22)">
+        <rect x="668" y="388" width="5" height="5" transform="rotate(45 670.5 390.5)" />
+        <rect x="220" y="388" width="5" height="5" transform="rotate(45 222.5 390.5)" />
+        <rect x="1340" y="612" width="5" height="5" transform="rotate(45 1342.5 614.5)" />
+      </g>
+    </svg>
+  </div>
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <!-- Sticky Top Navigation -->
+  <!-- Sticky Glass Top Navigation -->
   <header class="site-header">
     <div class="container nav-inner">
       <a href="#" class="brand" aria-label="AEXDeck Home">
-        <img src="assets/favicon.svg" alt="" class="brand-icon" width="36" height="36" />
-        <span>AEXDeck</span>
-        <span class="version-pill">v2.0.0</span>
+        <img src="assets/favicon.svg" alt="" class="brand-icon" width="34" height="34" />
+        <span class="brand-name">AEXDeck</span>
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Primary">
-        <a href="#showcase">Live Showcase</a>
-        <a href="#capabilities">Capabilities</a>
-        <a href="#security">Security &amp; aexdeck-1</a>
-        <a href="#install">Install</a>
-        <a href="https://github.com/ardinal03/aexdeck#readme" target="_blank" rel="noopener">Docs</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#features">Features</a>
+        <a href="#quickstart">QuickStart</a>
       </nav>
 
-      <div class="nav-actions">
-        <a
-          class="btn btn-sm btn-ghost"
-          href="https://github.com/ardinal03/aexdeck"
-          target="_blank"
-          rel="noopener"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
-          </svg>
-          <span>GitHub</span>
-        </a>
-        <a
-          class="btn btn-sm btn-primary"
-          href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
-          target="_blank"
-          rel="noopener"
-        >
-          <span>Download v2.0.0</span>
-        </a>
-        <button
-          type="button"
-          class="menu-toggle"
-          id="menu-toggle"
-          aria-label="Toggle navigation menu"
-          aria-expanded="false"
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
+      <button
+        type="button"
+        class="menu-toggle"
+        id="menu-toggle"
+        aria-label="Toggle navigation menu"
+        aria-expanded="false"
+        aria-controls="nav-links"
+      >
+        <span class="menu-bar" aria-hidden="true"></span>
+        <span class="menu-bar" aria-hidden="true"></span>
+        <span class="menu-bar" aria-hidden="true"></span>
+      </button>
     </div>
   </header>
 
   <main id="main-content">
-    <!-- Hero Section -->
-    <section class="hero">
+    <section class="hero" aria-labelledby="hero-title">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <div class="eyebrow">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span>v2.0.0 Stable · 100% Local Wi-Fi/LAN · Zero Cloud</span>
-          </div>
+          <p class="hero-eyebrow"><span>v2.0.0</span></p>
 
-          <h1>
-            Turn your Android into a
-            <span class="gradient-text">Stream Deck control surface</span>
-            for Ubuntu GNOME.
+          <h1 id="hero-title" class="hero-title">
+            Turn your Android
+            <span class="device-rotator" id="device-rotator">
+              <span class="rotator-item is-active">Phone</span>
+              <span class="rotator-item" aria-hidden="true">Tablet</span>
+            </span>
+            into an <span class="text-gradient">Ubuntu control deck.</span>
           </h1>
 
-          <p class="hero-lead">
-            Pair a lightweight, single-binary <strong>Go 1.26 + GTK3</strong> desktop daemon with a tactile
-            <strong>Kotlin + Jetpack Compose</strong> client over mutual Ed25519 TLS. Real-time PipeWire mixer,
-            multi-monitor brightness, fan &amp; thermal telemetry, MPRIS media, and native app macros—with zero
-            arbitrary shell execution.
+          <p class="hero-subtitle">
+            Control volume, monitor brightness, Night Light, power &amp; fans, media, and your favorite apps in real time—directly over your home Wi-Fi with zero cloud.
           </p>
 
-          <div class="hero-cta-group">
+          <div class="hero-actions">
             <a
               class="btn btn-primary"
-              href="https://github.com/ardinal03/aexdeck/releases/download/v2.0.0/aexdeck_2.0.0_amd64.deb"
+              href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
               target="_blank"
               rel="noopener"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" stroke-linecap="round" stroke-linejoin="round"/>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/>
               </svg>
-              <span>Ubuntu Host <code>.deb</code></span>
-              <span class="btn-sub">24.04+ amd64</span>
+              <span>Download</span>
             </a>
-
             <a
               class="btn btn-secondary"
-              href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
+              href="https://github.com/ardinal03/aexdeck"
               target="_blank"
               rel="noopener"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <rect x="6" y="3" width="12" height="18" rx="2.5"/>
-                <circle cx="12" cy="17.5" r="1"/>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
               </svg>
-              <span>Android Client <code>.apk</code></span>
-              <span class="btn-sub">API 24+</span>
+              <span>View on GitHub</span>
             </a>
-          </div>
-
-          <div class="release-meta">
-            <span>Unified SemVer <strong>v2.0.0</strong></span>
-            <span>·</span>
-            <a
-              href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
-              target="_blank"
-              rel="noopener"
-            >Release Notes &amp; SHA256SUMS.txt</a>
-            <span>·</span>
-            <span>MIT License</span>
-          </div>
-
-          <div class="hero-specs">
-            <div class="spec-chip">
-              <span>🔐</span>
-              <span><code>aexdeck-1</code> TLS 1.2+ &amp; Mutual Ed25519</span>
-            </div>
-            <div class="spec-chip">
-              <span>🛡️</span>
-              <span><code>0</code> Arbitrary Shell Exec</span>
-            </div>
-            <div class="spec-chip">
-              <span>🖥️</span>
-              <span>Ubuntu 24.04+ Wayland &amp; X11</span>
-            </div>
-            <div class="spec-chip">
-              <span>⚡</span>
-              <span>Event-Driven D-Bus &amp; PipeWire</span>
-            </div>
           </div>
         </div>
 
         <div class="hero-visual">
-          <div class="tablet-frame">
-            <div class="tablet-screen-wrap" id="hero-screen-wrap" role="button" tabindex="0" aria-label="Zoom Dashboard screenshot">
-              <img
-                src="assets/screenshots/01-dashboard.webp"
-                alt="AEXDeck v2.0.0 live 2-pane Dashboard captured on a 2560x1600 Android tablet connected over mDNS to Ubuntu GNOME"
-                width="2560"
-                height="1600"
-              />
-              <span class="zoom-badge">⤢ Click to inspect 2560×1600</span>
-            </div>
-          </div>
-          <div class="floating-caption">
-            <span class="live-pill">● Connected · 192.168.1.10 · MDNS · 79 ms</span>
-            <span>Captured live via ADB on Android 16:10 Tablet (v2.0.0)</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive 7-Screen Live Showcase -->
-    <section class="section section-alt" id="showcase">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Interactive v2.0.0 Tour</span>
-          <h2>Every screen, captured live with all services active.</h2>
-          <p>
-            Explore all 7 production screens in both <strong>Landscape (2560×1600)</strong> and
-            <strong>Portrait (1600×2560)</strong> directly from a paired Android control tablet connected to an active
-            Ubuntu GNOME session—PipeWire audio, dual monitors, dual fans, MPRIS media, XDG apps, and Chrome profiles.
-          </p>
-        </div>
-
-        <div class="screen-tabs" id="screen-tabs" role="tablist" aria-label="Application screens"></div>
-
-        <div class="showcase-stage">
-          <div>
-            <div class="tablet-frame" id="showcase-tablet-frame">
-              <div
-                class="tablet-screen-wrap"
-                id="showcase-screen-wrap"
-                role="button"
-                tabindex="0"
-                aria-label="Open full-resolution screenshot in lightbox"
+          <div class="hero-stage" id="hero-stage" data-focus="portrait">
+            <div class="hero-stage-glow" aria-hidden="true"></div>
+            <div class="hero-stage-plane">
+              <button
+                type="button"
+                class="hero-device hero-device--landscape"
+                data-device="landscape"
+                aria-pressed="false"
+                aria-label="Bring Landscape dashboard preview to front"
               >
-                <img
-                  id="showcase-img"
-                  src="assets/screenshots/01-dashboard.webp"
-                  alt="AEXDeck Dashboard screen"
-                  width="2560"
-                  height="1600"
-                />
-                <span class="zoom-badge">⤢ Full-Res Lightbox</span>
-              </div>
-            </div>
+                <span class="device-float">
+                  <span class="device-frame">
+                    <img
+                      src="assets/screenshots/01-dashboard.webp"
+                      alt="AEXDeck dashboard running in landscape orientation on Android tablet"
+                      width="1600"
+                      height="1000"
+                      decoding="async"
+                      fetchpriority="high"
+                    />
+                  </span>
+                </span>
+              </button>
 
-            <div class="showcase-controls">
-              <div class="stage-nav-btns">
-                <button type="button" class="icon-btn" id="stage-prev" aria-label="Previous screen">
-                  ← Prev
-                </button>
-                <button type="button" class="icon-btn" id="stage-next" aria-label="Next screen">
-                  Next →
-                </button>
-              </div>
-              <div class="orientation-toggle" role="group" aria-label="Screenshot orientation">
-                <button type="button" class="orient-btn active" id="orient-landscape" aria-pressed="true">
-                  Landscape
-                </button>
-                <button type="button" class="orient-btn" id="orient-portrait" aria-pressed="false">
-                  Portrait
-                </button>
-              </div>
-              <span class="stage-counter" id="stage-counter">01 / 07 · 2560×1600 Landscape</span>
-            </div>
-          </div>
-
-          <aside class="glass-card inspector-card" aria-live="polite">
-            <div class="inspector-top">
-              <span class="inspector-route" id="inspector-route">DashboardRoute · 2-Pane Deck</span>
-              <h3 id="inspector-title">Bento Control Surface &amp; Pinned Macro Deck</h3>
-              <p class="inspector-desc" id="inspector-desc"></p>
-              <ul class="highlight-list" id="inspector-highlights"></ul>
-            </div>
-
-            <div class="backend-box">
-              <span class="backend-label">Active Linux &amp; Protocol Subsystems</span>
-              <div class="backend-tags" id="inspector-backends"></div>
-            </div>
-          </aside>
-        </div>
-      </div>
-    </section>
-
-    <!-- Bento Capabilities Grid -->
-    <section class="section" id="capabilities">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Native Desktop Integration</span>
-          <h2>Engineered directly against Linux D-Bus, PipeWire &amp; Mutter.</h2>
-          <p>
-            No fragile scraping storms, no X11-only hacks, and no background battery drain. State updates stream
-            bidirectionally over a single persistent TLS socket.
-          </p>
-        </div>
-
-        <div class="bento-grid">
-          <article class="bento-card featured">
-            <div class="bento-icon" aria-hidden="true">🎚️</div>
-            <h3>Audio Studio &amp; Per-App Mixer</h3>
-            <p>
-              Bidirectional Master Volume, 1-tap Mic Mute with live <em>“Mic in use”</em> detection, seamless output sink
-              switching that migrates active streams, Mic Gain control, and per-app volume &amp; sink routing.
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">pactl subscribe</span>
-              <span class="mini-pill">PipeWire</span>
-              <span class="mini-pill">Sink-Input Move</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">🖥️</div>
-            <h3>Multi-Monitor &amp; Night Light</h3>
-            <p>
-              Hardware laptop brightness via Mutter D-Bus and external monitor brightness via DDC/CI
-              (<code>ddcutil</code>) with automatic Mutter CRTC gamma software dimming fallback, presets, and GNOME
-              Night Light (<code>1700K–6500K</code>).
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">Mutter D-Bus</span>
-              <span class="mini-pill">DDC/CI</span>
-              <span class="mini-pill">CRTC Gamma</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">🚀</div>
-            <h3>Hybrid XDG Launcher &amp; Macro Deck</h3>
-            <p>
-              Scans system, <code>~/.local</code>, JetBrains Toolbox, Snap, and Flatpak <code>.desktop</code> entries,
-              rasterizes SVG/PNG icons via <code>gdk-pixbuf-2.0</code>, prioritizes GNOME Favorites, and pins tiles to
-              a drag-reorderable deck.
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">gdk-pixbuf-2.0</span>
-              <span class="mini-pill">gio launch</span>
-              <span class="mini-pill">2-Tier Cache</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">🌡️</div>
-            <h3>Power, Thermal, Fan &amp; Buds</h3>
-            <p>
-              Switch GNOME Power Profiles, toggle laptop Fan <code>Auto ↔ Max Boost</code> with live RPM &amp; CPU/GPU
-              thermal telemetry, monitor UPower/BlueZ + Samsung Galaxy Buds (L/R/Case), and run confirmed power actions.
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">hwmon pwm</span>
-              <span class="mini-pill">UPower / BlueZ</span>
-              <span class="mini-pill">Buds RFCOMM</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">🌐</div>
-            <h3>Web Links &amp; Chrome Profiles</h3>
-            <p>
-              Auto-detects Google Chrome profiles from <code>Local State</code> and opens validated
-              <code>http://</code>/<code>https://</code> shortcuts as a New Tab, New Window, Incognito, or standalone
-              App Window.
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">Chrome Profiles</span>
-              <span class="mini-pill">Room DB</span>
-              <span class="mini-pill">App Window</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">🎵</div>
-            <h3>MPRIS2 Media &amp; Artwork Stream</h3>
-            <p>
-              Instant Play/Pause, Next/Previous, multi-player switching, rapid-tap pooled <code>±10s</code> seeking via
-              <code>SetPosition</code>, and SSRF/image-bomb–guarded album artwork streaming across Spotify, Chrome, and VLC.
-            </p>
-            <div class="bento-foot">
-              <span class="mini-pill">MPRIS2 D-Bus</span>
-              <span class="mini-pill">Pooled Seek</span>
-              <span class="mini-pill">WebP/PNG Guard</span>
-            </div>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Security & aexdeck-1 Architecture -->
-    <section class="section section-alt" id="security">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Security-First Architecture</span>
-          <h2>Mutual Ed25519 key-pinning. Zero arbitrary shell execution.</h2>
-          <p>
-            Built so an untrusted device on shared Wi-Fi cannot execute commands, spoof your desktop, or downgrade
-            credentials—and even a paired client can only invoke strictly allowlisted actions.
-          </p>
-        </div>
-
-        <div class="glass-card arch-diagram">
-          <div class="arch-node">
-            <div class="arch-node-title">
-              <span>Android Client</span>
-              <span class="arch-stack-badge">Kotlin + Compose</span>
-            </div>
-            <div class="arch-layers">
-              <div class="arch-layer">7 Adaptive Screens · <code>AexDeckTactilePillSlider</code> · Bento Deck</div>
-              <div class="arch-layer">Hilt DI + Room (non-destructive migrations) + Coil Icon Cache</div>
-              <div class="arch-layer">Native Android Keystore <code>AES-256-GCM</code> Ed25519 Identity</div>
+              <button
+                type="button"
+                class="hero-device hero-device--portrait"
+                data-device="portrait"
+                aria-pressed="true"
+                aria-label="Bring Portrait dashboard preview to front"
+              >
+                <span class="device-float">
+                  <span class="device-frame">
+                    <img
+                      src="assets/screenshots/01-dashboard-portrait.webp"
+                      alt="AEXDeck dashboard running in portrait orientation on Android device"
+                      width="1000"
+                      height="1600"
+                      decoding="async"
+                      fetchpriority="high"
+                    />
+                  </span>
+                </span>
+              </button>
             </div>
           </div>
 
-          <div class="arch-bridge">
-            <span class="bridge-pill">aexdeck-1 over TLS 1.2+</span>
-            <div class="bridge-line" aria-hidden="true"></div>
-            <span class="bridge-caption">4-byte framed JSON · Mutual Ed25519 + 64-hex single-use nonces</span>
-          </div>
-
-          <div class="arch-node">
-            <div class="arch-node-title">
-              <span>Ubuntu Host Daemon</span>
-              <span class="arch-stack-badge">Go 1.26 + GTK3</span>
-            </div>
-            <div class="arch-layers">
-              <div class="arch-layer">Avahi mDNS + UDP Discovery · GTK3 Pairing Approval &amp; Tray</div>
-              <div class="arch-layer">Allowlisted Macro Engine (<code>internal/service/macro.go</code>)</div>
-              <div class="arch-layer">D-Bus · PipeWire · Mutter · DDC/CI · UPower · BlueZ · XDG/gio</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="security-grid">
-          <div class="sec-card">
-            <h4>🚫 Zero Shell Exec</h4>
-            <p>
-              No <code>sh -c</code> or arbitrary command strings exist in production Go code. Every action is explicitly
-              allowlisted with strict bounds &amp; <code>desktop_id</code> / URL validation.
-            </p>
-          </div>
-          <div class="sec-card">
-            <h4>🔑 Mutual Ed25519 Pinning</h4>
-            <p>
-              Both sides verify mutual Ed25519 signatures over single-use 64-hex challenge nonces and timestamps
-              inside a TLS 1.2+ transport after interactive GTK3 desktop approval.
-            </p>
-          </div>
-          <div class="sec-card">
-            <h4>🔒 Hardened Key Storage</h4>
-            <p>
-              Android encrypts seeds via hardware-backed Keystore <code>AES-256-GCM</code> (<code>allowBackup=false</code>);
-              Ubuntu enforces atomic <code>0600</code>/<code>0700</code> XDG storage.
-            </p>
-          </div>
-          <div class="sec-card">
-            <h4>🧪 Lockstep Contract CI</h4>
-            <p>
-              Shared golden wire fixtures verify Go and Kotlin DTOs, canonical signing strings, <code>golangci-lint</code>,
-              <code>govulncheck</code>, Detekt, and R8 release builds.
-            </p>
+          <div class="hero-stage-controls" role="group" aria-label="Switch focused preview orientation">
+            <button
+              type="button"
+              class="stage-switch"
+              data-focus-target="landscape"
+              aria-pressed="false"
+              aria-label="Focus Landscape preview"
+              title="Landscape"
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+                <line x1="6.5" y1="15.5" x2="17.5" y2="15.5" stroke-opacity="0.45" stroke-width="1.4" />
+              </svg>
+            </button>
+            <span class="stage-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="stage-switch is-active"
+              data-focus-target="portrait"
+              aria-pressed="true"
+              aria-label="Focus Portrait preview"
+              title="Portrait"
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5.5" y="2.5" width="13" height="19" rx="2.5" />
+                <line x1="9.5" y1="18.25" x2="14.5" y2="18.25" stroke-opacity="0.45" stroke-width="1.4" />
+              </svg>
+            </button>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Installation & Documentation Section -->
-    <section class="section" id="install">
+    <section class="arch-section" id="architecture" aria-labelledby="arch-title">
       <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Quick Start · v2.0.0</span>
-          <h2>Up and running on Ubuntu 24.04 LTS+ in under a minute.</h2>
-          <p>
-            Install the self-contained <code>.deb</code> package, enable the user-level <code>systemd --user</code>
-            service, and verify every desktop integration with <code>aexdeck doctor</code>.
+        <div class="section-head" data-reveal>
+          <p class="section-eyebrow">SYSTEM ARCHITECTURE</p>
+          <h2 id="arch-title" class="section-title">
+            Engineered for <span class="text-gradient">local-first precision.</span>
+          </h2>
+          <p class="section-subtitle">
+            Simple on the surface, engineered cleanly underneath. Here is how your phone and Ubuntu desktop work together over your home Wi-Fi.
           </p>
         </div>
 
-        <div class="install-layout">
-          <div class="terminal-card">
-            <div class="terminal-bar">
-              <div class="term-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
-              </div>
-              <div class="term-tabs" role="tablist" aria-label="Installation commands">
-                <button type="button" class="term-tab active" data-snippet="deb">1. Install .deb</button>
-                <button type="button" class="term-tab" data-snippet="hw">2. Hardware Rules</button>
-                <button type="button" class="term-tab" data-snippet="source">3. Build Source</button>
-              </div>
-              <button type="button" class="copy-btn" id="copy-cmd-btn">Copy</button>
+        <div class="arch-stage" id="arch-stage" data-reveal>
+          <div class="arch-topology" role="tablist" aria-label="How AEXDeck works">
+            <button
+              type="button"
+              class="arch-node"
+              role="tab"
+              data-arch-node="client"
+              aria-selected="false"
+            >
+              <span class="node-icon node-icon--client" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5" y="2.5" width="14" height="19" rx="2.5" />
+                  <line x1="9.5" y1="18" x2="14.5" y2="18" />
+                </svg>
+              </span>
+              <span class="node-copy">
+                <span class="node-title">Android App</span>
+                <span class="node-sub">Phone &amp; Tablet</span>
+              </span>
+            </button>
+
+            <div class="arch-link" aria-hidden="true">
+              <span class="link-track">
+                <span class="packet-dot"></span>
+                <span class="packet-dot packet-dot--return"></span>
+              </span>
             </div>
-            <pre class="terminal-body"><code id="terminal-code"></code></pre>
+
+            <button
+              type="button"
+              class="arch-node is-selected"
+              role="tab"
+              data-arch-node="wire"
+              aria-selected="true"
+            >
+              <span class="node-icon node-icon--wire" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </span>
+              <span class="node-copy">
+                <span class="node-title">Direct Wi-Fi</span>
+                <span class="node-sub">Encrypted · Zero Cloud</span>
+              </span>
+            </button>
+
+            <div class="arch-link" aria-hidden="true">
+              <span class="link-track">
+                <span class="packet-dot"></span>
+                <span class="packet-dot packet-dot--return"></span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="arch-node"
+              role="tab"
+              data-arch-node="host"
+              aria-selected="false"
+            >
+              <span class="node-icon node-icon--host" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.5" y="4" width="19" height="12" rx="2" />
+                  <path d="M8 20h8M12 16v4" />
+                </svg>
+              </span>
+              <span class="node-copy">
+                <span class="node-title">Ubuntu Desktop</span>
+                <span class="node-sub">Quiet Background App</span>
+              </span>
+            </button>
           </div>
 
-          <div class="companion-stack">
-            <div class="info-panel">
-              <h3>📱 Pair the Android Client</h3>
-              <p>
-                Install <code>aexdeck-android-v2.0.0.apk</code> on any Android 7.0+ phone or tablet, join
-                the same Wi-Fi/LAN, tap your discovered Ubuntu PC, and click <strong>Approve</strong> on the Ubuntu
-                GTK3 pairing prompt.
+          <div class="arch-detail" id="arch-detail" role="tabpanel">
+            <div class="arch-detail-copy">
+              <span class="detail-kicker" id="arch-detail-kicker">DIRECT WI-FI</span>
+              <h3 class="detail-title" id="arch-detail-title">Fast, private connection on your home network</h3>
+              <p class="detail-desc" id="arch-detail-desc">
+                Your phone finds your Ubuntu desktop automatically on the same Wi-Fi and talks to it directly over an encrypted TLS + Ed25519 link—no cloud relay, no login, and no internet required.
               </p>
-              <a
-                class="btn btn-sm btn-primary"
-                href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
-                target="_blank"
-                rel="noopener"
-              >
-                Open GitHub Releases (v2.0.0) →
-              </a>
             </div>
+            <ul class="detail-highlights" id="arch-detail-highlights">
+              <li>Finds your desktop automatically</li>
+              <li>Encrypted direct link (TLS + Ed25519)</li>
+              <li>Works 100% offline from the cloud</li>
+            </ul>
+          </div>
+        </div>
 
-            <div class="info-panel">
-              <h3>📚 Architecture &amp; Protocol Docs</h3>
-              <p>Deep-dive engineering references inside the repository:</p>
-              <div class="doc-links">
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/architecture.md" target="_blank" rel="noopener">architecture.md</a>
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/android-server-protocol.md" target="_blank" rel="noopener">aexdeck-1 protocol</a>
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/audio-and-media.md" target="_blank" rel="noopener">audio &amp; media</a>
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/display-power-battery.md" target="_blank" rel="noopener">display &amp; power</a>
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/apps-and-web-links.md" target="_blank" rel="noopener">apps &amp; web</a>
-                <a href="https://github.com/ardinal03/aexdeck/blob/main/docs/android-ui-system.md" target="_blank" rel="noopener">compose UI</a>
+        <div class="arch-security" id="security" data-reveal>
+          <div class="arch-security-grid">
+            <article class="security-card">
+              <div class="security-card-head">
+                <span class="security-icon security-icon--cyan" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                    <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                    <line x1="12" y1="20" x2="12.01" y2="20" />
+                  </svg>
+                </span>
+                <h4 class="security-card-title">100% Local Wi-Fi, Zero Cloud</h4>
               </div>
+              <p class="security-card-desc">
+                Everything stays inside your home network. There are no accounts, no sign-ins, and no external servers sitting between your phone and your computer.
+              </p>
+            </article>
+
+            <article class="security-card">
+              <div class="security-card-head">
+                <span class="security-icon security-icon--green" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                </span>
+                <h4 class="security-card-title">You Approve Every Device</h4>
+              </div>
+              <p class="security-card-desc">
+                A new phone or tablet can only connect after you click Approve on your Ubuntu desktop. Unrecognized devices are blocked, and you can revoke access anytime.
+              </p>
+            </article>
+
+            <article class="security-card">
+              <div class="security-card-head">
+                <span class="security-icon security-icon--blue" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                  </svg>
+                </span>
+                <h4 class="security-card-title">Safe, Built-In Controls Only</h4>
+              </div>
+              <p class="security-card-desc">
+                AEXDeck only triggers predefined desktop actions like volume, brightness, media, and apps you choose—it can never run unrestricted system commands.
+              </p>
+            </article>
+
+            <article class="security-card">
+              <div class="security-card-head">
+                <span class="security-icon security-icon--indigo" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="11" width="16" height="10" rx="2" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                  </svg>
+                </span>
+                <h4 class="security-card-title">Locked on Your Own Devices</h4>
+              </div>
+              <p class="security-card-desc">
+                Traffic stays encrypted between your paired devices, and your private connection keys stay safely stored on your phone and desktop—never backed up to the cloud.
+              </p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="features-section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="section-eyebrow">SHIPPED FEATURES</p>
+          <h2 id="features-title" class="section-title">
+            Everything on your desk, <span class="text-gradient">one tap away.</span>
+          </h2>
+          <p class="section-subtitle">
+            Every core desktop control ships ready out of the box—fast, real-time, and designed for daily use.
+          </p>
+        </div>
+      </div>
+
+      <div class="feature-carousel" id="feature-carousel" data-orientation="portrait" data-reveal>
+        <div class="feature-stage-wrap">
+          <button
+            type="button"
+            class="carousel-edge-btn carousel-edge-btn--prev is-hidden"
+            id="feature-prev-btn"
+            aria-label="Previous feature"
+            aria-hidden="true"
+            disabled
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 12H5m6 6-6-6 6-6" />
+            </svg>
+            <span>Back</span>
+          </button>
+
+          <div class="feature-viewport" id="feature-viewport">
+            <div class="feature-track" id="feature-track">
+              <article class="feature-card is-active" data-slide-index="0">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">AUDIO STUDIO</span>
+                  <h3 class="feature-title">Audio Studio &amp; App Mixer</h3>
+                  <p class="feature-desc">
+                    Switch between speakers, headphones, and HDMI in one tap, mute your mic instantly, and balance volume independently for every running app.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Instant speaker &amp; headset switching</li>
+                    <li>One-tap mic mute &amp; gain slider</li>
+                    <li>Independent per-app volume &amp; routing</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/02-audio-studio.webp"
+                      alt="AEXDeck Audio Studio & Per-App Volume Mixer (Landscape)"
+                      width="1600"
+                      height="1000"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/02-audio-studio-portrait.webp"
+                      alt="AEXDeck Audio Studio & Per-App Volume Mixer (Portrait)"
+                      width="1000"
+                      height="1600"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              <article class="feature-card" data-slide-index="1">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">DISPLAY &amp; NIGHT LIGHT</span>
+                  <h3 class="feature-title">Multi-Monitor &amp; Night Light</h3>
+                  <p class="feature-desc">
+                    Adjust your laptop screen and external monitors together or separately, jump to brightness presets, and dial in warm Night Light colors anytime.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Laptop &amp; external monitor sliders</li>
+                    <li>One-tap brightness presets (15%–100%)</li>
+                    <li>Night Light toggle &amp; warmth control</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/03-display-nightlight.webp"
+                      alt="AEXDeck Multi-Monitor Brightness & Night Light Control (Landscape)"
+                      width="1600"
+                      height="1000"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/03-display-nightlight-portrait.webp"
+                      alt="AEXDeck Multi-Monitor Brightness & Night Light Control (Portrait)"
+                      width="1000"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              <article class="feature-card" data-slide-index="2">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">POWER &amp; COOLING</span>
+                  <h3 class="feature-title">Power, Battery &amp; Fan Control</h3>
+                  <p class="feature-desc">
+                    Switch between Power Saver, Balanced, and Performance modes, keep an eye on temperatures and Bluetooth battery levels, and boost fans when needed.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Instant power profile switching</li>
+                    <li>Live temperature &amp; battery readout</li>
+                    <li>Manual fan boost &amp; quiet modes</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/04-power-thermal.webp"
+                      alt="AEXDeck Power Profiles, Battery & Fan Control (Landscape)"
+                      width="1600"
+                      height="1000"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/04-power-thermal-portrait.webp"
+                      alt="AEXDeck Power Profiles, Battery & Fan Control (Portrait)"
+                      width="1000"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              <article class="feature-card" data-slide-index="3">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">APP LAUNCHER</span>
+                  <h3 class="feature-title">App Launcher &amp; Macro Deck</h3>
+                  <p class="feature-desc">
+                    Browse your installed Ubuntu apps with their real icons, filter by category, and pin your favorites to a drag-and-drop home deck.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Real Ubuntu app icons &amp; search</li>
+                    <li>Category filters &amp; favorites first</li>
+                    <li>Drag-to-reorder pinned app deck</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/05-apps-launcher.webp"
+                      alt="AEXDeck Application Launcher & Pinned Macro Deck (Landscape)"
+                      width="1600"
+                      height="1000"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/05-apps-launcher-portrait.webp"
+                      alt="AEXDeck Application Launcher & Pinned Macro Deck (Portrait)"
+                      width="1000"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              <article class="feature-card" data-slide-index="4">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">WEB LINKS</span>
+                  <h3 class="feature-title">Web Links &amp; Chrome Profiles</h3>
+                  <p class="feature-desc">
+                    Open your go-to websites straight into the exact browser profile you want—whether as a normal tab, new window, incognito, or standalone app.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Direct launch into specific Chrome profiles</li>
+                    <li>Tab, window, incognito &amp; app modes</li>
+                    <li>Organized categories with custom ordering</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/06-web-links.webp"
+                      alt="AEXDeck Web Links & Chrome Profile Launcher (Landscape)"
+                      width="1600"
+                      height="1000"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/06-web-links-portrait.webp"
+                      alt="AEXDeck Web Links & Chrome Profile Launcher (Portrait)"
+                      width="1000"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              <article class="feature-card" data-slide-index="5">
+                <div class="feature-card-copy">
+                  <span class="feature-kicker">CONNECTION MANAGER</span>
+                  <h3 class="feature-title">Effortless Local Pairing</h3>
+                  <p class="feature-desc">
+                    Discover your Ubuntu desktop automatically on your home Wi-Fi, save trusted PCs for instant reconnection, and switch or disconnect in one tap.
+                  </p>
+                  <ul class="feature-points">
+                    <li>Automatic local Wi-Fi discovery</li>
+                    <li>Saved desktops with instant reconnect</li>
+                    <li>One-tap disconnect &amp; manual IP option</li>
+                  </ul>
+                </div>
+                <div class="feature-card-visual">
+                  <div class="device-frame feature-device-frame">
+                    <img
+                      class="feature-img feature-img--landscape"
+                      src="assets/screenshots/07-connected-bridge.webp"
+                      alt="AEXDeck Local Wi-Fi Pairing & Connection Manager (Landscape)"
+                      width="1600"
+                      height="1000"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <img
+                      class="feature-img feature-img--portrait"
+                      src="assets/screenshots/07-connected-bridge-portrait.webp"
+                      alt="AEXDeck Local Wi-Fi Pairing & Connection Manager (Portrait)"
+                      width="1000"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              </article>
             </div>
           </div>
+
+          <button
+            type="button"
+            class="carousel-edge-btn carousel-edge-btn--next"
+            id="feature-next-btn"
+            aria-label="Next feature"
+          >
+            <span>Next</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14m-6-6 6 6-6 6" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="feature-dots-bar">
+          <div class="feature-dots" id="feature-dots" role="tablist" aria-label="Select shipped feature">
+            <button type="button" class="feature-dot is-active" role="tab" data-dot-index="0" aria-selected="true" aria-label="Audio Studio &amp; App Mixer"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+            <button type="button" class="feature-dot" role="tab" data-dot-index="1" aria-selected="false" aria-label="Multi-Monitor &amp; Night Light"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+            <button type="button" class="feature-dot" role="tab" data-dot-index="2" aria-selected="false" aria-label="Power, Battery &amp; Fan Control"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+            <button type="button" class="feature-dot" role="tab" data-dot-index="3" aria-selected="false" aria-label="App Launcher &amp; Macro Deck"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+            <button type="button" class="feature-dot" role="tab" data-dot-index="4" aria-selected="false" aria-label="Web Links &amp; Chrome Profiles"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+            <button type="button" class="feature-dot" role="tab" data-dot-index="5" aria-selected="false" aria-label="Effortless Local Pairing"><span class="feature-dot-fill" aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="quickstart-section" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="section-eyebrow">QUICK START</p>
+          <h2 id="quickstart-title" class="section-title">
+            Up and running <span class="text-gradient">in minutes.</span>
+          </h2>
+          <p class="section-subtitle">
+            Download the Ubuntu package and Android app, connect to the same Wi-Fi, and approve pairing once.
+          </p>
+          <p class="quickstart-req">Requires Ubuntu 24.04+ GNOME and Android 7.0+</p>
+        </div>
+
+        <div class="quickstart-grid" data-reveal>
+          <article class="qs-card">
+            <div class="qs-card-head">
+              <span class="qs-icon qs-icon--blue" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.5" y="4" width="19" height="12" rx="2" />
+                  <path d="M8 20h8M12 16v4" />
+                </svg>
+              </span>
+              <div>
+                <span class="qs-kicker">UBUNTU DESKTOP</span>
+                <h3 class="qs-title">Install on Ubuntu</h3>
+              </div>
+            </div>
+            <p class="qs-desc">
+              Grab the <code>.deb</code> package from GitHub Releases and install it with one quick command.
+            </p>
+            <div class="qs-cmd">
+              <pre class="qs-code"><code id="qs-ubuntu-cmd">sudo apt install ./aexdeck_2.0.0_amd64.deb
+systemctl --user enable --now aexdeck.service</code></pre>
+              <button type="button" class="qs-copy-btn" id="qs-copy-btn" aria-label="Copy Ubuntu install commands">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+                <span>Copy</span>
+              </button>
+            </div>
+          </article>
+
+          <article class="qs-card">
+            <div class="qs-card-head">
+              <span class="qs-icon qs-icon--green" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5" y="2.5" width="14" height="19" rx="2.5" />
+                  <line x1="9.5" y1="18" x2="14.5" y2="18" />
+                </svg>
+              </span>
+              <div>
+                <span class="qs-kicker">ANDROID APP</span>
+                <h3 class="qs-title">Install on Android</h3>
+              </div>
+            </div>
+            <p class="qs-desc">
+              Download the Android APK from GitHub Releases onto your phone or tablet—no account or cloud login needed.
+            </p>
+            <a
+              class="qs-link"
+              href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
+              target="_blank"
+              rel="noopener"
+            >
+              <span>Open GitHub Releases</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14m-6-6 6 6-6 6" />
+              </svg>
+            </a>
+          </article>
+
+          <article class="qs-card">
+            <div class="qs-card-head">
+              <span class="qs-icon qs-icon--cyan" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </span>
+              <div>
+                <span class="qs-kicker">HOME WI-FI</span>
+                <h3 class="qs-title">Approve &amp; Control</h3>
+              </div>
+            </div>
+            <p class="qs-desc">
+              Connect both devices to the same Wi-Fi, open AEXDeck on Android, and click Approve when Ubuntu prompts you.
+            </p>
+            <span class="qs-meta">
+              <span class="qs-meta-dot" aria-hidden="true"></span>
+              <span>Auto-reconnects whenever you’re home</span>
+            </span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="roadmap-section" id="roadmap" aria-labelledby="roadmap-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="section-eyebrow">WHAT'S NEXT</p>
+          <h2 id="roadmap-title" class="section-title">
+            What we’re building <span class="text-gradient">next.</span>
+          </h2>
+          <p class="section-subtitle">
+            AEXDeck keeps evolving around fast, local-first Ubuntu workflows. Here is what is on the roadmap.
+          </p>
+        </div>
+
+        <div class="roadmap-grid" data-reveal>
+          <article class="roadmap-card">
+            <span class="roadmap-icon roadmap-icon--green" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="8" />
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 2v2M12 20v2M2 12h2M20 12h2" />
+              </svg>
+            </span>
+            <h3 class="roadmap-title">Quick Focus</h3>
+            <p class="roadmap-desc">
+              Jump straight to any open app or window on Ubuntu with one tap—bringing it cleanly to the front without digging through Alt+Tab or stacked monitors.
+            </p>
+          </article>
+
+          <article class="roadmap-card">
+            <span class="roadmap-icon roadmap-icon--cyan" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+              </svg>
+            </span>
+            <h3 class="roadmap-title">Extensions</h3>
+            <p class="roadmap-desc">
+              Expand your deck with modular plugins and community integrations, connecting your favorite desktop tools and workflows while staying 100% local.
+            </p>
+          </article>
+
+          <article class="roadmap-card">
+            <span class="roadmap-icon roadmap-icon--blue" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M12 4v16M3 12h9" />
+              </svg>
+            </span>
+            <h3 class="roadmap-title">Window Management</h3>
+            <p class="roadmap-desc">
+              Snap, tile, resize, switch workspaces, and move windows smoothly across multiple monitors right from your phone or tablet.
+            </p>
+          </article>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Footer -->
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-meta">
-        <strong>AEXDeck</strong> · v2.0.0 · Released under the MIT License.
+  <footer class="site-footer" id="site-footer">
+    <div class="container">
+      <div class="footer-cta" data-reveal>
+        <p class="section-eyebrow">GET AEXDECK</p>
+        <h2 class="footer-cta-title">
+          Ready to control your <span class="text-gradient">Ubuntu desktop?</span>
+        </h2>
+        <p class="footer-cta-desc">
+          Free, open-source, and 100% local on your Wi-Fi. Download the latest release for Ubuntu and Android.
+        </p>
+        <div class="footer-cta-actions">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
+            target="_blank"
+            rel="noopener"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16" />
+            </svg>
+            <span>Download</span>
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/ardinal03/aexdeck"
+            target="_blank"
+            rel="noopener"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+            </svg>
+            <span>View on GitHub</span>
+          </a>
+        </div>
       </div>
-      <div class="footer-links">
-        <a href="https://github.com/ardinal03/aexdeck" target="_blank" rel="noopener">Repository</a>
-        <a href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/ardinal03/aexdeck/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
-        <a href="https://github.com/ardinal03/aexdeck/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
-        <a href="https://github.com/ardinal03/aexdeck/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+
+      <div class="footer-bar">
+        <a href="#" class="footer-brand" aria-label="AEXDeck Home">
+          <img src="assets/favicon.svg" alt="" width="24" height="24" class="footer-brand-icon" />
+          <span class="footer-brand-name">AEXDeck</span>
+        </a>
+
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://github.com/ardinal03/aexdeck/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/ardinal03/aexdeck/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+          <a href="https://github.com/ardinal03/aexdeck/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+          <a href="https://github.com/ardinal03/aexdeck/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+        </nav>
+
+        <span class="footer-copy">v2.0.0 · Released under the MIT License.</span>
       </div>
     </div>
   </footer>
 
-  <!-- Full-Resolution Screenshot Lightbox -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="lightbox-title">
-    <div class="lightbox-top">
-      <span class="lightbox-title" id="lightbox-title">01. Dashboard</span>
-      <div class="lightbox-actions">
-        <button type="button" class="icon-btn" id="lightbox-prev" aria-label="Previous screenshot">← Prev</button>
-        <button type="button" class="icon-btn" id="lightbox-next" aria-label="Next screenshot">Next →</button>
-        <button type="button" class="icon-btn" id="lightbox-close" aria-label="Close lightbox">✕ Close</button>
-      </div>
+  <div class="floating-dock" id="floating-dock" role="region" aria-label="Quick actions" aria-hidden="true" inert>
+    <div class="dock-orientation" role="group" aria-label="Switch preview orientation">
+      <button
+        type="button"
+        class="dock-icon-btn"
+        data-focus-target="landscape"
+        aria-pressed="false"
+        aria-label="Tablet Landscape preview"
+        title="Landscape (Tablet)"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+          <line x1="6.5" y1="15.5" x2="17.5" y2="15.5" stroke-opacity="0.45" stroke-width="1.4" />
+        </svg>
+      </button>
+      <span class="dock-sep dock-sep--tight" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="dock-icon-btn is-active"
+        data-focus-target="portrait"
+        aria-pressed="true"
+        aria-label="Phone Portrait preview"
+        title="Portrait (Phone)"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5.5" y="2.5" width="13" height="19" rx="2.5" />
+          <line x1="9.5" y1="18.25" x2="14.5" y2="18.25" stroke-opacity="0.45" stroke-width="1.4" />
+        </svg>
+      </button>
     </div>
-    <div class="lightbox-img-wrap">
-      <img id="lightbox-img" src="assets/screenshots/01-dashboard.webp" alt="Full resolution screenshot" />
-    </div>
+
+    <span class="dock-sep dock-sep--orientation" aria-hidden="true"></span>
+
+    <a
+      class="dock-link"
+      href="https://github.com/ardinal03/aexdeck"
+      target="_blank"
+      rel="noopener"
+      aria-label="View AEXDeck on GitHub"
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+      </svg>
+      <span class="dock-label">GitHub</span>
+    </a>
+
+    <a
+      class="dock-download"
+      href="https://github.com/ardinal03/aexdeck/releases/tag/v2.0.0"
+      target="_blank"
+      rel="noopener"
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16" />
+      </svg>
+      <span>Download</span>
+    </a>
   </div>
+
+  <div class="viewport-bottom-fade" id="viewport-bottom-fade" aria-hidden="true"></div>
 
   <script src="app.js"></script>
 </body>
