@@ -5,6 +5,20 @@ All notable changes to **AEXDeck** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-12
+
+### Added
+- **Android FOSS Store Readiness (F-Droid / IzzyOnDroid / Obtainium):**
+  - Added complete `fastlane/metadata/android/en-US/` store metadata, release changelogs, `512×512` icon, `1024×500` feature graphic, and portrait/landscape PNG screenshots.
+  - Added 1-click **Obtainium** auto-update tracking links in `README.md` and the showcase site.
+- **Showcase Website Redesign & SEO:**
+  - Redesigned interactive landing page (`site/`) with optimized WebP screenshots, `robots.txt`, `sitemap.xml`, and Google Search Console verification support.
+  - Added a "Why AEXDeck?" comparison table and Compatibility & Roadmap section to `README.md`.
+
+### Security
+- **Android Reproducible FOSS Compliance:** Disabled Google's encrypted `DependencyInfoBlock` (`dependenciesInfo { includeInApk = false; includeInBundle = false }`) in `android/app/build.gradle.kts`.
+- **Go Toolchain & Dependency Hardening:** Required Go `>=1.26.12` in CI/release workflows and bumped `golang.org/x/net` to `v0.65.0`.
+
 ## [2.0.0] - 2026-12-10
 
 ### Breaking Changes (Clean Break Rebrand)

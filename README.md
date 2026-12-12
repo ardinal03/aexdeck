@@ -6,7 +6,7 @@
 
 **Repurpose any Android 7.0+ phone or tablet into a real-time, local-first Stream Deck–style control surface for Ubuntu 24.04+ GNOME over local Wi-Fi/LAN.**
 
-[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v2.0.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
+[![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v2.0.1-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
 [![Obtainium](https://img.shields.io/badge/Get%20it%20on-Obtainium-8B5CF6?logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/ardinal03/aexdeck)
 [![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
@@ -21,15 +21,15 @@
 
 AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no Google Play Services, no background polling storms, and zero arbitrary shell execution.
 
-## 📸 Interface Preview (`v2.0.0`)
+## 📸 Interface Preview (`v2.0.1`)
 
 <p align="center">
   <a href="https://ardinal03.github.io/aexdeck/">
-    <img src="site/assets/screenshots/01-dashboard.webp" alt="AEXDeck v2.0.0 2-Pane Dashboard & Macro Deck" width="100%" />
+    <img src="site/assets/screenshots/01-dashboard.webp" alt="AEXDeck v2.0.1 2-Pane Dashboard & Macro Deck" width="100%" />
   </a>
 </p>
 
-> 🌐 **Explore the full interactive `v2.0.0` multi-orientation showcase (all 7 screens in Landscape & Portrait):** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
+> 🌐 **Explore the full interactive `v2.0.1` multi-orientation showcase (all 7 screens in Landscape & Portrait):** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
 
 <details>
   <summary><strong>Explore all 6 additional landscape screens</strong> (Audio Studio, Display &amp; Night Light, Power &amp; Thermal, Apps, Web Links, Host Bridge)</summary>

@@ -1,0 +1,4 @@
+AEXDeck v2.0.1:
+- Disabled Google DependencyInfoBlock in release APKs for F-Droid and IzzyOnDroid compliance.
+- Added complete Fastlane store metadata, icons, and screenshots plus Obtainium auto-update support.
+- Security updates: Go >=1.26.12 in CI and golang.org/x/net v0.65.0 on the Ubuntu host daemon.
