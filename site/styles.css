@@ -1550,6 +1550,20 @@ button:focus-visible,
   background: rgba(16, 185, 129, 0.12);
 }
 
+.qs-links {
+  margin-top: auto;
+  padding-top: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 1.25rem;
+}
+
+.qs-links .qs-link {
+  margin-top: 0;
+  padding-top: 0;
+}
+
 .qs-link {
   margin-top: auto;
   padding-top: 0.5rem;

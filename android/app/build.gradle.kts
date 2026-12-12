@@ -90,6 +90,12 @@ android {
     )
   }
 
+  dependenciesInfo {
+    // Disables Google's encrypted dependency metadata block for F-Droid / IzzyOnDroid compliance.
+    includeInApk = false
+    includeInBundle = false
+  }
+
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
