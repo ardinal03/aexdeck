@@ -4,9 +4,10 @@
   <img src="site/assets/readme-banner.png" alt="AEXDeck — Local-First Control Deck for Ubuntu GNOME" width="100%" />
 </p>
 
-**Turn your Android device into a real-time, Stream Deck–style control surface for your Ubuntu GNOME desktop over local Wi-Fi/LAN.**
+**Repurpose any Android 7.0+ phone or tablet into a real-time, local-first Stream Deck–style control surface for Ubuntu 24.04+ GNOME over local Wi-Fi/LAN.**
 
 [![Website](https://img.shields.io/badge/Website-Live%20Showcase%20v2.0.0-4F8CFF?logo=googlechrome&logoColor=white)](https://ardinal03.github.io/aexdeck/)
+[![Obtainium](https://img.shields.io/badge/Get%20it%20on-Obtainium-8B5CF6?logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/ardinal03/aexdeck)
 [![Go](https://img.shields.io/badge/Host-Go%201.26%20%2B%20GTK3-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Android](https://img.shields.io/badge/Client-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Ubuntu](https://img.shields.io/badge/Desktop-Ubuntu%2024.04%2B%20GNOME%20(Wayland%20%2F%20X11)-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
@@ -18,7 +19,7 @@
 
 ---
 
-AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no background polling storms, and zero arbitrary shell execution.
+AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppIndicator tray & native Linux D-Bus/PipeWire integrations) with a sleek dark-themed **Android Jetpack Compose client**. Everything runs **100% locally on your LAN**—no cloud accounts, no Google Play Services, no background polling storms, and zero arbitrary shell execution.
 
 ## 📸 Interface Preview (`v2.0.0`)
 
@@ -75,6 +76,19 @@ AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppI
     </tr>
   </table>
 </details>
+
+## ⚡ Why AEXDeck?
+
+Already using **GSConnect / KDE Connect**? It is great for SMS, clipboard sync, and file sharing—while **AEXDeck** is purpose-built as a dedicated, real-time **desktop control deck** for Ubuntu GNOME:
+
+| Capability | AEXDeck | GSConnect / KDE Connect | Deckboard / Touch Portal | Elgato Stream Deck |
+|---|---|---|---|---|
+| **Primary UX** | Dedicated landscape & portrait control deck | General phone ↔ PC notifications & files | Generic macro grid | Dedicated USB hardware |
+| **Native Ubuntu GNOME** | PipeWire per-app mixer, Mutter/DDC/CI + gamma, Night Light, GNOME Quick Settings mic sync, `hwmon` fan, XDG app icons | Basic media & volume | Custom scripts / hotkeys | Limited Linux support (3rd-party) |
+| **Security & Privacy** | 100% local LAN, mutual Ed25519 TLS, strict action allowlist (zero arbitrary shell exec) | Local LAN (KDE Connect TLS) | Proprietary / cloud-optional | Proprietary desktop app |
+| **Hardware & License** | MIT Open Source · Any Android 7.0+ phone/tablet · Zero Google Play Services | GPL Open Source | Freemium / Closed Source | ~$150+ hardware |
+
+---
 
 ## ✨ Key Features
 
@@ -141,17 +155,18 @@ flowchart LR
 
 ## 📦 Installation (GitHub Releases — Recommended)
 
-Pre-built **Ubuntu 24.04 LTS+ (`.deb`)** packages and **Android (`.apk`)** binaries are published on the [GitHub Releases](https://github.com/ardinal03/aexdeck/releases) page with `SHA256SUMS.txt`.
+Pre-built **Ubuntu 24.04 LTS+ (`.deb`, `amd64`)** packages and **Android (`.apk`)** binaries are published on [GitHub Releases](https://github.com/ardinal03/aexdeck/releases/latest) with `SHA256SUMS.txt`. Compatible with **Ubuntu 24.04+ GNOME** and Debian-based GNOME desktops.
 
 ### 1. Install the Ubuntu Host (`.deb`)
 ```bash
+# Download the latest .deb from GitHub Releases, then install:
 sudo apt install ./aexdeck_<version>_amd64.deb
 
 # Start & enable automatic startup with your GNOME session (systemd --user)
 systemctl --user daemon-reload
 systemctl --user enable --now aexdeck.service
 
-# Verify prerequisites, permissions, and ports
+# Verify prerequisites, permissions, and LAN ports
 aexdeck doctor
 ```
 
@@ -167,8 +182,14 @@ sudo /usr/share/aexdeck/scripts/setup-bluez-battery.sh
 sudo /usr/share/aexdeck/scripts/setup-fan-control.sh
 ```
 
-### 2. Install the Android Client (`.apk`)
-Download `aexdeck-android-v<version>.apk` from Releases, install on Android 7.0+ (API 24+), connect both devices to the same Wi-Fi/LAN, and approve the pairing dialog on Ubuntu.
+### 2. Install the Android Client (FOSS · Zero Google Play Services)
+Requires **Android 7.0+ (API 24+)** on the same Wi-Fi/LAN as your Ubuntu desktop:
+
+- **Option A — Obtainium (Recommended for automatic updates):**  
+  [![Get it on Obtainium](https://img.shields.io/badge/Get%20it%20on-Obtainium-8B5CF6?logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/ardinal03/aexdeck)  
+  *(Standard `fastlane/metadata/android/en-US/` store metadata is also included for IzzyOnDroid / F-Droid packaging.)*
+- **Option B — Direct APK:**  
+  Download `aexdeck-android-v<version>.apk` from [GitHub Releases](https://github.com/ardinal03/aexdeck/releases/latest) (optionally verify with `SHA256SUMS.txt`), install it, and approve the pairing dialog on Ubuntu.
 
 ---
 
@@ -277,6 +298,18 @@ journalctl --user -u aexdeck.service -n 50 --no-pager
 
 ---
 
+## 🗺️ Compatibility & Roadmap
+
+- **Supported Today:** Ubuntu 24.04 LTS+ GNOME (Wayland & X11) and compatible Debian-based GNOME desktops (`amd64`), paired with any Android 7.0+ phone or tablet.
+- **On the Roadmap:**
+  - **Quick Focus & Window Management** (jump to open windows, snap/tile, switch workspaces)
+  - **Modular Local Extensions** for developer & desktop workflows
+  - **Distribution & Packaging:** IzzyOnDroid / F-Droid repository listing, signed APT repository, `arm64` `.deb` builds, and Fedora / Arch GNOME packaging
+
+Have a feature request or want support for another Linux desktop? Join [GitHub Discussions](https://github.com/ardinal03/aexdeck/discussions).
+
+---
+
 ## 📚 Documentation
 
 See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -291,12 +324,6 @@ See also [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [CONTRIBU
 | [docs/apps-and-web-links.md](docs/apps-and-web-links.md) | Hybrid XDG Application Launcher, native icon rasterization/caching, Macro Deck pinning, and Web Links / Chrome Profiles |
 | [docs/android-ui-system.md](docs/android-ui-system.md) | Android architecture (Hilt, Room v3, Keystore AES-GCM, Android 14/15 FGS, Diagnostics) and Compose UI Design System |
 | [docs/audit-workflow.md](docs/audit-workflow.md) | Repeatable 5-phase full-stack security & reliability audit playbook, grep patterns, and verification gates |
-
----
-
-## 🙏 Acknowledgments
-
-Developed and hardened through full-stack architecture, security audit, and cross-platform engineering collaboration with **Google Antigravity**.
 
 ---
 

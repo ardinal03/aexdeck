@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ardinal03.github.io/aexdeck/sitemap.xml
