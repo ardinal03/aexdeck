@@ -1,0 +1,15 @@
+Repurpose any Android 7.0+ phone or tablet into a real-time, local-first Stream Deck-style control surface for Ubuntu 24.04+ (and Debian-based) GNOME desktops over local Wi-Fi or LAN.
+
+AEXDeck runs 100% locally with zero cloud accounts, zero telemetry, zero Google Play Services, and zero arbitrary shell execution. All traffic uses TLS 1.2+ with mutual Ed25519 key-pinning and single-use challenge nonces.
+
+Key Features:
+- Audio Studio & Per-App PipeWire Mixer: control master volume, 1-tap mic mute (synced with GNOME Quick Settings) with live mic-in-use indicator, output/mic device switching, mic gain, and per-app volume, mute, and routing.
+- Multi-Monitor Display & Night Light: adjust built-in panel brightness via Mutter D-Bus and external monitors via DDC/CI (with automatic Mutter gamma fallback), Link/Sync All sliders, and toggle GNOME Night Light + color temperature.
+- Power, Thermal & Fan Control: switch Ubuntu Power Profiles (Power Saver, Balanced, Performance), toggle Fan Auto / Max Boost with live RPM and CPU/GPU temperatures, and trigger confirmed Suspend, Restart, or Shutdown.
+- Native MPRIS2 Media Control: Play/Pause, Next/Previous, +/-10s seek, multi-player switcher, and live album artwork across Spotify, browsers, and VLC.
+- Hybrid XDG App Launcher & Macro Deck: browse desktop apps with native Ubuntu icons, pin favorites to a drag-reorderable Macro Deck, and launch safely via gio launch.
+- Web Links & Chrome Profiles: manage a persistent grid of favorite links and open URLs directly in specific Google Chrome profiles (New Tab, New Window, Incognito, or App Window).
+- Battery & Peripheral Monitor: live UPower + BlueZ battery status for laptop, headsets, HID devices, and Samsung Galaxy Buds (Left, Right, Case).
+
+Requirement:
+Pairs over LAN with the open-source AEXDeck host daemon (aexdeck .deb package) running on Ubuntu 24.04+ GNOME.

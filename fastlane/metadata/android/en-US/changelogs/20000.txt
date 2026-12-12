@@ -1,0 +1,4 @@
+AEXDeck v2.0.0:
+- Full rebrand to AEXDeck (com.aexdeck.client) with aexdeck-1 protocol and minimalist 2x2 tile icon.
+- Hardened Audio Studio, MPRIS2 Media, Multi-Monitor Display & Night Light, Notifications, Power/Fan/Thermal, System Resources, Batteries, App Launcher, Web Links, and Pairing lifecycle.
+- Mutual Ed25519 TLS transport with zero cloud dependencies.
