@@ -1,0 +1,179 @@
+# Quick Focus (`aexdeck-1`) — Research & Implementation Plan
+
+> **Status:** `Draft / Ready for Architecture Review & Debate`  
+> **Target:** Ubuntu 24.04–26.04 LTS+ (GNOME Shell 46–50, Wayland-first) + Android Client (`com.aexdeck.client`)
+
+---
+
+## 1. Context & Roadmap Alignment
+
+From the public roadmap in [`site/index.html`](../site/index.html) (`WHAT'S NEXT`):
+
+> **Quick Focus:** *Jump straight to any open app or window on Ubuntu with one tap—bringing it cleanly to the front without digging through Alt+Tab or stacked monitors.*
+
+Quick Focus also serves as the architectural foundation for Roadmap #3 (**Window Management**: *snap, tile, resize, switch workspaces, and move windows smoothly across multiple monitors*). Designing the GNOME Shell window bridge cleanly once avoids throwaway workhips later.
+
+---
+
+## 2. Empirical Research Findings (Ubuntu 26.04.1 LTS · GNOME Shell 50.1 · Wayland)
+
+Live probes executed on this host (`Ubuntu 26.04.1 LTS`, `GNOME Shell 50.1`, `XDG_SESSION_TYPE=wayland`):
+
+1. **`org.gnome.Shell.Introspect` is blocked and read-only:**
+   - Calling `GetRunningApplications` and `GetWindows` over Session D-Bus returns:
+     `GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: GetWindows is not allowed`
+   - Even when permitted, `Introspect` exposes zero window-activation/focus methods.
+2. **`org.gnome.Shell` exposes no public window-focus D-Bus API on Wayland:**
+   - `org.gnome.Shell.Eval` is disabled by default for security and is unacceptable for production AEXDeck invariants.
+   - X11 tools (`wmctrl` / `xdotool`) cannot list or focus native Wayland surfaces.
+3. **Single ESM extension spans Ubuntu 24.04 LTS → 26.04 LTS:**
+   - Inspecting `/usr/share/gnome-shell/extensions/ubuntu-dock@ubuntu.com/metadata.json` confirms GNOME Shell 45–50 share the modern ESM extension model (`shell-version: ["45", "46", "47", "48", "49", "50"]`).
+
+### Architecture Options & Trade-offs
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| **A. Bundled AEXDeck GNOME Shell Extension** (`aexdeck-bridge@aexdeck.dev`, local Session D-Bus) | Event-driven (`WindowsChanged` signal, zero polling), native `Main.activateWindow()` without `"<App> is ready"` banner, works on Wayland + X11 GNOME, reusable for Window Management | First-time Wayland install requires **log out → log in** for `gnome-shell` to discover a newly added extension | **Recommended** |
+| **B. Bundled Extension + X11 EWMH fallback** | Works on X11 without enabling extension | Extra X11/CGO or `wmctrl` dependency for a legacy session type | Defer unless requested |
+| **C. Third-party extension** (e.g., *Window Calls*) | No JS code in AEXDeck | External dependency outside `.deb`, unpinned D-Bus API, polling required | Rejected |
+| **D. Extension-less (`app_launch` / `gio launch` only)** | Zero extension setup | Cannot list individual windows, cannot switch between multiple windows of same app, triggers `"<App> is ready"` steal-prevention | Rejected |
+
+---
+
+## 3. Proposed Technical Design
+
+```
+Android Client (QuickFocusScreen + Dashboard Pill + Smart Pinned Apps)
+       │  TLS aexdeck-1 (push: windows_state | RPC: windows_get, window_focus, app_launch)
+       ▼
+Ubuntu Host Daemon (Go: WindowsController + AppsController + DisplayController)
+       │  Session D-Bus: com.aexdeck.WindowBridge (event-driven, zero polling)
+       ▼
+Bundled GNOME Shell Extension (aexdeck-bridge@aexdeck.dev · GNOME 45–50)
+       └─ Meta.Window / Shell.WindowTracker / Main.activateWindow()
+```
+
+### A. Bundled GNOME Shell Extension (`packaging/gnome-shell-extension/aexdeck-bridge@aexdeck.dev/`)
+
+- **`metadata.json`:** `uuid: "aexdeck-bridge@aexdeck.dev"`, `shell-version: ["45", "46", "47", "48", "49", "50"]`.
+- **`extension.js`** (~150 lines ESM JS, zero external dependencies, zero `eval`/subprocesses):
+  - Exports Session D-Bus object `/com/aexdeck/WindowBridge` on `com.aexdeck.WindowBridge`:
+    - `GetVersion() -> (s)` — returns `"1"`.
+    - `ListWindows() -> (s json)` — returns normal user windows (`Meta.WindowType.NORMAL`, `!win.is_skip_taskbar()`, excluding `aexdeck`), including `id`, `title`, `wm_class`, `app_id`, `app_name`, `pid`, `workspace_index`, `workspace_count`, `monitor_index`, `focused`, `minimized`, `demands_attention`, `user_time`.
+    - `FocusWindow(u windowId) -> (b ok, s err)` — exact ID lookup, `unminimize()` if minimized, `workspace.activate(now)` if on another workspace, then `Main.activateWindow(win, global.get_current_time())`.
+    - Signal `WindowsChanged()` — debounced `80ms` on `window-created`, `unmanaged`, `notify::focus-window`, `notify::title`, `notify::minimized`, `workspace-changed`, `active-workspace-changed`, `window-entered-monitor`.
+- **Packaging, Setup & Doctor:**
+  - `scripts/package.sh`: installs extension under `/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/` and setup script under `/usr/share/aexdeck/scripts/setup-quick-focus.sh`.
+  - `scripts/setup-quick-focus.sh`: idempotent user helper (symlinks/installs for dev if needed and runs `gnome-extensions enable aexdeck-bridge@aexdeck.dev`).
+  - `cmd/aexdeck/doctor.go`: adds `[OK/WARN] Quick Focus Bridge` probing `com.aexdeck.WindowBridge` over Session D-Bus.
+
+### B. `aexdeck-1` Wire Protocol Lockstep
+
+Following [`.agents/skills/aexdeck-protocol-feature/SKILL.md`](../.agents/skills/aexdeck-protocol-feature/SKILL.md):
+
+- **Host-pushed state message:** `type: "windows_state"`
+  ```json
+  {
+    "available": true,
+    "setup_required": false,
+    "setup_hint": "",
+    "bridge_version": "1",
+    "active_workspace": 0,
+    "workspace_count": 2,
+    "focused_window_id": "1048576",
+    "windows": [
+      {
+        "id": "1048576",
+        "title": "AEXDeck — Visual Studio Code",
+        "app_name": "Visual Studio Code",
+        "desktop_id": "code.desktop",
+        "icon_id": "a1b2c3d4e5f60718",
+        "workspace_index": 0,
+        "monitor_index": 0,
+        "monitor_name": "DP-1",
+        "focused": true,
+        "minimized": false,
+        "demands_attention": false
+      }
+    ]
+  }
+  ```
+- **Allowlisted macro actions (`internal/service/macro.go`):**
+  - `windows_get` — returns current `WindowsStatePayload`.
+  - `window_focus` (`{"window_id": "1048576"}`) — validates `uint64 > 0` and active-window membership, invokes `FocusWindow`, returns refreshed `WindowsStatePayload`.
+- **Lockstep artifacts:**
+  1. `internal/transport/protocol.go`
+  2. `android/app/src/main/java/com/aexdeck/client/data/protocol/AexDeckProtocol.kt`
+  3. `testdata/protocol_golden/fixtures.json`
+  4. `internal/transport/contract_test.go` + `ProtocolContractTest.kt`
+  5. `docs/android-server-protocol.md`
+
+### C. Ubuntu Host Service (`internal/service/windows.go`, `windows_dbus.go`, `windows_test.go`)
+
+- **`WindowBackend` interface + `DBusWindowBackend`:**
+  - Dedicated `dbus.ConnectSessionBus()` for RPC calls + private Session D-Bus listener watching `WindowsChanged` and `NameOwnerChanged` for `com.aexdeck.WindowBridge` (auto-recovers if the user enables/disables the extension without restarting `aexdeck`).
+- **Enrichment & Sanitization:**
+  - Enriches `desktop_id -> icon_id` via `AppsController` (reusing existing icon LRU + PNG rasterizer) and `monitor_index -> monitor_name` via `DisplayController`.
+  - Sanitizes window titles (`<= 160` runes, strips control chars) and caps window list at `64` entries.
+  - Degrades cleanly when the bridge is missing/disabled: `available = false`, `setup_required = true`, `setup_hint` with actionable command.
+- **Smart Pinned Apps (`internal/service/macro.go` `app_launch`):**
+  - When `WindowsController` is active and the tapped `desktop_id` already has open windows, focuses the running window instead of spawning a duplicate instance; falls back to `AppsController.LaunchApp` when 0 windows are open or the bridge is inactive.
+- **Lifecycle (`internal/service/background.go`):**
+  - Starts `WindowsController` watcher in `Start()`, pushes initial `windows_state` in `OnSessionStart`, broadcasts diffs on `WindowsChanged`.
+
+### D. Android Client Architecture
+
+- **Data & Domain:**
+  - `DesktopWindow` & `WindowsState` in `Models.kt`.
+  - `AexDeckTlsClient`: `_windowsState: StateFlow<WindowsState>`, decodes `TYPE_WINDOWS_STATE`, resets on disconnect/reconnect.
+  - `WindowsRepository` + `WindowsUseCases` (`ObserveWindowsStateUseCase`, `RefreshWindowsUseCase`, `FocusWindowUseCase`), bound in `AppModule.kt`.
+  - Reuses `AppsRepository.getAppIconBytes(iconId)` + `AppIconBitmapCache` (zero new icon RPCs).
+- **Navigation (`AexDeckNavHost.kt`):**
+  - Add `@Serializable data object QuickFocusRoute` and include it in the `onSessionScreen` disconnect auto-return guard.
+- **Dashboard Entry & Dedicated Screen:**
+  - **Dashboard (`DashboardScreen.kt`):** Compact live Quick Focus pill showing the currently focused app/window + active window count (or `"Setup"` badge when `setupRequired`), 1-tap to `QuickFocusRoute`.
+  - **`QuickFocusScreen.kt` & `QuickFocusViewModel.kt`** (adhering to [`docs/android-ui-system.md`](android-ui-system.md)):
+    - `aexDeckAmbientBackdrop`, `AexDeckScrollbarOverlay`, `AexDeckFloatingBannerHost`, unified top bar (`headlineSmall` + `38.dp` squircle buttons).
+    - Search bar (`aexDeckGlassSurface`) + filter chips (**All**, **Workspace** when `workspaceCount > 1`, **Monitor** when multi-monitor).
+    - Portrait `LazyColumn` / wide landscape 2-col `LazyVerticalGrid` (`maxWidth > maxHeight && windowWidthSizeClass != WindowWidthSizeClass.Compact`).
+    - Window cards: native Ubuntu app icon, emerald highlight for `focused`, subtitle `App · Monitor · WS`, `Minimized` / `Attention` badges, 1-tap focus with in-flight job guard + disconnect cancellation.
+    - `Setup Required` card (mirroring Fan Boost UX in `PowerScreen`) with copyable setup command and Retry action.
+
+---
+
+## 4. Security & Reliability Invariants
+
+1. **Zero arbitrary shell execution / zero `eval`:** Extension exposes fixed D-Bus methods only; Go host never executes shell strings.
+2. **Local Session D-Bus boundary:** `com.aexdeck.WindowBridge` is bound exclusively to the user's Session D-Bus; remote Android clients can only invoke allowlisted `windows_get` / `window_focus` over mutually-authenticated Ed25519 TLS.
+3. **Strict ID & payload bounds:** `window_id` parsed as `uint64 > 0` and checked against current snapshot; titles sanitized and capped at `160` runes; list capped at `64` windows; `aexdeck` itself excluded.
+4. **Zero background polling:** Pure signal-driven updates (`WindowsChanged` + `NameOwnerChanged`).
+5. **Graceful degradation:** Missing/disabled extension never breaks existing Dashboard/Apps features and surfaces clear `setup_required` guidance.
+
+---
+
+## 5. Phased Delivery & Verification Checklist
+
+1. **Phase 1 — GNOME Shell Extension & Live Probe:** Implement `aexdeck-bridge@aexdeck.dev` + `scripts/setup-quick-focus.sh`; verify `GetVersion`, `ListWindows`, `FocusWindow`, and `WindowsChanged` via `gdbus` on GNOME 50.1 Wayland.
+2. **Phase 2 — Protocol Lockstep (`aexdeck-1`):** Update Go/Kotlin DTOs, golden fixtures, contract tests, and `docs/android-server-protocol.md`; run `./.agents/skills/aexdeck-protocol-feature/scripts/verify-protocol-lockstep.sh`.
+3. **Phase 3 — Host Go Controller, Smart `app_launch`, `doctor`, `.deb`:** Run `./scripts/golangci-lint.sh`, `go vet ./...`, `go test -race -cover ./...`, `./scripts/build.sh`.
+4. **Phase 4 — Android Client (`QuickFocusScreen`, Dashboard Pill, Tests):** Run `./scripts/detekt.sh`, `cd android && ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon`.
+5. **Phase 5 — Live E2E & Docs/Site Update:** Cross-monitor/workspace test on physical Android devices; update domain docs and `site/index.html` roadmap status on release.
+
+---
+
+## 6. Open Questions / Debate Points
+
+1. **Multi-window Pinned App behavior (`>= 2` open windows for the same `desktop_id`):**
+   - *Option A:* Focus most-recently-used (MRU) window (preferring non-focused window if already focused).
+   - *Option B:* Open a quick disambiguation bottom sheet listing only that app's windows.
+   - *Option C:* Keep `app_launch` strictly launching a new instance, and reserve window switching for `QuickFocusScreen`.
+2. **Dashboard entry surface:**
+   - *Option A (Proposed):* Compact live Quick Focus pill on Dashboard → `QuickFocusScreen`.
+   - *Option B:* Live horizontal "Open Windows" taskbar strip directly on Dashboard.
+   - *Option C:* Bottom sheet overlay instead of a full `QuickFocusScreen`.
+3. **v1 action scope:**
+   - Keep v1 strictly **Focus-only** (plus unminimize/workspace switch), or include lightweight **Minimize / Close** buttons on window rows now vs deferring to *Window Management*?
+4. **First-time Wayland onboarding:**
+   - Is requiring a one-time **log out → log in** after `.deb` install / `setup-quick-focus.sh` acceptable, or should we also add a zero-setup X11 fallback?
+5. **State push cadence:**
+   - Push `windows_state` continuously on every `WindowsChanged` (needed for live Dashboard pill & Smart Pinned Apps), or only fetch on-demand when `QuickFocusScreen` is open?
