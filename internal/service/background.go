@@ -45,10 +45,11 @@ type Background struct {
 	appsCtrl     *AppsController
 	audioCtrl    *AudioController
 	webCtrl      *WebController
-	powerCtrl    *PowerController
-	notifCtrl    *NotificationController
-	closers      []io.Closer
-	cancelBg     context.CancelFunc
+	powerCtrl       *PowerController
+	notifCtrl       *NotificationController
+	connectNotifier *HostConnectionNotifier
+	closers         []io.Closer
+	cancelBg        context.CancelFunc
 }
 
 const certRenewalLeadTime = 30 * 24 * time.Hour
@@ -307,6 +308,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 			}
 		},
 	)
+	b.connectNotifier = NewHostConnectionNotifier()
 	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
 
 	// 3. Initialize Connection Manager
@@ -321,7 +323,6 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 						if err := b.connManager.ApprovePairing(deviceID); err != nil {
 							log.Printf("ApprovePairing failed for %s: %v", deviceID, err)
 						}
-						desktop.OpenCurrent()
 					}(pending.DeviceID)
 				},
 				func() {
@@ -339,7 +340,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		OnSessionStart: func(sess *connmanager.Session) {
 			log.Printf("Device connected: %q (%s) via %s", truncateForLog(sess.DeviceName, 128), shortID(sess.DeviceID, 8), sess.ActiveTransport)
 			desktop.RefreshCurrent()
-			desktop.OpenCurrent()
+			go b.connectNotifier.NotifyConnected(bgCtx, sess.DeviceID, sess.DeviceName, string(sess.ActiveTransport))
 			go func(deviceID string) {
 				syncCtx, cancel := context.WithTimeout(bgCtx, volumeCmdTimeout)
 				defer cancel()
@@ -380,7 +381,6 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", shortID(deviceID, 8))
 			desktop.RefreshCurrent()
-			desktop.OpenCurrent()
 		},
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%q, macroID=%q", shortID(deviceID, 8), truncateForLog(cmd.Action, 64), truncateForLog(cmd.MacroID, 64))

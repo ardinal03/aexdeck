@@ -315,3 +315,69 @@ func TestGSettingsDNDCheckerCachesFallbackOnError(t *testing.T) {
 		t.Fatalf("expected error fallback to be cached for TTL (1 query), got %d", calls)
 	}
 }
+
+func TestFormatDeviceConnectedNotification(t *testing.T) {
+	summary, body := formatDeviceConnectedNotification("samsung SM-S938B", "wifi")
+	if summary != "Device Connected" || body != "samsung SM-S938B connected via Wi-Fi" {
+		t.Fatalf("unexpected wifi notification: %q / %q", summary, body)
+	}
+
+	_, lanBody := formatDeviceConnectedNotification("Pixel 9", "lan")
+	if lanBody != "Pixel 9 connected via LAN" {
+		t.Fatalf("unexpected lan body: %q", lanBody)
+	}
+
+	_, unknownBody := formatDeviceConnectedNotification("Tablet", "other")
+	if unknownBody != "Tablet connected" {
+		t.Fatalf("unexpected unknown transport body: %q", unknownBody)
+	}
+
+	_, fallbackBody := formatDeviceConnectedNotification("   \x00  ", "")
+	if fallbackBody != "Device connected" {
+		t.Fatalf("unexpected fallback body: %q", fallbackBody)
+	}
+
+	_, escapedBody := formatDeviceConnectedNotification("Bob & <b>Alice</b>\nTab", "wifi")
+	if escapedBody != "Bob &amp; Alice Tab connected via Wi-Fi" {
+		t.Fatalf("unexpected escaped body: %q", escapedBody)
+	}
+}
+
+func TestHostConnectionNotifierReplacesPerDeviceAndSelfLoopSafe(t *testing.T) {
+	type call struct {
+		replacesID uint32
+		summary    string
+		body       string
+	}
+	var calls []call
+	notifier := &HostConnectionNotifier{
+		replacesByDevice: make(map[string]uint32),
+		sendFn: func(_ context.Context, replacesID uint32, summary, body string) (uint32, error) {
+			calls = append(calls, call{replacesID: replacesID, summary: summary, body: body})
+			if len(calls) == 1 {
+				return 42, nil
+			}
+			return 43, nil
+		},
+	}
+
+	notifier.NotifyConnected(context.Background(), "dev-1", "samsung SM-S938B", "wifi")
+	notifier.NotifyConnected(context.Background(), "dev-1", "samsung SM-S938B", "wifi")
+	notifier.NotifyConnected(context.Background(), "dev-2", "HUAWEI DBR-W19", "lan")
+
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(calls))
+	}
+	if calls[0].replacesID != 0 {
+		t.Fatalf("expected first dev-1 replacesID=0, got %d", calls[0].replacesID)
+	}
+	if calls[1].replacesID != 42 {
+		t.Fatalf("expected reconnect dev-1 replacesID=42, got %d", calls[1].replacesID)
+	}
+	if calls[2].replacesID != 0 {
+		t.Fatalf("expected first dev-2 replacesID=0, got %d", calls[2].replacesID)
+	}
+	if !isSelfLoopNotification("AEXDeck", "aexdeck") {
+		t.Fatalf("expected AEXDeck/aexdeck notification to be filtered as self-loop")
+	}
+}
