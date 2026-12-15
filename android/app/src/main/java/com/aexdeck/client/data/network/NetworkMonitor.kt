@@ -31,7 +31,8 @@ class NetworkMonitor @Inject constructor(
   private val localNetworkSeq = ConcurrentHashMap<Network, Long>()
   private val localNetworkIps = ConcurrentHashMap<Network, String>()
   private val seqGenerator = AtomicLong(0L)
-  private var lastEffectiveSignature: String = ""
+  private var lastEffectiveNetworkKey: String = ""
+  private var lastEffectiveIpSignature: String = ""
 
   private val _isLocalNetworkAvailable = MutableStateFlow(checkCurrentLocalNetwork())
   val isLocalNetworkAvailable: StateFlow<Boolean> = _isLocalNetworkAvailable.asStateFlow()
@@ -138,22 +139,45 @@ class NetworkMonitor @Inject constructor(
     }
   }
 
+  private fun networkIdentityKey(network: Network): String {
+    val handle = runCatching { network.networkHandle }.getOrDefault(0L)
+    if (handle != 0L) {
+      return "h:$handle"
+    }
+    return "id:${network.hashCode()}"
+  }
+
   private fun reconcileEffectiveNetworkLocked() {
     val available = localNetworks.isNotEmpty()
     publishAvailability(available)
 
     val effective = getActiveLocalNetwork()
     if (effective == null) {
-      lastEffectiveSignature = ""
+      lastEffectiveNetworkKey = ""
+      lastEffectiveIpSignature = ""
       return
     }
-    val ipSig = localNetworkIps[effective].orEmpty()
-    val nextSignature = "${System.identityHashCode(effective)}|$ipSig"
-    if (nextSignature != lastEffectiveSignature) {
-      val prev = lastEffectiveSignature
-      lastEffectiveSignature = nextSignature
-      Timber.d("Effective local network changed (%s -> %s)", prev, nextSignature)
+    val nextNetworkKey = networkIdentityKey(effective)
+    val nextIpSig = localNetworkIps[effective].orEmpty()
+    val networkSwitched = nextNetworkKey != lastEffectiveNetworkKey
+    val ipChanged = !networkSwitched &&
+      nextIpSig.isNotEmpty() &&
+      lastEffectiveIpSignature.isNotEmpty() &&
+      nextIpSig != lastEffectiveIpSignature
+
+    if (networkSwitched) {
+      val prev = "$lastEffectiveNetworkKey|$lastEffectiveIpSignature"
+      lastEffectiveNetworkKey = nextNetworkKey
+      lastEffectiveIpSignature = nextIpSig
+      Timber.d("Effective local network changed (%s -> %s|%s)", prev, nextNetworkKey, nextIpSig)
       _networkEpoch.update { it + 1L }
+    } else if (ipChanged) {
+      val prevIp = lastEffectiveIpSignature
+      lastEffectiveIpSignature = nextIpSig
+      Timber.d("Effective local network IP changed (%s: %s -> %s)", nextNetworkKey, prevIp, nextIpSig)
+      _networkEpoch.update { it + 1L }
+    } else if (nextIpSig.isNotEmpty() && lastEffectiveIpSignature.isEmpty()) {
+      lastEffectiveIpSignature = nextIpSig
     }
   }
 
