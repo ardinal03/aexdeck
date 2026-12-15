@@ -1,6 +1,6 @@
 # Quick Focus (`aexdeck-1`) — Research & Implementation Plan
 
-> **Status:** `Draft / Ready for Architecture Review & Debate`  
+> **Status:** `Approved Design (Ready for Implementation)`  
 > **Target:** Ubuntu 24.04–26.04 LTS+ (GNOME Shell 46–50, Wayland-first) + Android Client (`com.aexdeck.client`)
 
 ---
@@ -61,7 +61,7 @@ Bundled GNOME Shell Extension (aexdeck-bridge@aexdeck.dev · GNOME 45–50)
     - `GetVersion() -> (s)` — returns `"1"`.
     - `ListWindows() -> (s json)` — returns normal user windows (`Meta.WindowType.NORMAL`, `!win.is_skip_taskbar()`, excluding `aexdeck`), including `id`, `title`, `wm_class`, `app_id`, `app_name`, `pid`, `workspace_index`, `workspace_count`, `monitor_index`, `focused`, `minimized`, `demands_attention`, `user_time`.
     - `FocusWindow(u windowId) -> (b ok, s err)` — exact ID lookup, `unminimize()` if minimized, `workspace.activate(now)` if on another workspace, then `Main.activateWindow(win, global.get_current_time())`.
-    - Signal `WindowsChanged()` — debounced `80ms` on `window-created`, `unmanaged`, `notify::focus-window`, `notify::title`, `notify::minimized`, `workspace-changed`, `active-workspace-changed`, `window-entered-monitor`.
+    - Signal `WindowsChanged()` — `80ms` debounce for structural events (`window-created`, `unmanaged`, `notify::focus-window`, `notify::minimized`, `workspace-changed`, `active-workspace-changed`, `window-entered-monitor`), plus a `400ms` throttle for title-only updates (`notify::title`) to avoid spamming `windows_state` when switching browser tabs.
 - **Packaging, Setup & Doctor:**
   - `scripts/package.sh`: installs extension under `/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/` and setup script under `/usr/share/aexdeck/scripts/setup-quick-focus.sh`.
   - `scripts/setup-quick-focus.sh`: idempotent user helper (symlinks/installs for dev if needed and runs `gnome-extensions enable aexdeck-bridge@aexdeck.dev`).
@@ -116,8 +116,8 @@ Following [`.agents/skills/aexdeck-protocol-feature/SKILL.md`](../.agents/skills
   - Enriches `desktop_id -> icon_id` via `AppsController` (reusing existing icon LRU + PNG rasterizer) and `monitor_index -> monitor_name` via `DisplayController`.
   - Sanitizes window titles (`<= 160` runes, strips control chars) and caps window list at `64` entries.
   - Degrades cleanly when the bridge is missing/disabled: `available = false`, `setup_required = true`, `setup_hint` with actionable command.
-- **Smart Pinned Apps (`internal/service/macro.go` `app_launch`):**
-  - When `WindowsController` is active and the tapped `desktop_id` already has open windows, focuses the running window instead of spawning a duplicate instance; falls back to `AppsController.LaunchApp` when 0 windows are open or the bridge is inactive.
+- **Pure Host `app_launch` (`internal/service/macro.go`):**
+  - `app_launch` remains **100% pure / as-is** (always launches via `AppsController.LaunchApp` with zero hidden focus side effects). Window focusing goes strictly through `window_focus`, while Smart Pinned Apps routing lives on the Android client.
 - **Lifecycle (`internal/service/background.go`):**
   - Starts `WindowsController` watcher in `Start()`, pushes initial `windows_state` in `OnSessionStart`, broadcasts diffs on `WindowsChanged`.
 
@@ -130,9 +130,14 @@ Following [`.agents/skills/aexdeck-protocol-feature/SKILL.md`](../.agents/skills
   - Reuses `AppsRepository.getAppIconBytes(iconId)` + `AppIconBitmapCache` (zero new icon RPCs).
 - **Navigation (`AexDeckNavHost.kt`):**
   - Add `@Serializable data object QuickFocusRoute` and include it in the `onSessionScreen` disconnect auto-return guard.
-- **Dashboard Entry & Dedicated Screen:**
-  - **Dashboard (`DashboardScreen.kt`):** Compact live Quick Focus pill showing the currently focused app/window + active window count (or `"Setup"` badge when `setupRequired`), 1-tap to `QuickFocusRoute`.
-  - **`QuickFocusScreen.kt` & `QuickFocusViewModel.kt`** (adhering to [`docs/android-ui-system.md`](android-ui-system.md)):
+- **Dashboard Entry, Smart Pinned Apps (Option C) & Dedicated Screen:**
+  - **Dashboard (`DashboardScreen.kt` & `DashboardViewModel.kt`):**
+    - Compact live Quick Focus pill showing the currently focused app/window + active window count (or `"Setup"` badge when `setupRequired`), 1-tap to `QuickFocusRoute`.
+    - **Smart Pinned Apps (Option C):** `CompactPinnedAppTile` displays a subtle Ubuntu-Dock-style running indicator (`0` dot = not running, `1` dot = 1 window, `2+` dot / mini count badge = multi-window):
+      - `0` matching windows (or `!windowsState.available`) → tap invokes `app_launch` (*as is*).
+      - `1` matching window → immediate 1-tap `window_focus(id)`.
+      - `>= 2` matching windows → opens an **App Windows mini bottom-sheet picker** listing only that app's open windows (title, monitor, workspace, `Focused` / `Minimized` status) + an **`Open New Window`** button calling `app_launch`.
+  - **`QuickFocusScreen.kt` & `QuickFocusViewModel.kt`** (strictly **focus-only** in v1; Minimize/Close/Snap/Tile deferred to Window Management; adheres to [`docs/android-ui-system.md`](android-ui-system.md)):
     - `aexDeckAmbientBackdrop`, `AexDeckScrollbarOverlay`, `AexDeckFloatingBannerHost`, unified top bar (`headlineSmall` + `38.dp` squircle buttons).
     - Search bar (`aexDeckGlassSurface`) + filter chips (**All**, **Workspace** when `workspaceCount > 1`, **Monitor** when multi-monitor).
     - Portrait `LazyColumn` / wide landscape 2-col `LazyVerticalGrid` (`maxWidth > maxHeight && windowWidthSizeClass != WindowWidthSizeClass.Compact`).
@@ -161,19 +166,10 @@ Following [`.agents/skills/aexdeck-protocol-feature/SKILL.md`](../.agents/skills
 
 ---
 
-## 6. Open Questions / Debate Points
+## 6. Locked Design Decisions
 
-1. **Multi-window Pinned App behavior (`>= 2` open windows for the same `desktop_id`):**
-   - *Option A:* Focus most-recently-used (MRU) window (preferring non-focused window if already focused).
-   - *Option B:* Open a quick disambiguation bottom sheet listing only that app's windows.
-   - *Option C:* Keep `app_launch` strictly launching a new instance, and reserve window switching for `QuickFocusScreen`.
-2. **Dashboard entry surface:**
-   - *Option A (Proposed):* Compact live Quick Focus pill on Dashboard → `QuickFocusScreen`.
-   - *Option B:* Live horizontal "Open Windows" taskbar strip directly on Dashboard.
-   - *Option C:* Bottom sheet overlay instead of a full `QuickFocusScreen`.
-3. **v1 action scope:**
-   - Keep v1 strictly **Focus-only** (plus unminimize/workspace switch), or include lightweight **Minimize / Close** buttons on window rows now vs deferring to *Window Management*?
-4. **First-time Wayland onboarding:**
-   - Is requiring a one-time **log out → log in** after `.deb` install / `setup-quick-focus.sh` acceptable, or should we also add a zero-setup X11 fallback?
-5. **State push cadence:**
-   - Push `windows_state` continuously on every `WindowsChanged` (needed for live Dashboard pill & Smart Pinned Apps), or only fetch on-demand when `QuickFocusScreen` is open?
+1. **Smart Pinned Apps (Option C) with Pure Host `app_launch`:** Host `app_launch` stays strictly *as is*; `DashboardViewModel` routes Pinned App taps using `windowsState` (`0` windows → `app_launch`, `1` window → 1-tap `window_focus`, `>= 2` windows → mini bottom-sheet picker + `Open New Window`).
+2. **Dedicated `QuickFocusScreen` + Dashboard Pill:** Keep `QuickFocusRoute` with search and Workspace/Monitor filters for jumping to any open window (including unpinned apps), paired with the compact live Dashboard pill and multi-window mini picker.
+3. **Strict v1 Focus-Only Scope:** v1 only unminimizes, switches workspace if needed, and brings the target window to the front; Minimize/Close/Snap/Tile actions are deferred to the **Window Management** milestone on top of the same extension bridge.
+4. **Wayland Onboarding:** Accepting the one-time **log out → log in** requirement after `.deb` install / `setup-quick-focus.sh` so `gnome-shell` discovers the new ESM extension cleanly without X11-only workarounds.
+5. **Event Cadence & Noise Control:** Push `windows_state` on `WindowsChanged` with `80ms` debounce for structural window/focus/workspace events and `400ms` throttle for `notify::title`-only changes.
