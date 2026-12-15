@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"html"
 	"log"
 	"os/exec"
 	"strings"
@@ -14,10 +15,14 @@ import (
 )
 
 const (
-	fdoNotificationsIface = "org.freedesktop.Notifications"
-	gtkNotificationsIface = "org.gtk.Notifications"
-	dbusMonitoringMethod  = "org.freedesktop.DBus.Monitoring.BecomeMonitor"
-	dndCacheTTL           = 2 * time.Second
+	fdoNotificationsIface        = "org.freedesktop.Notifications"
+	fdoNotificationsObjectPath   = dbus.ObjectPath("/org/freedesktop/Notifications")
+	fdoNotificationsNotifyMethod = "org.freedesktop.Notifications.Notify"
+	gtkNotificationsIface        = "org.gtk.Notifications"
+	dbusMonitoringMethod         = "org.freedesktop.DBus.Monitoring.BecomeMonitor"
+	dndCacheTTL                  = 2 * time.Second
+	desktopNotifyTimeout         = 2 * time.Second
+	desktopNotifyExpireMs int32  = 4000
 )
 
 // DBusNotificationMonitor monitors org.freedesktop.Notifications.Notify via a dedicated
@@ -290,4 +295,104 @@ func (g *GSettingsDNDChecker) IsDoNotDisturb(ctx context.Context) bool {
 	g.hasCache = true
 	g.mu.Unlock()
 	return dndActive
+}
+
+// HostConnectionNotifier emits non-intrusive Freedesktop desktop toast notifications
+// when a trusted client connects, replacing any previous toast for the same deviceID.
+type HostConnectionNotifier struct {
+	mu               sync.Mutex
+	replacesByDevice map[string]uint32
+	sendFn           func(ctx context.Context, replacesID uint32, summary, body string) (uint32, error)
+}
+
+func NewHostConnectionNotifier() *HostConnectionNotifier {
+	return &HostConnectionNotifier{
+		replacesByDevice: make(map[string]uint32),
+		sendFn:           sendFdoDesktopNotification,
+	}
+}
+
+func (n *HostConnectionNotifier) NotifyConnected(ctx context.Context, deviceID, deviceName, activeTransport string) {
+	if n == nil || ctx.Err() != nil {
+		return
+	}
+	summary, body := formatDeviceConnectedNotification(deviceName, activeTransport)
+
+	n.mu.Lock()
+	replacesID := n.replacesByDevice[deviceID]
+	sendFn := n.sendFn
+	n.mu.Unlock()
+	if sendFn == nil {
+		return
+	}
+
+	notifyCtx, cancel := context.WithTimeout(ctx, desktopNotifyTimeout)
+	defer cancel()
+
+	id, err := sendFn(notifyCtx, replacesID, summary, body)
+	if err != nil {
+		log.Printf("Desktop connected notification skipped: %v", err)
+		return
+	}
+	if id != 0 && deviceID != "" {
+		n.mu.Lock()
+		n.replacesByDevice[deviceID] = id
+		n.mu.Unlock()
+	}
+}
+
+func formatDeviceConnectedNotification(deviceName, activeTransport string) (string, string) {
+	safeName := sanitizeNotificationField(deviceName, notifMaxAppNameRunes)
+	if safeName == "" {
+		safeName = "Device"
+	}
+	escapedName := html.EscapeString(safeName)
+
+	var transportLabel string
+	switch strings.ToLower(strings.TrimSpace(activeTransport)) {
+	case "wifi":
+		transportLabel = "Wi-Fi"
+	case "lan":
+		transportLabel = "LAN"
+	}
+
+	if transportLabel != "" {
+		return "Device Connected", fmt.Sprintf("%s connected via %s", escapedName, transportLabel)
+	}
+	return "Device Connected", fmt.Sprintf("%s connected", escapedName)
+}
+
+func sendFdoDesktopNotification(ctx context.Context, replacesID uint32, summary, body string) (uint32, error) {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return 0, fmt.Errorf("connect session bus: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	hints := map[string]dbus.Variant{
+		"desktop-entry": dbus.MakeVariant("aexdeck"),
+		"category":      dbus.MakeVariant("device.added"),
+		"urgency":       dbus.MakeVariant(byte(1)),
+		"transient":     dbus.MakeVariant(true),
+	}
+
+	obj := conn.Object(fdoNotificationsIface, fdoNotificationsObjectPath)
+	var id uint32
+	err = obj.CallWithContext(
+		ctx,
+		fdoNotificationsNotifyMethod,
+		0,
+		"AEXDeck",
+		replacesID,
+		"aexdeck",
+		summary,
+		body,
+		[]string{},
+		hints,
+		desktopNotifyExpireMs,
+	).Store(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
