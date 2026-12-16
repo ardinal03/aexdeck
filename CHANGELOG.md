@@ -5,6 +5,21 @@ All notable changes to **AEXDeck** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-16
+
+### Added
+- **Quick Focus (Ubuntu GNOME 45–50 Wayland & X11 + Android):**
+  - Added bundled GNOME Shell ESM extension (`aexdeck-bridge@aexdeck.dev`) exposing local Session D-Bus `com.aexdeck.WindowBridge` (`GetVersion`, `ListWindows`, `FocusWindow`, and signal `WindowsChanged` with `80ms` structural debounce & `400ms` title throttle), packaged in the `.deb` alongside `/usr/share/aexdeck/scripts/setup-quick-focus.sh` and verified by `aexdeck doctor`.
+  - Extended `aexdeck-1` protocol with host-pushed `windows_state` and allowlisted `windows_get` / `window_focus` actions, 3-tier `StartupWMClass` app/icon matching, and Mutter logical-coordinate monitor naming.
+  - Added Android `QuickFocusScreen` (live search, workspace & monitor filter chips with counts, smooth `animateItem` reordering, and setup guidance card), live Dashboard Quick Focus pill, and Smart Pinned Apps (Option C: 0 windows → launch, 1 unfocused → 1-tap focus, 1 focused or 2+ windows → mini window picker bottom sheet with `Open New Window`).
+- **Non-Intrusive Host Connect Notifications:** Emits transient Freedesktop desktop toast notifications via `HostConnectionNotifier` when a paired device connects instead of auto-opening the GTK window.
+
+### Fixed
+- **Android `NetworkMonitor` Identity Stability:** Uses `Network.networkHandle` (with `hashCode` fallback) and separates network-switch vs. IP-change checks to eliminate spurious reconnect epochs.
+
+### Changed
+- Updated GitHub Actions workflow dependencies (`actions/checkout`, `actions/download-artifact`, `actions/deploy-pages`).
+
 ## [2.0.1] - 2026-12-12
 
 ### Added

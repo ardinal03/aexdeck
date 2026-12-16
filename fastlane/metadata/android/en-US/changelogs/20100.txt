@@ -1,0 +1,4 @@
+AEXDeck v2.1.0:
+- New Quick Focus: jump straight to any open Ubuntu window with one tap via the Dashboard pill, dedicated Quick Focus screen (search, workspace & monitor filters), and Smart Pinned Apps multi-window picker.
+- Non-intrusive Ubuntu toast notifications when your Android device connects.
+- Stabilized Android NetworkMonitor handling using Network.networkHandle to prevent unnecessary reconnects.
