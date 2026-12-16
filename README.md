@@ -29,10 +29,10 @@ AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppI
   </a>
 </p>
 
-> 🌐 **Explore the full interactive `v2.1.0` multi-orientation showcase (all 7 screens in Landscape & Portrait):** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
+> 🌐 **Explore the full interactive `v2.1.0` multi-orientation showcase (all 8 screens in Landscape & Portrait):** [https://ardinal03.github.io/aexdeck/](https://ardinal03.github.io/aexdeck/)
 
 <details>
-  <summary><strong>Explore all 6 additional landscape screens</strong> (Audio Studio, Display &amp; Night Light, Power &amp; Thermal, Apps, Web Links, Host Bridge)</summary>
+  <summary><strong>Explore all 7 additional landscape screens</strong> (Quick Focus, Audio Studio, Display &amp; Night Light, Power &amp; Thermal, Apps, Web Links, Host Bridge)</summary>
   <br />
   <table>
     <tr>
@@ -55,21 +55,33 @@ AEXDeck pairs a lightweight, single-binary **Go desktop daemon** (with GTK3 AppI
       <td align="center"><img src="site/assets/screenshots/06-web-links.webp" alt="Web Links" loading="lazy" /></td>
       <td align="center"><img src="site/assets/screenshots/07-connected-bridge.webp" alt="Host Bridge" loading="lazy" /></td>
     </tr>
+    <tr>
+      <th align="center">Quick Focus Window Switcher</th>
+      <th align="center"></th>
+      <th align="center"></th>
+    </tr>
+    <tr>
+      <td align="center"><img src="site/assets/screenshots/08-quick-focus.webp" alt="Quick Focus" loading="lazy" /></td>
+      <td></td>
+      <td></td>
+    </tr>
   </table>
 </details>
 
 <details>
-  <summary><strong>Explore adaptive portrait layouts</strong> (Dashboard, Audio Studio, Power &amp; Thermal, Web Links)</summary>
+  <summary><strong>Explore adaptive portrait layouts</strong> (Dashboard, Quick Focus, Audio Studio, Power &amp; Thermal, Web Links)</summary>
   <br />
   <table>
     <tr>
       <th align="center">Dashboard (Portrait)</th>
+      <th align="center">Quick Focus (Portrait)</th>
       <th align="center">Audio Studio (Portrait)</th>
       <th align="center">Power &amp; Thermal (Portrait)</th>
       <th align="center">Web Links (Portrait)</th>
     </tr>
     <tr>
       <td align="center"><img src="site/assets/screenshots/01-dashboard-portrait.webp" alt="Dashboard Portrait" loading="lazy" /></td>
+      <td align="center"><img src="site/assets/screenshots/08-quick-focus-portrait.webp" alt="Quick Focus Portrait" loading="lazy" /></td>
       <td align="center"><img src="site/assets/screenshots/02-audio-studio-portrait.webp" alt="Audio Portrait" loading="lazy" /></td>
       <td align="center"><img src="site/assets/screenshots/04-power-thermal-portrait.webp" alt="Power Portrait" loading="lazy" /></td>
       <td align="center"><img src="site/assets/screenshots/06-web-links-portrait.webp" alt="Web Links Portrait" loading="lazy" /></td>
