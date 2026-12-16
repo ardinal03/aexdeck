@@ -21,6 +21,7 @@ import com.aexdeck.client.presentation.dashboard.DashboardScreen
 import com.aexdeck.client.presentation.display.DisplayScreen
 import com.aexdeck.client.presentation.pairing.PairingScreen
 import com.aexdeck.client.presentation.power.PowerScreen
+import com.aexdeck.client.presentation.quickfocus.QuickFocusScreen
 import com.aexdeck.client.presentation.session.AppSessionViewModel
 import com.aexdeck.client.presentation.web.WebLinksScreen
 import kotlinx.serialization.Serializable
@@ -46,6 +47,9 @@ data object WebLinksRoute
 @Serializable
 data class PowerRoute(val focusDeviceId: String? = null)
 
+@Serializable
+data object QuickFocusRoute
+
 @Composable
 fun AexDeckNavHost(
   sessionViewModel: AppSessionViewModel,
@@ -64,7 +68,8 @@ fun AexDeckNavHost(
         backStackEntry?.destination?.hasRoute<AppsRoute>() == true ||
         backStackEntry?.destination?.hasRoute<AudioRoute>() == true ||
         backStackEntry?.destination?.hasRoute<WebLinksRoute>() == true ||
-        backStackEntry?.destination?.hasRoute<PowerRoute>() == true
+        backStackEntry?.destination?.hasRoute<PowerRoute>() == true ||
+        backStackEntry?.destination?.hasRoute<QuickFocusRoute>() == true
       if (onSessionScreen) {
         navController.navigate(PairingRoute(manageMode = false)) {
           popUpTo(0) { inclusive = true }
@@ -155,6 +160,11 @@ fun AexDeckNavHost(
             launchSingleTop = true
           }
         },
+        onOpenQuickFocus = {
+          navController.navigate(QuickFocusRoute) {
+            launchSingleTop = true
+          }
+        },
         onManualDisconnect = sessionViewModel::markManualDisconnect,
       )
     }
@@ -210,6 +220,17 @@ fun AexDeckNavHost(
         focusDeviceId = args.focusDeviceId,
         onNavigateBack = {
           if (navController.currentBackStackEntry?.destination?.hasRoute<PowerRoute>() == true) {
+            navController.popBackStack()
+          }
+        },
+      )
+    }
+
+    composable<QuickFocusRoute> {
+      QuickFocusScreen(
+        windowWidthSizeClass = windowWidthSizeClass,
+        onNavigateBack = {
+          if (navController.currentBackStackEntry?.destination?.hasRoute<QuickFocusRoute>() == true) {
             navController.popBackStack()
           }
         },

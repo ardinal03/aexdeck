@@ -112,6 +112,11 @@ func TestProtocolGoldenContract(t *testing.T) {
 		t.Fatalf("unexpected notification_event: %+v", notif)
 	}
 
+	winState := decodeEnvelope[WindowsStatePayload](t, fixtures, "windows_state", TypeWindowsState)
+	if !winState.Available || winState.SetupRequired || winState.BridgeVersion != "1" || winState.WorkspaceCount != 2 || winState.FocusedWindowID != "1048576" || len(winState.Windows) != 1 || winState.Windows[0].DesktopID != "code.desktop" || winState.Windows[0].MonitorName != "DP-1" || !winState.Windows[0].Focused {
+		t.Fatalf("unexpected windows_state: %+v", winState)
+	}
+
 	var apps AppsCatalogPayload
 	if err := json.Unmarshal(fixtures["apps_catalog"], &apps); err != nil {
 		t.Fatalf("unmarshal apps_catalog: %v", err)

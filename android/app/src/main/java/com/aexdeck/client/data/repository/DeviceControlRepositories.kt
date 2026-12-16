@@ -10,10 +10,12 @@ import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.PowerProfile
 import com.aexdeck.client.domain.model.PowerState
 import com.aexdeck.client.domain.model.SystemPowerAction
+import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.domain.repository.AudioRepository
 import com.aexdeck.client.domain.repository.BatteryRepository
 import com.aexdeck.client.domain.repository.DisplayRepository
 import com.aexdeck.client.domain.repository.PowerRepository
+import com.aexdeck.client.domain.repository.WindowsRepository
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
@@ -193,6 +195,25 @@ class AudioRepositoryImpl @Inject constructor(
       action = "audio_move_app_sink",
       params = AexDeckProtocol.json.encodeToJsonElement(
         AexDeckProtocol.AudioMoveAppSinkParamsDto(streamId = streamId, sinkName = sinkName),
+      ),
+    )
+}
+
+@Singleton
+class WindowsRepositoryImpl @Inject constructor(
+  private val tlsClient: AexDeckTlsClient,
+) : WindowsRepository {
+  override val windowsState: StateFlow<WindowsState> = tlsClient.windowsState
+
+  override suspend fun getWindows(): MacroResult =
+    tlsClient.sendMacro(macroId = "windows-get", action = "windows_get")
+
+  override suspend fun focusWindow(windowId: String): MacroResult =
+    tlsClient.sendMacro(
+      macroId = "window-focus-$windowId",
+      action = "window_focus",
+      params = AexDeckProtocol.json.encodeToJsonElement(
+        AexDeckProtocol.WindowFocusParamsDto(windowId = windowId),
       ),
     )
 }

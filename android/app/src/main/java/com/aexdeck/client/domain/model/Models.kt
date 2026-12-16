@@ -758,3 +758,42 @@ object WebLinkUtils {
     return host.take(2).ifEmpty { "WB" }
   }
 }
+
+data class DesktopWindow(
+  val id: String,
+  val title: String,
+  val appName: String,
+  val desktopId: String = "",
+  val iconId: String = "",
+  val workspaceIndex: Int = 0,
+  val monitorIndex: Int = 0,
+  val monitorName: String = "",
+  val focused: Boolean = false,
+  val minimized: Boolean = false,
+  val demandsAttention: Boolean = false,
+)
+
+data class WindowsState(
+  val available: Boolean = false,
+  val setupRequired: Boolean = false,
+  val setupHint: String = "",
+  val bridgeVersion: String = "",
+  val activeWorkspace: Int = 0,
+  val workspaceCount: Int = 1,
+  val focusedWindowId: String = "",
+  val windows: List<DesktopWindow> = emptyList(),
+  val synced: Boolean = false,
+) {
+  val focusedWindow: DesktopWindow?
+    get() = windows.firstOrNull { it.focused }
+      ?: windows.firstOrNull { it.id == focusedWindowId && focusedWindowId.isNotBlank() }
+
+  val hasMultipleWorkspaces: Boolean
+    get() = workspaceCount > 1
+
+  val distinctMonitors: List<Pair<Int, String>>
+    get() = windows
+      .map { w -> w.monitorIndex to w.monitorName.ifBlank { "Monitor ${w.monitorIndex + 1}" } }
+      .distinctBy { it.first }
+      .sortedBy { it.first }
+}

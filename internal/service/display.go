@@ -59,6 +59,9 @@ type MonitorDescriptor struct {
 	DisplayName string
 	IsBuiltin   bool
 	Active      bool
+	X           int
+	Y           int
+	Primary     bool
 }
 
 // BuiltinBacklightSnapshot represents the current hardware backlight state for a built-in panel.
@@ -130,6 +133,7 @@ type DisplayController struct {
 	nightLightWriteSeq uint64
 	displayMutSeq      map[string]uint64
 	currentState       transport.DisplayStatePayload
+	cachedMonitors     []MonitorDescriptor
 	lastPublished      *transport.DisplayStatePayload
 	nightLightOverride *nightLightScheduleOverride
 
@@ -489,10 +493,83 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 		}
 	}
 	c.currentState = cloneDisplayState(nextState)
+	if monErr == nil && len(monitors) > 0 {
+		copied := make([]MonitorDescriptor, len(monitors))
+		copy(copied, monitors)
+		c.cachedMonitors = copied
+	}
 	c.synced = true
 	c.mu.Unlock()
 
 	return c.publishCurrentState()
+}
+
+// ResolveMonitorName resolves a human-readable monitor name from cached Mutter descriptors
+// using logical (x, y) coordinates first, then primary flag, then monitor index.
+func (c *DisplayController) ResolveMonitorName(ctx context.Context, monitorIndex, monitorX, monitorY int, isPrimary bool) string {
+	if c == nil {
+		if monitorIndex >= 0 {
+			return fmt.Sprintf("Monitor %d", monitorIndex+1)
+		}
+		return ""
+	}
+	c.mu.Lock()
+	monitors := make([]MonitorDescriptor, len(c.cachedMonitors))
+	copy(monitors, c.cachedMonitors)
+	c.mu.Unlock()
+
+	if len(monitors) == 0 && c.sysBackend != nil {
+		if fetched, err := c.sysBackend.GetMonitors(ctx); err == nil && len(fetched) > 0 {
+			c.mu.Lock()
+			c.cachedMonitors = make([]MonitorDescriptor, len(fetched))
+			copy(c.cachedMonitors, fetched)
+			c.mu.Unlock()
+			monitors = fetched
+		}
+	}
+
+	active := make([]MonitorDescriptor, 0, len(monitors))
+	for _, mon := range monitors {
+		if mon.Active {
+			active = append(active, mon)
+		}
+	}
+
+	formatMon := func(mon MonitorDescriptor) string {
+		if mon.IsBuiltin {
+			return "Built-in Display"
+		}
+		if name := strings.TrimSpace(mon.DisplayName); name != "" {
+			return name
+		}
+		return strings.TrimSpace(mon.Connector)
+	}
+
+	for _, mon := range active {
+		if mon.X == monitorX && mon.Y == monitorY {
+			if name := formatMon(mon); name != "" {
+				return name
+			}
+		}
+	}
+	if isPrimary {
+		for _, mon := range active {
+			if mon.Primary {
+				if name := formatMon(mon); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	if monitorIndex >= 0 && monitorIndex < len(active) {
+		if name := formatMon(active[monitorIndex]); name != "" {
+			return name
+		}
+	}
+	if monitorIndex >= 0 {
+		return fmt.Sprintf("Monitor %d", monitorIndex+1)
+	}
+	return ""
 }
 
 // SetBrightness updates brightness (0..100) for either a single display_id or target=="all".

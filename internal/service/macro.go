@@ -98,6 +98,10 @@ type fanSetModeParams struct {
 	Mode string `json:"mode"`
 }
 
+type windowFocusParams struct {
+	WindowID string `json:"window_id"`
+}
+
 type macroControllers struct {
 	volume  *VolumeController
 	media   *MediaController
@@ -107,6 +111,7 @@ type macroControllers struct {
 	audio   *AudioController
 	web     *WebController
 	power   *PowerController
+	windows *WindowsController
 }
 
 func executeMacroWithControllers(
@@ -148,6 +153,7 @@ func executeMacroWithServices(
 	audioCtrl := ctrls.audio
 	webCtrl := ctrls.web
 	powerCtrl := ctrls.power
+	windowsCtrl := ctrls.windows
 	if strings.TrimSpace(macroID) == "" {
 		return "", fmt.Errorf("macro_id is required")
 	}
@@ -787,6 +793,38 @@ func executeMacroWithServices(
 			return "", fmt.Errorf("power controller unavailable")
 		}
 		return powerCtrl.ExecutePowerAction(ctx, PowerActionShutdown)
+
+	case "windows_get":
+		if windowsCtrl == nil {
+			return "", fmt.Errorf("windows controller unavailable")
+		}
+		state := windowsCtrl.GetState(ctx)
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "window_focus":
+		if windowsCtrl == nil {
+			return "", fmt.Errorf("windows controller unavailable")
+		}
+		var req windowFocusParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid window_focus params: %w", err)
+		}
+		if strings.TrimSpace(req.WindowID) == "" {
+			return "", fmt.Errorf("invalid window_focus params: window_id is required")
+		}
+		state, err := windowsCtrl.FocusWindow(ctx, req.WindowID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
 
 	default:
 		return "", fmt.Errorf("macro action %q is not allowlisted", action)

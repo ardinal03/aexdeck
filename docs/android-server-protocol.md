@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `notification_event`, `disconnect`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `notification_event`, `windows_state`, `disconnect`.
 
 **Cross-Stack Contract Verification:** All wire envelope and payload schemas below are locked by shared golden fixtures in `testdata/protocol_golden/fixtures.json`, verified in CI by both Go (`internal/transport/contract_test.go`) and Android (`ProtocolContractTest.kt`).
 
@@ -112,6 +112,9 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     - `power_set_profile` (`{"profile":"power-saver|balanced|performance"}`) — sets Ubuntu GNOME PowerProfile via `org.freedesktop.UPower.PowerProfiles` (fallback `net.hadess.PowerProfiles`), re-reads `hwmon`, and broadcasts updated `power_state`.
     - `fan_set_mode` (`{"mode":"auto|max"}`) — toggles discovered `hwmon` `pwm1_enable` (`2` = Auto, `0` = Max/Boost; requires one-time `sudo /usr/share/aexdeck/scripts/setup-fan-control.sh` or `sudo ./scripts/setup-fan-control.sh`), broadcasts and returns updated `power_state`.
     - `power_suspend` / `power_restart` / `power_shutdown` — validates `logind` capability, flushes `macro_resp` (`success: true`), then invokes `org.freedesktop.login1.Manager` (`Suspend`/`Reboot`/`PowerOff`, fallback `systemctl`) after a `150ms` response flush delay (5s anti-double-trigger cooldown).
+  - Quick Focus (Window Switching) actions:
+    - `windows_get` — returns current `windows_state` JSON in `output` (or `available:false, setup_required:true` when the `aexdeck-bridge@aexdeck.dev` GNOME Shell extension is not active).
+    - `window_focus` (`{"window_id":"1048576"}`) — validates `window_id` (`uint64 > 0` in active snapshot), unminimizes if needed, switches workspace if needed, activates the window via `com.aexdeck.WindowBridge.FocusWindow`, and returns refreshed `windows_state` JSON in `output`.
 - **`macro_resp` (Host → Client):**
   `{"success":true,"output":"<optional>","error":"<optional>"}`
 - **`volume_state` (Host → Client push):**
@@ -305,3 +308,31 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
   }
   ```
   `replaces_id` (`omitempty`) allows Android to update/deduplicate existing mirrored notifications in-place. Per-app mute and Pause/Mute preferences are enforced client-side on Android.
+- **`windows_state` (Host → Client push):**
+  Sent on session start and `com.aexdeck.WindowBridge.WindowsChanged` / `NameOwnerChanged` Session D-Bus signals:
+  ```json
+  {
+    "available": true,
+    "setup_required": false,
+    "setup_hint": "",
+    "bridge_version": "1",
+    "active_workspace": 0,
+    "workspace_count": 2,
+    "focused_window_id": "1048576",
+    "windows": [
+      {
+        "id": "1048576",
+        "title": "AEXDeck — Visual Studio Code",
+        "app_name": "Visual Studio Code",
+        "desktop_id": "code.desktop",
+        "icon_id": "a1b2c3d4e5f60718",
+        "workspace_index": 0,
+        "monitor_index": 0,
+        "monitor_name": "DP-1",
+        "focused": true,
+        "minimized": false,
+        "demands_attention": false
+      }
+    ]
+  }
+  ```

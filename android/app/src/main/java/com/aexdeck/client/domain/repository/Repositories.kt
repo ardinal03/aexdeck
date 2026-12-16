@@ -23,6 +23,7 @@ import com.aexdeck.client.domain.model.VolumeState
 import com.aexdeck.client.domain.model.WebLink
 import com.aexdeck.client.domain.model.WebOpenMode
 import com.aexdeck.client.domain.model.WebProfilesCatalog
+import com.aexdeck.client.domain.model.WindowsState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonElement
@@ -164,4 +165,10 @@ interface SavedHostRepository {
   suspend fun getMostRecentHost(): SavedHost?
   suspend fun saveConnectedHost(host: DiscoveredHost, hostId: String)
   suspend fun removeSavedHost(address: String, tcpPort: Int)
+}
+
+interface WindowsRepository {
+  val windowsState: StateFlow<WindowsState>
+  suspend fun getWindows(): MacroResult
+  suspend fun focusWindow(windowId: String): MacroResult
 }

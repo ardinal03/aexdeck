@@ -285,6 +285,33 @@
       "timestamp": 1765000030
     }
   },
+  "windows_state": {
+    "type": "windows_state",
+    "payload": {
+      "available": true,
+      "setup_required": false,
+      "setup_hint": "",
+      "bridge_version": "1",
+      "active_workspace": 0,
+      "workspace_count": 2,
+      "focused_window_id": "1048576",
+      "windows": [
+        {
+          "id": "1048576",
+          "title": "AEXDeck — Visual Studio Code",
+          "app_name": "Visual Studio Code",
+          "desktop_id": "code.desktop",
+          "icon_id": "a1b2c3d4e5f60718",
+          "workspace_index": 0,
+          "monitor_index": 0,
+          "monitor_name": "DP-1",
+          "focused": true,
+          "minimized": false,
+          "demands_attention": false
+        }
+      ]
+    }
+  },
   "apps_catalog": {
     "available": true,
     "updated_at": 1765000020,

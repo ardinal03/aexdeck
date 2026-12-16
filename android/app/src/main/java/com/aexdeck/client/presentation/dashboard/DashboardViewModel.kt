@@ -8,6 +8,7 @@ import com.aexdeck.client.domain.model.AppsCatalogState
 import com.aexdeck.client.domain.model.AudioState
 import com.aexdeck.client.domain.model.BatteryState
 import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
 import com.aexdeck.client.domain.model.MacroTile
@@ -25,7 +26,9 @@ import com.aexdeck.client.domain.repository.MediaRepository
 import com.aexdeck.client.domain.repository.NotificationMirrorRepository
 import com.aexdeck.client.domain.repository.PowerRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
+import com.aexdeck.client.domain.repository.WindowsRepository
 import com.aexdeck.client.domain.usecase.DisconnectHostUseCase
+import com.aexdeck.client.domain.usecase.FocusWindowUseCase
 import com.aexdeck.client.domain.usecase.GetAppIconUseCase
 import com.aexdeck.client.domain.usecase.GetAppsUseCase
 import com.aexdeck.client.domain.usecase.GetAudioStateUseCase
@@ -33,6 +36,7 @@ import com.aexdeck.client.domain.usecase.GetBatteryStateUseCase
 import com.aexdeck.client.domain.usecase.GetDisplayStateUseCase
 import com.aexdeck.client.domain.usecase.GetMediaArtworkUseCase
 import com.aexdeck.client.domain.usecase.GetPowerStateUseCase
+import com.aexdeck.client.domain.usecase.GetWindowsUseCase
 import com.aexdeck.client.domain.usecase.LaunchAppUseCase
 import com.aexdeck.client.domain.usecase.MediaNextUseCase
 import com.aexdeck.client.domain.usecase.MediaPreviousUseCase
@@ -79,6 +83,7 @@ class DashboardViewModel @Inject constructor(
   private val appsRepository: AppsRepository,
   private val notificationMirrorRepository: NotificationMirrorRepository,
   private val preferencesRepository: PreferencesRepository,
+  private val windowsRepository: WindowsRepository,
   private val pingHostUseCase: PingHostUseCase,
   private val disconnectHostUseCase: DisconnectHostUseCase,
   private val sendMacroUseCase: SendMacroUseCase,
@@ -105,6 +110,8 @@ class DashboardViewModel @Inject constructor(
   private val launchAppUseCase: LaunchAppUseCase,
   private val getAppIconUseCase: GetAppIconUseCase,
   private val unpinAppTileUseCase: UnpinAppTileUseCase,
+  private val getWindowsUseCase: GetWindowsUseCase,
+  private val focusWindowUseCase: FocusWindowUseCase,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
@@ -118,6 +125,7 @@ class DashboardViewModel @Inject constructor(
       powerState = powerRepository.powerState.value,
       audioState = audioRepository.audioState.value,
       appsCatalog = appsRepository.appsCatalog.value,
+      windowsState = windowsRepository.windowsState.value,
       notificationHistory = notificationMirrorRepository.history.value,
       hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
     ),
@@ -233,6 +241,7 @@ class DashboardViewModel @Inject constructor(
             isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
             executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
             appIconBytesById = if (state is ConnectionState.Connected) current.appIconBytesById else emptyMap(),
+            appWindowsSheetTile = if (state is ConnectionState.Connected) current.appWindowsSheetTile else null,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
           )
         }
@@ -244,6 +253,7 @@ class DashboardViewModel @Inject constructor(
           syncPowerSummary()
           syncAudioSummary()
           syncAppsSummary()
+          syncWindowsSummary()
         }
       }
     }
@@ -336,6 +346,24 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       powerRepository.powerState.collect { remotePower ->
         _uiState.update { it.copy(powerState = remotePower) }
+      }
+    }
+
+    viewModelScope.launch {
+      windowsRepository.windowsState.collect { remoteWindows ->
+        _uiState.update { current ->
+          val sheetTile = current.appWindowsSheetTile?.takeIf { tile ->
+            remoteWindows.available &&
+              remoteWindows.windows.any { it.desktopId.equals(tile.desktopId, ignoreCase = true) }
+          }
+          current.copy(
+            windowsState = remoteWindows,
+            appWindowsSheetTile = sheetTile,
+          )
+        }
+        remoteWindows.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let { iconId ->
+          ensureSingleAppIconLoaded(iconId)
+        }
       }
     }
 
@@ -463,6 +491,32 @@ class DashboardViewModel @Inject constructor(
   private fun syncPowerSummary() {
     viewModelScope.launch {
       getPowerStateUseCase()
+    }
+  }
+
+  private fun syncWindowsSummary() {
+    viewModelScope.launch {
+      val res = getWindowsUseCase()
+      if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+      if (!res.success) {
+        val isUnsupported = res.error.contains("not allowlisted", ignoreCase = true)
+        if (isUnsupported || !windowsRepository.windowsState.value.synced) {
+          _uiState.update { current ->
+            current.copy(
+              windowsState = current.windowsState.copy(
+                available = false,
+                setupRequired = !isUnsupported,
+                setupHint = if (isUnsupported) {
+                  "Update the Ubuntu AEXDeck host to enable Quick Focus."
+                } else {
+                  current.windowsState.setupHint
+                },
+                synced = true,
+              ),
+            )
+          }
+        }
+      }
     }
   }
 
@@ -651,6 +705,9 @@ class DashboardViewModel @Inject constructor(
   private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
     val activeIconIds = tiles.filter { it.isPinnedApp }
       .mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
+    _uiState.value.windowsState.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+      activeIconIds.add(it)
+    }
     _uiState.update { current ->
       val pruned = current.appIconBytesById.filterKeys { it in activeIconIds }
       if (pruned.size != current.appIconBytesById.size) {
@@ -659,36 +716,38 @@ class DashboardViewModel @Inject constructor(
         current
       }
     }
-    for (tile in tiles) {
-      if (!tile.isPinnedApp) continue
-      val iconId = tile.iconId.trim()
-      if (iconId.isEmpty()) continue
-      if (_uiState.value.appIconBytesById.containsKey(iconId)) continue
+    for (iconId in activeIconIds) {
+      ensureSingleAppIconLoaded(iconId)
+    }
+  }
 
-      val cached = appsRepository.getCachedAppIconSync(iconId)
-      if (cached != null) {
-        _uiState.update { current ->
-          current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
-        }
-        continue
+  private fun ensureSingleAppIconLoaded(iconId: String) {
+    if (iconId.isEmpty()) return
+    if (_uiState.value.appIconBytesById.containsKey(iconId)) return
+
+    val cached = appsRepository.getCachedAppIconSync(iconId)
+    if (cached != null) {
+      _uiState.update { current ->
+        current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
       }
+      return
+    }
 
-      if (activeAppIconJobs[iconId]?.isActive == true) continue
-      val job = viewModelScope.launch {
-        try {
-          val bytes = getAppIconUseCase(iconId)
-          if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
-            _uiState.update { current ->
-              current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
-            }
+    if (activeAppIconJobs[iconId]?.isActive == true) return
+    val job = viewModelScope.launch {
+      try {
+        val bytes = getAppIconUseCase(iconId)
+        if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
+          _uiState.update { current ->
+            current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
           }
-        } finally {
-          activeAppIconJobs.remove(iconId)
         }
+      } finally {
+        activeAppIconJobs.remove(iconId)
       }
-      if (job.isActive) {
-        activeAppIconJobs[iconId] = job
-      }
+    }
+    if (job.isActive) {
+      activeAppIconJobs[iconId] = job
     }
   }
 
@@ -799,10 +858,92 @@ class DashboardViewModel @Inject constructor(
           isRefreshingBattery = false,
           executingTileId = null,
           appIconBytesById = emptyMap(),
+          appWindowsSheetTile = null,
         )
       }
       disconnectHostUseCase()
     }
+  }
+
+  fun onPinnedAppClick(tile: MacroTile) {
+    if (_uiState.value.isEditDeckMode) {
+      unpinTile(tile)
+      return
+    }
+    if (!tile.isPinnedApp) {
+      executeTile(tile)
+      return
+    }
+    val matches = _uiState.value.matchingWindowsForTile(tile)
+    when {
+      matches.isEmpty() -> executeTile(tile)
+      matches.size == 1 && !matches.first().focused -> focusPinnedAppWindow(tile, matches.first())
+      else -> _uiState.update { it.copy(appWindowsSheetTile = tile) }
+    }
+  }
+
+  fun dismissAppWindowsSheet() {
+    if (_uiState.value.appWindowsSheetTile != null) {
+      _uiState.update { it.copy(appWindowsSheetTile = null) }
+    }
+  }
+
+  fun focusWindowFromSheet(window: DesktopWindow) {
+    val tile = _uiState.value.appWindowsSheetTile
+    _uiState.update { it.copy(appWindowsSheetTile = null) }
+    if (tile != null) {
+      focusPinnedAppWindow(tile, window)
+    } else {
+      focusPinnedAppWindow(
+        tile = MacroTile(
+          id = "quick-focus-${window.id}",
+          title = window.appName.ifBlank { window.title },
+          subtitle = "",
+          action = "window_focus",
+          iconKey = "apps",
+          position = 0,
+          enabled = true,
+        ),
+        window = window,
+      )
+    }
+  }
+
+  fun launchNewWindowFromSheet(tile: MacroTile) {
+    _uiState.update { it.copy(appWindowsSheetTile = null) }
+    executeTile(tile)
+  }
+
+  private fun focusPinnedAppWindow(tile: MacroTile, window: DesktopWindow) {
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      _uiState.update { it.copy(executingTileId = tile.id) }
+      try {
+        val res = focusWindowUseCase(window.id)
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (res.success) {
+          val label = window.appName.ifBlank { tile.title }
+          bannerController.show(
+            message = "Focused $label",
+            severity = BannerSeverity.SUCCESS,
+          )
+        } else {
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to focus ${tile.title}" },
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (macroTileJob === coroutineContext[Job]) {
+          macroTileJob = null
+          _uiState.update { current ->
+            if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+          }
+        }
+      }
+    }
+    macroTileJob = job
+    job.start()
   }
 
   fun lockScreen() {

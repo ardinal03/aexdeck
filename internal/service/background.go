@@ -46,6 +46,7 @@ type Background struct {
 	audioCtrl    *AudioController
 	webCtrl      *WebController
 	powerCtrl       *PowerController
+	windowsCtrl     *WindowsController
 	notifCtrl       *NotificationController
 	connectNotifier *HostConnectionNotifier
 	closers         []io.Closer
@@ -293,6 +294,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		}
 	})
 	b.powerCtrl.SetResourcesBackend(NewProcSystemResourcesBackend())
+	windowsBackend := NewDBusWindowBackend()
+	b.windowsCtrl = NewWindowsController(windowsBackend, b.appsCtrl, b.displayCtrl, development, func(state transport.WindowsStatePayload) {
+		if b.connManager != nil {
+			b.connManager.BroadcastMessage(transport.TypeWindowsState, state)
+		}
+	})
 	b.notifCtrl = NewNotificationController(
 		NewDBusNotificationMonitor(),
 		NewGSettingsDNDChecker(),
@@ -309,7 +316,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		},
 	)
 	b.connectNotifier = NewHostConnectionNotifier()
-	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
+	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend, windowsBackend}
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -377,6 +384,12 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				state := b.powerCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypePowerState, state)
 			}(sess.DeviceID)
+			go func(deviceID string) {
+				syncCtx, cancel := context.WithTimeout(bgCtx, windowsCmdTimeout)
+				defer cancel()
+				state := b.windowsCtrl.GetState(syncCtx)
+				_ = b.connManager.SendMessage(deviceID, transport.TypeWindowsState, state)
+			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
 			log.Printf("Device disconnected: %s", shortID(deviceID, 8))
@@ -393,6 +406,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				audio:   b.audioCtrl,
 				web:     b.webCtrl,
 				power:   b.powerCtrl,
+				windows: b.windowsCtrl,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
@@ -409,6 +423,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.batteryCtrl.StartWatcher(bgCtx)
 	b.audioCtrl.StartWatcher(bgCtx)
 	b.powerCtrl.StartWatcher(bgCtx)
+	b.windowsCtrl.StartWatcher(bgCtx)
 	b.notifCtrl.StartWatcher(bgCtx)
 
 	// 4. Add Transports

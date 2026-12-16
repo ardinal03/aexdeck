@@ -23,6 +23,7 @@ mkdir -p \
   packaging/root/usr/share/icons/hicolor/128x128/apps \
   packaging/root/usr/share/icons/hicolor/256x256/apps \
   packaging/root/usr/share/aexdeck/scripts \
+  packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev \
   packaging/root/usr/lib/systemd/user/graphical-session.target.wants \
   packaging/root/usr/lib/udev/rules.d \
   packaging/root/usr/lib/modules-load.d
@@ -46,6 +47,11 @@ cp packaging/aexdeck-i2c.conf packaging/root/usr/lib/modules-load.d/aexdeck-i2c.
 cp scripts/setup-ddcutil.sh packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh
 cp scripts/setup-bluez-battery.sh packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh
 cp scripts/setup-fan-control.sh packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
+cp scripts/setup-quick-focus.sh packaging/root/usr/share/aexdeck/scripts/setup-quick-focus.sh
+cp packaging/gnome-shell-extension/aexdeck-bridge@aexdeck.dev/metadata.json \
+  packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json
+cp packaging/gnome-shell-extension/aexdeck-bridge@aexdeck.dev/extension.js \
+  packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js
 
 chmod 0644 \
   packaging/root/usr/share/applications/aexdeck.desktop \
@@ -57,12 +63,15 @@ chmod 0644 \
   packaging/root/usr/lib/systemd/user/aexdeck.service \
   packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules \
   packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules \
-  packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf
+  packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf \
+  packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json \
+  packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js
 
 chmod 0755 \
   packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh \
   packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh \
-  packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
+  packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh \
+  packaging/root/usr/share/aexdeck/scripts/setup-quick-focus.sh
 
 find packaging/root -type d -exec chmod 0755 {} +
 

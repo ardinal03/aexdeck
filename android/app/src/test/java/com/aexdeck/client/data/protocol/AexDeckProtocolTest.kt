@@ -585,4 +585,34 @@ class AexDeckProtocolTest {
     assertNotNull(parsed)
     assertEquals("", parsed!!.artworkUrl)
   }
+
+  @Test
+  fun windowsStateParserEnforcesBoundsAndRejectsUnrelatedPayloads() {
+    assertNull(AexDeckProtocol.parseWindowsStateJson("""{"available":true,"displays":[]}"""))
+    assertNull(AexDeckProtocol.parseWindowsStateJson("""{"available":true,"devices":[],"windows":[]}"""))
+
+    val longTitle = "A".repeat(220)
+    val windowsArray = (1..70).joinToString(",") { idx ->
+      """{"id":"$idx","title":"$longTitle","app_name":"App $idx","workspace_index":0,"monitor_index":0}"""
+    }
+    val raw = """
+      {
+        "available": true,
+        "setup_required": false,
+        "bridge_version": "1",
+        "active_workspace": -2,
+        "workspace_count": 0,
+        "focused_window_id": "1",
+        "windows": [{"id":"  ","title":"ignored"},$windowsArray]
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseWindowsStateJson(raw)
+    assertNotNull(parsed)
+    assertEquals(0, parsed!!.activeWorkspace)
+    assertEquals(1, parsed.workspaceCount)
+    assertEquals(64, parsed.windows.size)
+    assertEquals("1", parsed.windows.first().id)
+    assertEquals(160, parsed.windows.first().title.length)
+  }
 }
