@@ -1,5 +1,5 @@
 Package: aexdeck
-Version: 2.0.1
+Version: 2.1.0
 Section: utils
 Priority: optional
 Architecture: amd64
@@ -11,4 +11,5 @@ Description: AEXDeck — Local-First Control Deck for Ubuntu & Debian-Based Linu
  A local-first Ubuntu 24.04+ GNOME background daemon with a GTK3 AppIndicator
  tray, systemd user service autostart, mutual Ed25519 TLS transport (aexdeck-1),
  mDNS/UDP discovery, and real-time audio, media, multi-monitor display,
- power/thermal/fan, battery, web links, and application launcher controls.
+ power/thermal/fan, battery, web links, Quick Focus window switching, and
+ application launcher controls.

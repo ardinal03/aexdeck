@@ -40,6 +40,9 @@ for required in \
   "./usr/share/aexdeck/scripts/setup-ddcutil.sh" \
   "./usr/share/aexdeck/scripts/setup-bluez-battery.sh" \
   "./usr/share/aexdeck/scripts/setup-fan-control.sh" \
+  "./usr/share/aexdeck/scripts/setup-quick-focus.sh" \
+  "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json" \
+  "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js" \
   "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules" \
   "./usr/lib/udev/rules.d/60-aexdeck-fan.rules" \
   "./usr/lib/modules-load.d/aexdeck-i2c.conf"; do
