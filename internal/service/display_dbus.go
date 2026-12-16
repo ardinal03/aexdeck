@@ -139,10 +139,19 @@ func (b *DBusDisplayBackend) GetMonitors(ctx context.Context) ([]MonitorDescript
 		return nil, fmt.Errorf("mutter GetCurrentState: %w", err)
 	}
 
-	activeConnectors := make(map[string]bool)
+	type logicalPos struct {
+		x       int
+		y       int
+		primary bool
+	}
+	activeConnectors := make(map[string]logicalPos)
 	for _, lm := range logical {
 		for _, spec := range lm.Monitors {
-			activeConnectors[spec.Connector] = true
+			activeConnectors[spec.Connector] = logicalPos{
+				x:       int(lm.X),
+				y:       int(lm.Y),
+				primary: lm.Primary,
+			}
 		}
 	}
 
@@ -150,6 +159,7 @@ func (b *DBusDisplayBackend) GetMonitors(ctx context.Context) ([]MonitorDescript
 	for _, m := range monitors {
 		isBuiltin := variantBool(m.Props["is-builtin"])
 		displayName := strings.TrimSpace(variantString(m.Props["display-name"]))
+		pos, isActive := activeConnectors[m.Spec.Connector]
 		result = append(result, MonitorDescriptor{
 			Connector:   m.Spec.Connector,
 			Vendor:      m.Spec.Vendor,
@@ -157,7 +167,10 @@ func (b *DBusDisplayBackend) GetMonitors(ctx context.Context) ([]MonitorDescript
 			Serial:      m.Spec.Serial,
 			DisplayName: displayName,
 			IsBuiltin:   isBuiltin,
-			Active:      activeConnectors[m.Spec.Connector],
+			Active:      isActive,
+			X:           pos.x,
+			Y:           pos.y,
+			Primary:     pos.primary,
 		})
 	}
 	return result, nil

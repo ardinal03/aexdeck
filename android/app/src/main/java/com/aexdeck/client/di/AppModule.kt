@@ -15,6 +15,7 @@ import com.aexdeck.client.data.repository.PowerRepositoryImpl
 import com.aexdeck.client.data.repository.PreferencesRepositoryImpl
 import com.aexdeck.client.data.repository.SavedHostRepositoryImpl
 import com.aexdeck.client.data.repository.WebLinksRepositoryImpl
+import com.aexdeck.client.data.repository.WindowsRepositoryImpl
 import com.aexdeck.client.domain.repository.AppsRepository
 import com.aexdeck.client.domain.repository.AudioRepository
 import com.aexdeck.client.domain.repository.BatteryRepository
@@ -28,6 +29,7 @@ import com.aexdeck.client.domain.repository.PowerRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
 import com.aexdeck.client.domain.repository.SavedHostRepository
 import com.aexdeck.client.domain.repository.WebLinksRepository
+import com.aexdeck.client.domain.repository.WindowsRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -92,4 +94,8 @@ abstract class AppModule {
   @Binds
   @Singleton
   abstract fun bindNotificationMirrorRepository(impl: NotificationMirrorRepositoryImpl): NotificationMirrorRepository
+
+  @Binds
+  @Singleton
+  abstract fun bindWindowsRepository(impl: WindowsRepositoryImpl): WindowsRepository
 }

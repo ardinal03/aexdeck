@@ -147,6 +147,19 @@ class ProtocolContractTest {
     assertEquals("normal", notif.urgency)
     assertEquals(1765000030L, notif.timestamp)
 
+    val winEnv = AexDeckProtocol.decodeEnvelope(fixtures.getValue("windows_state").toString().toByteArray())
+    assertEquals(AexDeckProtocol.TYPE_WINDOWS_STATE, winEnv.type)
+    val winState = AexDeckProtocol.parseWindowsState(winEnv.payload)!!
+    assertTrue(winState.available)
+    assertFalse(winState.setupRequired)
+    assertEquals("1", winState.bridgeVersion)
+    assertEquals(2, winState.workspaceCount)
+    assertEquals("1048576", winState.focusedWindowId)
+    assertEquals(1, winState.windows.size)
+    assertEquals("code.desktop", winState.windows.single().desktopId)
+    assertEquals("DP-1", winState.windows.single().monitorName)
+    assertTrue(winState.windows.single().focused)
+
     val apps = AexDeckProtocol.parseAppsCatalogJson(fixtures.getValue("apps_catalog").toString())!!
     assertTrue(apps.available)
     assertEquals("code.desktop", apps.apps.single().desktopId)

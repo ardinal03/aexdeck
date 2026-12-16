@@ -34,7 +34,15 @@ type DiscoveredDesktopApp struct {
 	IconPath        string
 	Source          string
 	ExecLine        string
+	StartupWMClass  string
 	DBusActivatable bool
+}
+
+// ResolvedWindowApp holds the desktop_id, display name, and icon_id matched for a running window.
+type ResolvedWindowApp struct {
+	DesktopID string
+	AppName   string
+	IconID    string
 }
 
 // AppsBackend abstracts OS discovery, GNOME favorites, icon rasterization, and launching.
@@ -513,4 +521,139 @@ func cloneAppsCatalog(in transport.AppsCatalogPayload) transport.AppsCatalogPayl
 		out.Apps = []transport.AppEntryPayload{}
 	}
 	return out
+}
+
+// ResolveWindowApp maps a GNOME Shell window's (appID, wmClass, wmClassInstance) to an
+// installed XDG desktop entry using 3-tier matching:
+//  1. Exact desktop_id match (e.g. "code.desktop")
+//  2. Case-insensitive desktop_id or StartupWMClass match (e.g. JetBrains UUID .desktop)
+//  3. Normalized stem fallback (Snap pkg_app, reverse-DNS last segment, or wm_class stem)
+func (c *AppsController) ResolveWindowApp(ctx context.Context, appID, wmClass, wmClassInstance string) ResolvedWindowApp {
+	if c == nil {
+		return ResolvedWindowApp{}
+	}
+	c.mu.Lock()
+	loaded := c.catalogLoaded
+	c.mu.Unlock()
+	if !loaded && c.backend != nil {
+		_, _ = c.GetCatalog(ctx)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.appsByID) == 0 {
+		return ResolvedWindowApp{}
+	}
+
+	favSet := make(map[string]bool)
+	for _, entry := range c.catalog.Apps {
+		if entry.IsFavorite {
+			favSet[entry.DesktopID] = true
+		}
+	}
+
+	candidates := make([]DiscoveredDesktopApp, 0, len(c.appsByID))
+	for _, app := range c.appsByID {
+		candidates = append(candidates, app)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		favI := favSet[candidates[i].DesktopID]
+		favJ := favSet[candidates[j].DesktopID]
+		if favI != favJ {
+			return favI
+		}
+		return candidates[i].DesktopID < candidates[j].DesktopID
+	})
+
+	normAppID := strings.TrimSpace(appID)
+	if normAppID != "" && !strings.HasSuffix(strings.ToLower(normAppID), ".desktop") {
+		normAppID += ".desktop"
+	}
+
+	// Tier 1: Exact desktop_id match
+	if normAppID != "" {
+		if app, ok := c.appsByID[normAppID]; ok {
+			return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+		}
+	}
+
+	// Tier 2: Case-insensitive desktop_id or StartupWMClass match
+	if normAppID != "" {
+		for _, app := range candidates {
+			if strings.EqualFold(app.DesktopID, normAppID) {
+				return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+			}
+		}
+	}
+	wmTokens := uniqueNonEmptyLower(wmClass, wmClassInstance)
+	for _, tok := range wmTokens {
+		for _, app := range candidates {
+			if app.StartupWMClass != "" && strings.EqualFold(strings.TrimSpace(app.StartupWMClass), tok) {
+				return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+			}
+		}
+	}
+
+	// Tier 3: Normalized stem fallback (Snap pkg_app, reverse-DNS tail, wm_class stem)
+	stems := make([]string, 0, 4)
+	if normAppID != "" {
+		stems = append(stems, normalizeAppStem(strings.TrimSuffix(normAppID, ".desktop"))...)
+	}
+	for _, tok := range wmTokens {
+		stems = append(stems, normalizeAppStem(tok)...)
+	}
+	stems = uniqueNonEmptyLower(stems...)
+
+	for _, stem := range stems {
+		for _, app := range candidates {
+			idStem := strings.TrimSuffix(strings.ToLower(app.DesktopID), ".desktop")
+			if idStem == stem {
+				return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+			}
+			for _, appStem := range normalizeAppStem(idStem) {
+				if appStem == stem {
+					return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+				}
+			}
+			if app.StartupWMClass != "" {
+				for _, swmStem := range normalizeAppStem(app.StartupWMClass) {
+					if swmStem == stem {
+						return ResolvedWindowApp{DesktopID: app.DesktopID, AppName: app.Name, IconID: app.IconID}
+					}
+				}
+			}
+		}
+	}
+
+	return ResolvedWindowApp{}
+}
+
+func uniqueNonEmptyLower(values ...string) []string {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		clean := strings.ToLower(strings.TrimSpace(v))
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
+func normalizeAppStem(raw string) []string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	clean = strings.TrimSuffix(clean, ".desktop")
+	if clean == "" {
+		return nil
+	}
+	out := []string{clean}
+	if idx := strings.IndexByte(clean, '_'); idx > 0 && idx+1 < len(clean) {
+		out = append(out, clean[:idx], clean[idx+1:])
+	}
+	if idx := strings.LastIndexByte(clean, '.'); idx >= 0 && idx+1 < len(clean) {
+		out = append(out, clean[idx+1:])
+	}
+	return uniqueNonEmptyLower(out...)
 }

@@ -1,0 +1,15 @@
+{
+  "uuid": "aexdeck-bridge@aexdeck.dev",
+  "name": "AEXDeck Window Bridge",
+  "description": "Local Session D-Bus bridge enabling AEXDeck Quick Focus and Window Management on GNOME Shell (Wayland & X11).",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://github.com/ardinal03/aexdeck",
+  "version": 1
+}

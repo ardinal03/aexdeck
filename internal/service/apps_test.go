@@ -999,3 +999,49 @@ func TestAppsControllerIconValidationCancelNoPoisonAndNilBackend(t *testing.T) {
 		t.Fatalf("expected GetIcon to recover after canceled call, got payload=%+v err=%v", payload, err)
 	}
 }
+
+func TestDiscoverAppsParsesStartupWMClassAndResolveWindowApp(t *testing.T) {
+	tmp := t.TempDir()
+	appsDir := filepath.Join(tmp, "applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, filepath.Join(appsDir, "jetbrains-studio-uuid.desktop"),
+		"[Desktop Entry]\nType=Application\nName=Android Studio\nExec=/bin/true\nStartupWMClass=jetbrains-studio\n")
+	writeTestFile(t, filepath.Join(appsDir, "telegram-desktop_telegram-desktop.desktop"),
+		"[Desktop Entry]\nType=Application\nName=Telegram\nExec=/bin/true\n")
+	writeTestFile(t, filepath.Join(appsDir, "org.gnome.Ptyxis.desktop"),
+		"[Desktop Entry]\nType=Application\nName=Terminal\nExec=/bin/true\n")
+
+	backend := &XDGAppsBackend{
+		currentDesktop: "GNOME",
+		appDirs:        []xdgAppDir{{path: appsDir, source: "system"}},
+		iconBaseDirs:   []string{filepath.Join(tmp, "icons")},
+		lookPathFn:     func(string) (string, error) { return "", errors.New("not found") },
+		runCmdOutputFn: func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("unavailable") },
+	}
+
+	ctrl := NewAppsController(backend)
+	if _, err := ctrl.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+
+	// Tier 1: exact desktop_id
+	r1 := ctrl.ResolveWindowApp(context.Background(), "org.gnome.Ptyxis.desktop", "org.gnome.Ptyxis", "")
+	if r1.DesktopID != "org.gnome.Ptyxis.desktop" {
+		t.Fatalf("expected Tier 1 exact match, got %+v", r1)
+	}
+
+	// Tier 2: StartupWMClass match for synthetic/UUID desktop ID
+	r2 := ctrl.ResolveWindowApp(context.Background(), "window:12345", "jetbrains-studio", "jetbrains-studio")
+	if r2.DesktopID != "jetbrains-studio-uuid.desktop" || r2.AppName != "Android Studio" {
+		t.Fatalf("expected Tier 2 StartupWMClass match, got %+v", r2)
+	}
+
+	// Tier 3: Snap/stem fallback
+	r3 := ctrl.ResolveWindowApp(context.Background(), "", "telegram-desktop", "")
+	if r3.DesktopID != "telegram-desktop_telegram-desktop.desktop" {
+		t.Fatalf("expected Tier 3 stem match, got %+v", r3)
+	}
+}

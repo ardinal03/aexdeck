@@ -17,6 +17,7 @@ import com.aexdeck.client.domain.model.BatteryWarningLevel
 import com.aexdeck.client.domain.model.BlueZBatteryHint
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopNotification
+import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DiskMountUsage
 import com.aexdeck.client.domain.model.DisplayInfo
@@ -36,6 +37,7 @@ import com.aexdeck.client.domain.model.SystemResourcesState
 import com.aexdeck.client.domain.model.ThermalSensor
 import com.aexdeck.client.domain.model.ThermalState
 import com.aexdeck.client.domain.model.VolumeState
+import com.aexdeck.client.domain.model.WindowsState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -112,6 +114,9 @@ class AexDeckTlsClient internal constructor(
 
   private val _powerState = MutableStateFlow(PowerState())
   val powerState: StateFlow<PowerState> = _powerState.asStateFlow()
+
+  private val _windowsState = MutableStateFlow(WindowsState())
+  val windowsState: StateFlow<WindowsState> = _windowsState.asStateFlow()
 
   private val _notificationEvents = MutableSharedFlow<DesktopNotification>(extraBufferCapacity = 32)
   val notificationEvents: SharedFlow<DesktopNotification> = _notificationEvents.asSharedFlow()
@@ -397,6 +402,7 @@ class AexDeckTlsClient internal constructor(
         _batteryState.value = BatteryState()
         _audioState.value = AudioState()
         _powerState.value = PowerState()
+        _windowsState.value = WindowsState()
         _state.value = ConnectionState.Connected(
           host = host,
           hostId = resp.hostId,
@@ -465,6 +471,9 @@ class AexDeckTlsClient internal constructor(
             AexDeckProtocol.TYPE_POWER_STATE -> {
               AexDeckProtocol.parsePowerState(env.payload)?.let(::publishPowerDto)
             }
+            AexDeckProtocol.TYPE_WINDOWS_STATE -> {
+              AexDeckProtocol.parseWindowsState(env.payload)?.let(::publishWindowsDto)
+            }
             AexDeckProtocol.TYPE_NOTIFICATION_EVENT -> {
               AexDeckProtocol.parseNotificationEvent(env.payload)?.let(::publishNotificationDto)
             }
@@ -531,6 +540,7 @@ class AexDeckTlsClient internal constructor(
       AexDeckProtocol.parseBatteryState(element)?.let { publishBatteryDto(it); true } == true -> return
       AexDeckProtocol.parseAudioState(element)?.let { publishAudioDto(it); true } == true -> return
       AexDeckProtocol.parsePowerState(element)?.let { publishPowerDto(it); true } == true -> return
+      AexDeckProtocol.parseWindowsState(element)?.let { publishWindowsDto(it); true } == true -> return
     }
   }
 
@@ -771,6 +781,34 @@ class AexDeckTlsClient internal constructor(
         urgency = dto.urgency,
         timestampSec = dto.timestamp,
       ),
+    )
+  }
+
+  private fun publishWindowsDto(dto: AexDeckProtocol.WindowsStateDto) {
+    _windowsState.value = WindowsState(
+      available = dto.available,
+      setupRequired = dto.setupRequired,
+      setupHint = dto.setupHint,
+      bridgeVersion = dto.bridgeVersion,
+      activeWorkspace = dto.activeWorkspace,
+      workspaceCount = dto.workspaceCount,
+      focusedWindowId = dto.focusedWindowId,
+      windows = dto.windows.map { w ->
+        DesktopWindow(
+          id = w.id,
+          title = w.title,
+          appName = w.appName,
+          desktopId = w.desktopId,
+          iconId = w.iconId,
+          workspaceIndex = w.workspaceIndex,
+          monitorIndex = w.monitorIndex,
+          monitorName = w.monitorName,
+          focused = w.focused,
+          minimized = w.minimized,
+          demandsAttention = w.demandsAttention,
+        )
+      },
+      synced = true,
     )
   }
 

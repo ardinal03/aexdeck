@@ -5,12 +5,14 @@ import com.aexdeck.client.domain.model.AudioState
 import com.aexdeck.client.domain.model.BatteryState
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopNotification
+import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.KeepScreenAwakePolicy
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaState
 import com.aexdeck.client.domain.model.PowerState
 import com.aexdeck.client.domain.model.VolumeState
+import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.presentation.common.InAppBanner
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -35,6 +37,8 @@ data class DashboardUiState(
   val hasUnreadNotifications: Boolean = false,
   val audioState: AudioState = AudioState(),
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
+  val windowsState: WindowsState = WindowsState(),
+  val appWindowsSheetTile: MacroTile? = null,
   val selectedBatteryDeviceId: String? = null,
   val isRefreshingBattery: Boolean = false,
   val mediaArtworkBytes: ByteArray? = null,
@@ -59,6 +63,12 @@ data class DashboardUiState(
   val isLockScreenExecuting: Boolean
     get() = executingTileId == DashboardViewModel.LOCK_SCREEN_TILE_ID
 
+  fun matchingWindowsForTile(tile: MacroTile): List<DesktopWindow> {
+    val desktopId = tile.desktopId.trim()
+    if (desktopId.isEmpty() || !windowsState.available) return emptyList()
+    return windowsState.windows.filter { it.desktopId.equals(desktopId, ignoreCase = true) }
+  }
+
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (other !is DashboardUiState) return false
@@ -81,6 +91,8 @@ data class DashboardUiState(
       hasUnreadNotifications == other.hasUnreadNotifications &&
       audioState == other.audioState &&
       appsCatalog == other.appsCatalog &&
+      windowsState == other.windowsState &&
+      appWindowsSheetTile == other.appWindowsSheetTile &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
       isRefreshingBattery == other.isRefreshingBattery &&
       (mediaArtworkBytes?.contentEquals(other.mediaArtworkBytes) ?: (other.mediaArtworkBytes == null)) &&
@@ -117,6 +129,8 @@ data class DashboardUiState(
     result = 31 * result + hasUnreadNotifications.hashCode()
     result = 31 * result + audioState.hashCode()
     result = 31 * result + appsCatalog.hashCode()
+    result = 31 * result + windowsState.hashCode()
+    result = 31 * result + (appWindowsSheetTile?.hashCode() ?: 0)
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
     result = 31 * result + isRefreshingBattery.hashCode()
     result = 31 * result + (mediaArtworkBytes?.contentHashCode() ?: 0)

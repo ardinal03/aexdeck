@@ -12,6 +12,7 @@ import com.aexdeck.client.domain.model.BlueZBatteryHint
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopApp
 import com.aexdeck.client.domain.model.DesktopNotification
+import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
@@ -26,6 +27,7 @@ import com.aexdeck.client.domain.model.NightLightState
 import com.aexdeck.client.domain.model.PowerProfile
 import com.aexdeck.client.domain.model.PowerState
 import com.aexdeck.client.domain.model.VolumeState
+import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.domain.repository.AppsRepository
 import com.aexdeck.client.domain.repository.AudioRepository
 import com.aexdeck.client.domain.repository.BatteryRepository
@@ -36,7 +38,9 @@ import com.aexdeck.client.domain.repository.MediaRepository
 import com.aexdeck.client.domain.repository.NotificationMirrorRepository
 import com.aexdeck.client.domain.repository.PowerRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
+import com.aexdeck.client.domain.repository.WindowsRepository
 import com.aexdeck.client.domain.usecase.DisconnectHostUseCase
+import com.aexdeck.client.domain.usecase.FocusWindowUseCase
 import com.aexdeck.client.domain.usecase.GetAppIconUseCase
 import com.aexdeck.client.domain.usecase.GetAppsUseCase
 import com.aexdeck.client.domain.usecase.GetAudioStateUseCase
@@ -44,6 +48,7 @@ import com.aexdeck.client.domain.usecase.GetBatteryStateUseCase
 import com.aexdeck.client.domain.usecase.GetDisplayStateUseCase
 import com.aexdeck.client.domain.usecase.GetMediaArtworkUseCase
 import com.aexdeck.client.domain.usecase.GetPowerStateUseCase
+import com.aexdeck.client.domain.usecase.GetWindowsUseCase
 import com.aexdeck.client.domain.usecase.LaunchAppUseCase
 import com.aexdeck.client.domain.usecase.MediaNextUseCase
 import com.aexdeck.client.domain.usecase.MediaPreviousUseCase
@@ -105,6 +110,7 @@ class DashboardViewModelTest {
   private lateinit var preferencesFlow: MutableStateFlow<AppPreferences>
   private lateinit var notificationHistoryFlow: MutableStateFlow<List<DesktopNotification>>
   private lateinit var notificationUnreadFlow: MutableStateFlow<Boolean>
+  private lateinit var windowsFlow: MutableStateFlow<WindowsState>
   private lateinit var tilesFlow: MutableStateFlow<List<MacroTile>>
 
   private lateinit var connectionRepo: ConnectionRepository
@@ -117,6 +123,7 @@ class DashboardViewModelTest {
   private lateinit var appsRepo: AppsRepository
   private lateinit var notificationMirrorRepo: NotificationMirrorRepository
   private lateinit var preferencesRepo: PreferencesRepository
+  private lateinit var windowsRepo: WindowsRepository
 
   @Before
   fun setUp() {
@@ -134,6 +141,7 @@ class DashboardViewModelTest {
     preferencesFlow = MutableStateFlow(AppPreferences())
     notificationHistoryFlow = MutableStateFlow(emptyList())
     notificationUnreadFlow = MutableStateFlow(false)
+    windowsFlow = MutableStateFlow(WindowsState(available = true, workspaceCount = 2, synced = true))
     tilesFlow = MutableStateFlow(
       listOf(
         MacroTile("t1", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
@@ -151,6 +159,7 @@ class DashboardViewModelTest {
     appsRepo = mockk(relaxed = true)
     notificationMirrorRepo = mockk(relaxed = true)
     preferencesRepo = mockk(relaxed = true)
+    windowsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
@@ -166,7 +175,10 @@ class DashboardViewModelTest {
     every { notificationMirrorRepo.hasUnread } returns notificationUnreadFlow
     every { notificationMirrorRepo.pendingOpenHistorySheet } returns MutableStateFlow(false)
     every { preferencesRepo.preferences } returns preferencesFlow
+    every { windowsRepo.windowsState } returns windowsFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
+    coEvery { windowsRepo.getWindows() } returns MacroResult(success = true)
+    coEvery { windowsRepo.focusWindow(any()) } returns MacroResult(success = true)
     coEvery { audioRepo.getAudio() } returns MacroResult(success = true)
     coEvery { audioRepo.toggleMicMute() } returns MacroResult(success = true)
     coEvery { appsRepo.fetchApps(any()) } returns Result.success(AppsCatalogState(available = true, synced = true))
@@ -207,6 +219,7 @@ class DashboardViewModelTest {
     appsRepository = appsRepo,
     notificationMirrorRepository = notificationMirrorRepo,
     preferencesRepository = preferencesRepo,
+    windowsRepository = windowsRepo,
     pingHostUseCase = PingHostUseCase(connectionRepo),
     disconnectHostUseCase = DisconnectHostUseCase(connectionRepo),
     sendMacroUseCase = SendMacroUseCase(macroRepo),
@@ -233,6 +246,8 @@ class DashboardViewModelTest {
     launchAppUseCase = LaunchAppUseCase(appsRepo),
     getAppIconUseCase = GetAppIconUseCase(appsRepo),
     unpinAppTileUseCase = UnpinAppTileUseCase(macroRepo),
+    getWindowsUseCase = GetWindowsUseCase(windowsRepo),
+    focusWindowUseCase = FocusWindowUseCase(windowsRepo),
   )
 
   @Test
@@ -1199,13 +1214,14 @@ class DashboardViewModelTest {
   fun portraitHeaderDynamicMappingRejectsHeadersAndMapsPinnedIndices() {
     val slots = PortraitDashboardHeaderSlot.entries
     val headerCount = slots.size
-    assertEquals(5, headerCount)
+    assertEquals(6, headerCount)
     assertEquals(
       listOf(
         PortraitDashboardHeaderSlot.VOLUME,
         PortraitDashboardHeaderSlot.BENTO,
         PortraitDashboardHeaderSlot.MEDIA,
         PortraitDashboardHeaderSlot.QUICK_ACTIONS,
+        PortraitDashboardHeaderSlot.QUICK_FOCUS,
         PortraitDashboardHeaderSlot.PINNED_HEADER,
       ),
       slots,
@@ -1389,5 +1405,64 @@ class DashboardViewModelTest {
     assertEquals(1, playPauseCalls)
     assertEquals(1, selectCalls)
     assertEquals(1, refreshCalls)
+  }
+
+  @Test
+  fun smartPinnedAppsRoutesByRunningWindowCountAndFocusState() = runTest(testDispatcher) {
+    val codeTile = MacroTile(
+      id = "app:code.desktop",
+      title = "VS Code",
+      subtitle = "Pinned",
+      action = "app_launch",
+      iconKey = "app_dev",
+      position = 2,
+      enabled = true,
+      desktopId = "code.desktop",
+    )
+    tilesFlow.value = listOf(codeTile)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // 1. 0 matching windows -> app_launch
+    vm.onPinnedAppClick(codeTile)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { appsRepo.launchApp("code.desktop") }
+    assertNull(vm.uiState.value.appWindowsSheetTile)
+
+    // 2. 1 unfocused window -> 1-tap window_focus
+    val w1 = DesktopWindow(id = "101", title = "Project A", appName = "VS Code", desktopId = "code.desktop", focused = false)
+    windowsFlow.value = WindowsState(available = true, windows = listOf(w1), synced = true)
+    advanceUntilIdle()
+
+    vm.onPinnedAppClick(codeTile)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { windowsRepo.focusWindow("101") }
+    assertNull(vm.uiState.value.appWindowsSheetTile)
+
+    // 3. 1 already-focused window -> opens App Windows mini sheet (with Open New Window)
+    windowsFlow.value = WindowsState(available = true, focusedWindowId = "101", windows = listOf(w1.copy(focused = true)), synced = true)
+    advanceUntilIdle()
+
+    vm.onPinnedAppClick(codeTile)
+    assertEquals(codeTile, vm.uiState.value.appWindowsSheetTile)
+
+    vm.launchNewWindowFromSheet(codeTile)
+    advanceUntilIdle()
+    assertNull(vm.uiState.value.appWindowsSheetTile)
+    coVerify(exactly = 2) { appsRepo.launchApp("code.desktop") }
+
+    // 4. >= 2 windows -> opens App Windows mini sheet -> focusWindowFromSheet focuses chosen window
+    val w2 = DesktopWindow(id = "202", title = "Project B", appName = "VS Code", desktopId = "code.desktop", focused = false)
+    windowsFlow.value = WindowsState(available = true, focusedWindowId = "101", windows = listOf(w1.copy(focused = true), w2), synced = true)
+    advanceUntilIdle()
+
+    vm.onPinnedAppClick(codeTile)
+    assertEquals(codeTile, vm.uiState.value.appWindowsSheetTile)
+
+    vm.focusWindowFromSheet(w2)
+    advanceUntilIdle()
+    assertNull(vm.uiState.value.appWindowsSheetTile)
+    coVerify(exactly = 1) { windowsRepo.focusWindow("202") }
   }
 }

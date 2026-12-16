@@ -72,6 +72,7 @@ func runDoctor(w io.Writer, cfg config.Config, deps doctorDeps) int {
 
 	checks := []doctorCheck{
 		checkDesktopSession(deps),
+		checkQuickFocusBridge(deps, cfg.Development),
 		checkPipeWireAudio(deps),
 		checkAvahi(deps),
 		checkDDCUtil(deps),
@@ -359,4 +360,51 @@ func ufwAllowsPorts(statusOutput string, tcpPort, udpPort int) (tcpOK bool, udpO
 		}
 	}
 	return tcpOK, udpOK
+}
+
+func checkQuickFocusBridge(deps doctorDeps, development bool) doctorCheck {
+	hintCmd := "/usr/share/aexdeck/scripts/setup-quick-focus.sh"
+	if development {
+		hintCmd = "./scripts/setup-quick-focus.sh"
+	}
+	if _, err := deps.lookPath("gdbus"); err != nil {
+		return doctorCheck{
+			Name:   "Quick Focus Bridge",
+			Status: statusWarn,
+			Detail: "gdbus not found; unable to probe com.aexdeck.WindowBridge",
+			Hint:   fmt.Sprintf("Run: %s", hintCmd),
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := deps.runCmd(
+		ctx,
+		"gdbus", "call", "--session",
+		"--dest", "com.aexdeck.WindowBridge",
+		"--object-path", "/com/aexdeck/WindowBridge",
+		"--method", "com.aexdeck.WindowBridge.GetVersion",
+	)
+	if err != nil {
+		return doctorCheck{
+			Name:   "Quick Focus Bridge",
+			Status: statusWarn,
+			Detail: "com.aexdeck.WindowBridge not active on Session D-Bus",
+			Hint:   fmt.Sprintf("Run %s (then log out -> log in once on Wayland).", hintCmd),
+		}
+	}
+	ver := strings.TrimSpace(out)
+	ver = strings.TrimPrefix(ver, "(")
+	ver = strings.TrimSuffix(ver, ")")
+	ver = strings.TrimSuffix(ver, ",")
+	ver = strings.Trim(ver, "'\" ")
+	if ver == "" {
+		ver = "active"
+	} else {
+		ver = "v" + ver
+	}
+	return doctorCheck{
+		Name:   "Quick Focus Bridge",
+		Status: statusOK,
+		Detail: fmt.Sprintf("GNOME Shell extension active (%s)", ver),
+	}
 }

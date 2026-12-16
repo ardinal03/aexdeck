@@ -329,6 +329,7 @@ func (b *XDGAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopA
 				IconPath:        iconMeta.iconPath,
 				Source:          dir.source,
 				ExecLine:        parsed.execLine,
+				StartupWMClass:  parsed.startupWMClass,
 				DBusActivatable: parsed.dbusActivatable,
 			})
 		}
@@ -677,6 +678,7 @@ type parsedDesktopEntry struct {
 	execLine        string
 	tryExec         string
 	icon            string
+	startupWMClass  string
 	categories      []string
 	onlyShowIn      []string
 	notShowIn       []string
@@ -752,6 +754,8 @@ func parseDesktopEntryFile(path string) (parsedDesktopEntry, error) {
 			entry.tryExec = unescapeDesktopValue(val)
 		case key == "Icon":
 			entry.icon = unescapeDesktopValue(val)
+		case key == "StartupWMClass":
+			entry.startupWMClass = unescapeDesktopValue(val)
 		case key == "Categories":
 			entry.categories = splitSemicolonList(val)
 		case key == "OnlyShowIn":

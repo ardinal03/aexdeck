@@ -84,6 +84,8 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 				return "active\n", nil
 			case "ufw":
 				return "Status: active\n8443/tcp ALLOW IN\n8444/udp ALLOW IN\n", nil
+			case "gdbus":
+				return "('1',)\n", nil
 			default:
 				return "", nil
 			}

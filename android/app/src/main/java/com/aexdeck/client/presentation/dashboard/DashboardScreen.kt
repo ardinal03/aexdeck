@@ -113,6 +113,7 @@ fun DashboardScreen(
   onOpenApps: () -> Unit,
   onOpenAudio: () -> Unit,
   onOpenWebLinks: () -> Unit,
+  onOpenQuickFocus: () -> Unit,
   onManualDisconnect: () -> Unit,
   viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -133,11 +134,7 @@ fun DashboardScreen(
   val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
 
   val handlePinnedAppClick: (MacroTile) -> Unit = { tile ->
-    if (state.isEditDeckMode) {
-      viewModel.unpinTile(tile)
-    } else {
-      viewModel.executeTile(tile)
-    }
+    viewModel.onPinnedAppClick(tile)
   }
 
   val navigateToPower: (String?) -> Unit = { deviceId ->
@@ -163,6 +160,11 @@ fun DashboardScreen(
   val navigateToWebLinks: () -> Unit = {
     viewModel.exitEditDeckMode()
     onOpenWebLinks()
+  }
+
+  val navigateToQuickFocus: () -> Unit = {
+    viewModel.exitEditDeckMode()
+    onOpenQuickFocus()
   }
 
   val handleDisconnect: () -> Unit = {
@@ -261,6 +263,7 @@ fun DashboardScreen(
           onRetryMediaUnavailable = viewModel::refreshMedia,
           onOpenApps = navigateToApps,
           onOpenWebLinks = navigateToWebLinks,
+          onOpenQuickFocus = navigateToQuickFocus,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
           onPinnedAppClick = handlePinnedAppClick,
           onReorderPinnedApps = viewModel::reorderPinnedApps,
@@ -293,6 +296,7 @@ fun DashboardScreen(
           onRetryMediaUnavailable = viewModel::refreshMedia,
           onOpenApps = navigateToApps,
           onOpenWebLinks = navigateToWebLinks,
+          onOpenQuickFocus = navigateToQuickFocus,
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
           onPinnedAppClick = handlePinnedAppClick,
           onReorderPinnedApps = viewModel::reorderPinnedApps,
@@ -337,6 +341,20 @@ fun DashboardScreen(
         onUnmuteApp = viewModel::unmuteNotificationApp,
         onClearAll = viewModel::clearNotificationHistory,
         onDismiss = { showNotificationsSheet = false },
+      )
+    }
+
+    val sheetTile = state.appWindowsSheetTile
+    if (sheetTile != null) {
+      val matchingWindows = state.matchingWindowsForTile(sheetTile)
+      AppWindowsPickerBottomSheet(
+        tile = sheetTile,
+        windows = matchingWindows,
+        appIconBytes = state.appIconBytesById[sheetTile.iconId],
+        isExecuting = state.executingTileId != null,
+        onFocusWindow = viewModel::focusWindowFromSheet,
+        onOpenNewWindow = { viewModel.launchNewWindowFromSheet(sheetTile) },
+        onDismiss = viewModel::dismissAppWindowsSheet,
       )
     }
   }
@@ -521,6 +539,7 @@ internal enum class PortraitDashboardHeaderSlot(val key: String) {
   BENTO("dashboard-bento"),
   MEDIA("dashboard-media"),
   QUICK_ACTIONS("dashboard-quick-actions"),
+  QUICK_FOCUS("dashboard-quick-focus"),
   PINNED_HEADER("dashboard-pinned-header"),
 }
 
@@ -567,6 +586,7 @@ private fun PortraitDashboardContent(
   onRetryMediaUnavailable: () -> Unit,
   onOpenApps: () -> Unit,
   onOpenWebLinks: () -> Unit,
+  onOpenQuickFocus: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
@@ -646,6 +666,12 @@ private fun PortraitDashboardContent(
               onRetryUnavailable = onRetryMediaUnavailable,
             )
 
+            PortraitDashboardHeaderSlot.QUICK_FOCUS -> QuickFocusDashboardPill(
+              windowsState = state.windowsState,
+              appIconBytesById = state.appIconBytesById,
+              onClick = onOpenQuickFocus,
+            )
+
             PortraitDashboardHeaderSlot.PINNED_HEADER -> PinnedAppsHeader(
               pinnedCount = pinnedApps.size,
               isEditMode = state.isEditDeckMode,
@@ -665,6 +691,7 @@ private fun PortraitDashboardContent(
         }
       } else {
         items(pinnedApps, key = { it.id }) { tile ->
+          val matching = state.matchingWindowsForTile(tile)
           ReorderableItem(reorderableState, key = tile.id) { isDragging ->
             CompactPinnedAppTile(
               tile = tile,
@@ -672,6 +699,8 @@ private fun PortraitDashboardContent(
               isExecuting = state.executingTileId == tile.id,
               isDragging = isDragging,
               isEditMode = state.isEditDeckMode,
+              runningWindowCount = matching.size,
+              isAnyWindowFocused = matching.any { it.focused },
               onClick = {
                 if (state.isEditDeckMode || state.executingTileId == null) {
                   haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -724,6 +753,7 @@ private fun LandscapeDashboardContent(
   onRetryMediaUnavailable: () -> Unit,
   onOpenApps: () -> Unit,
   onOpenWebLinks: () -> Unit,
+  onOpenQuickFocus: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
@@ -816,6 +846,13 @@ private fun LandscapeDashboardContent(
         modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
       )
 
+      QuickFocusDashboardPill(
+        windowsState = state.windowsState,
+        appIconBytesById = state.appIconBytesById,
+        onClick = onOpenQuickFocus,
+        modifier = Modifier.padding(start = 6.dp, end = 18.dp),
+      )
+
       PinnedAppsHeader(
         pinnedCount = pinnedApps.size,
         isEditMode = state.isEditDeckMode,
@@ -848,6 +885,7 @@ private fun LandscapeDashboardContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             items(pinnedApps, key = { it.id }) { tile ->
+              val matching = state.matchingWindowsForTile(tile)
               ReorderableItem(reorderableState, key = tile.id) { isDragging ->
                 CompactPinnedAppTile(
                   tile = tile,
@@ -855,6 +893,8 @@ private fun LandscapeDashboardContent(
                   isExecuting = state.executingTileId == tile.id,
                   isDragging = isDragging,
                   isEditMode = state.isEditDeckMode,
+                  runningWindowCount = matching.size,
+                  isAnyWindowFocused = matching.any { it.focused },
                   onClick = {
                     if (state.isEditDeckMode || state.executingTileId == null) {
                       haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1746,6 +1786,8 @@ private fun CompactPinnedAppTile(
   isExecuting: Boolean,
   isDragging: Boolean,
   isEditMode: Boolean,
+  runningWindowCount: Int = 0,
+  isAnyWindowFocused: Boolean = false,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1828,6 +1870,14 @@ private fun CompactPinnedAppTile(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(),
+      )
+    }
+
+    if (!isEditMode && runningWindowCount > 0) {
+      PinnedAppRunningIndicator(
+        runningCount = runningWindowCount,
+        isAnyFocused = isAnyWindowFocused,
+        modifier = Modifier.align(Alignment.BottomCenter),
       )
     }
   }

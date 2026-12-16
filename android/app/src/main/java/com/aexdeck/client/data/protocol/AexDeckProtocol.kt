@@ -35,6 +35,7 @@ object AexDeckProtocol {
   const val TYPE_AUDIO_STATE = "audio_state"
   const val TYPE_POWER_STATE = "power_state"
   const val TYPE_NOTIFICATION_EVENT = "notification_event"
+  const val TYPE_WINDOWS_STATE = "windows_state"
   const val TYPE_DISCONNECT = "disconnect"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
@@ -311,6 +312,38 @@ object AexDeckProtocol {
   @Serializable
   data class AppLaunchParamsDto(
     @SerialName("desktop_id") val desktopId: String,
+  )
+
+  @Serializable
+  data class WindowFocusParamsDto(
+    @SerialName("window_id") val windowId: String,
+  )
+
+  @Serializable
+  data class DesktopWindowDto(
+    val id: String = "",
+    val title: String = "",
+    @SerialName("app_name") val appName: String = "",
+    @SerialName("desktop_id") val desktopId: String = "",
+    @SerialName("icon_id") val iconId: String = "",
+    @SerialName("workspace_index") val workspaceIndex: Int = 0,
+    @SerialName("monitor_index") val monitorIndex: Int = 0,
+    @SerialName("monitor_name") val monitorName: String = "",
+    val focused: Boolean = false,
+    val minimized: Boolean = false,
+    @SerialName("demands_attention") val demandsAttention: Boolean = false,
+  )
+
+  @Serializable
+  data class WindowsStateDto(
+    val available: Boolean = false,
+    @SerialName("setup_required") val setupRequired: Boolean = false,
+    @SerialName("setup_hint") val setupHint: String = "",
+    @SerialName("bridge_version") val bridgeVersion: String = "",
+    @SerialName("active_workspace") val activeWorkspace: Int = 0,
+    @SerialName("workspace_count") val workspaceCount: Int = 1,
+    @SerialName("focused_window_id") val focusedWindowId: String = "",
+    val windows: List<DesktopWindowDto> = emptyList(),
   )
 
   @Serializable
@@ -890,6 +923,58 @@ object AexDeckProtocol {
   fun parseNotificationEventJson(raw: String): NotificationEventDto? = runCatching {
     val el = json.parseToJsonElement(raw)
     parseNotificationEvent(el)
+  }.getOrNull()
+
+  fun parseWindowsState(payload: JsonElement?): WindowsStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    if (!payload.containsKey("windows") && !(payload.containsKey("setup_required") && payload.containsKey("bridge_version"))) {
+      return null
+    }
+    if (
+      payload.containsKey("displays") ||
+      payload.containsKey("devices") ||
+      payload.containsKey("sinks") ||
+      payload.containsKey("has_active_player") ||
+      payload.containsKey("profile_available") ||
+      payload.containsKey("apps") ||
+      payload.containsKey("profiles")
+    ) {
+      return null
+    }
+    return runCatching {
+      val raw = json.decodeFromJsonElement(WindowsStateDto.serializer(), payload)
+      val boundedWindows = raw.windows
+        .asSequence()
+        .mapNotNull { w ->
+          val cleanId = w.id.trim()
+          if (cleanId.isEmpty()) return@mapNotNull null
+          w.copy(
+            id = cleanId,
+            title = w.title.trim().take(160),
+            appName = w.appName.trim().take(80),
+            desktopId = w.desktopId.trim(),
+            iconId = w.iconId.trim(),
+            workspaceIndex = w.workspaceIndex.coerceAtLeast(-1),
+            monitorIndex = w.monitorIndex.coerceAtLeast(0),
+            monitorName = w.monitorName.trim().take(64),
+          )
+        }
+        .take(64)
+        .toList()
+      raw.copy(
+        setupHint = raw.setupHint.trim().take(240),
+        bridgeVersion = raw.bridgeVersion.trim().take(32),
+        activeWorkspace = raw.activeWorkspace.coerceAtLeast(0),
+        workspaceCount = raw.workspaceCount.coerceAtLeast(1),
+        focusedWindowId = raw.focusedWindowId.trim(),
+        windows = boundedWindows,
+      )
+    }.getOrNull()
+  }
+
+  fun parseWindowsStateJson(raw: String): WindowsStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseWindowsState(el)
   }.getOrNull()
 
   fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {

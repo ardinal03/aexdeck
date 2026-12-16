@@ -18,6 +18,7 @@ const (
 	TypeAudioState        = "audio_state"
 	TypePowerState        = "power_state"
 	TypeNotificationEvent = "notification_event"
+	TypeWindowsState      = "windows_state"
 	TypeDisconnect        = "disconnect"
 )
 
@@ -371,4 +372,29 @@ type NotificationEventPayload struct {
 	ReplacesID uint32 `json:"replaces_id,omitempty"`
 	Urgency    string `json:"urgency,omitempty"`
 	Timestamp  int64  `json:"timestamp"`
+}
+
+type DesktopWindowPayload struct {
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	AppName          string `json:"app_name"`
+	DesktopID        string `json:"desktop_id,omitempty"`
+	IconID           string `json:"icon_id,omitempty"`
+	WorkspaceIndex   int    `json:"workspace_index"`
+	MonitorIndex     int    `json:"monitor_index"`
+	MonitorName      string `json:"monitor_name,omitempty"`
+	Focused          bool   `json:"focused"`
+	Minimized        bool   `json:"minimized"`
+	DemandsAttention bool   `json:"demands_attention"`
+}
+
+type WindowsStatePayload struct {
+	Available       bool                   `json:"available"`
+	SetupRequired   bool                   `json:"setup_required"`
+	SetupHint       string                 `json:"setup_hint,omitempty"`
+	BridgeVersion   string                 `json:"bridge_version,omitempty"`
+	ActiveWorkspace int                    `json:"active_workspace"`
+	WorkspaceCount  int                    `json:"workspace_count"`
+	FocusedWindowID string                 `json:"focused_window_id,omitempty"`
+	Windows         []DesktopWindowPayload `json:"windows"`
 }
