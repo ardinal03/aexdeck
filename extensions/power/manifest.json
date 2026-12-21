@@ -3,7 +3,7 @@
   "id": "power",
   "name": "Power, Fan & Resources",
   "description": "Control GNOME Power Profiles, fan boost (hwmon), thermal telemetry, system resources, and power actions",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entrypoint": "aexdeck-ext-power",
   "actions": [
     "power_get",

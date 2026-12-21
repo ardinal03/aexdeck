@@ -29,8 +29,8 @@ val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
   !releaseKeyAlias.isNullOrBlank() &&
   !releaseKeyPassword.isNullOrBlank()
 
-val aexdeckVersionName = (findProperty("aexdeckVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.0"
-val aexdeckVersionCode = (findProperty("aexdeckVersionCode") as String?)?.toIntOrNull() ?: 20100
+val aexdeckVersionName = (findProperty("aexdeckVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.2.0"
+val aexdeckVersionCode = (findProperty("aexdeckVersionCode") as String?)?.toIntOrNull() ?: 20200
 
 android {
   namespace = "com.aexdeck.client"
