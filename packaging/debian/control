@@ -4,12 +4,11 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Depends: libc6 (>= 2.38), libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libgdk-pixbuf-2.0-0, librsvg2-common, libglib2.0-bin, pulseaudio-utils, avahi-daemon
-Recommends: ddcutil, bluez
+Suggests: aexdeck-extensions, aexdeck-ext-quickfocus, aexdeck-ext-notifications, aexdeck-ext-display, aexdeck-ext-power, aexdeck-ext-battery, aexdeck-ext-web
 Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
 Homepage: https://github.com/ardinal03/aexdeck
 Description: AEXDeck — Local-First Control Deck for Ubuntu & Debian-Based Linux
  A local-first Ubuntu 24.04+ GNOME desktop control daemon with a GTK3 AppIndicator
  tray, optional systemd user service, mutual Ed25519 TLS transport (aexdeck-1),
- mDNS/UDP discovery, and real-time audio, media, multi-monitor display,
- power/thermal/fan, battery, web links, Quick Focus window switching, and
- application launcher controls.
+ mDNS/UDP discovery, core App Launcher, Audio Studio, MPRIS2 Media, and Lock
+ Screen controls, plus a pluggable out-of-process extension platform.

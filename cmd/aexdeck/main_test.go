@@ -87,8 +87,10 @@ func TestRunDoctorSkipsQuickFocusWhenExtensionNotInstalled(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d:\n%s", code, buf.String())
 	}
-	if strings.Contains(buf.String(), "Quick Focus Bridge") {
-		t.Fatalf("did not expect Quick Focus Bridge check when quickfocus extension is absent:\n%s", buf.String())
+	for _, unexpected := range []string{"Quick Focus Bridge", "External Display DDC", "Fan Boost (hwmon)", "Bluetooth Battery"} {
+		if strings.Contains(buf.String(), unexpected) {
+			t.Fatalf("did not expect %q check when extensions are absent:\n%s", unexpected, buf.String())
+		}
 	}
 }
 

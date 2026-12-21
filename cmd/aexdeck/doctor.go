@@ -81,18 +81,22 @@ func runDoctor(w io.Writer, cfg config.Config, deps doctorDeps) int {
 
 	checks := []doctorCheck{
 		checkDesktopSession(deps),
+		checkPipeWireAudio(deps),
+		checkAvahi(deps),
+		checkFirewall(deps, cfg.HTTPSPort, udpPort),
 	}
 	if deps.hasExtension == nil || deps.hasExtension("quickfocus") {
 		checks = append(checks, checkQuickFocusBridge(deps, cfg.Development))
 	}
-	checks = append(checks,
-		checkPipeWireAudio(deps),
-		checkAvahi(deps),
-		checkDDCUtil(deps),
-		checkFanControl(deps),
-		checkBlueZBattery(deps),
-		checkFirewall(deps, cfg.HTTPSPort, udpPort),
-	)
+	if deps.hasExtension == nil || deps.hasExtension("display") {
+		checks = append(checks, checkDDCUtil(deps))
+	}
+	if deps.hasExtension == nil || deps.hasExtension("power") {
+		checks = append(checks, checkFanControl(deps))
+	}
+	if deps.hasExtension == nil || deps.hasExtension("battery") {
+		checks = append(checks, checkBlueZBattery(deps))
+	}
 
 	failures := 0
 	warnings := 0

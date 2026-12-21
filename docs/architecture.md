@@ -35,9 +35,9 @@ AEXDeck runs a single self-contained Go daemon (`aexdeck`, Ubuntu 24.04 LTS+ GNO
 | UDP discovery / wake | `18444` | `8444` |
 
 ### Debian Packaging (`packaging/`, `scripts/package.sh`)
-- **Official target:** Ubuntu 24.04 LTS+ (`noble` & `26.04+`, `libc6 (>= 2.38)`, `libgtk-3-0t64 | libgtk-3-0`, `libayatana-appindicator3-1`, `libgdk-pixbuf-2.0-0`, `librsvg2-common`, `libglib2.0-bin`, `pulseaudio-utils`, `avahi-daemon`; `Recommends: ddcutil, bluez`).
+- **Official target:** Ubuntu 24.04 LTS+ (`noble` & `26.04+`, `libc6 (>= 2.38)`, `libgtk-3-0t64 | libgtk-3-0`, `libayatana-appindicator3-1`, `libgdk-pixbuf-2.0-0`, `librsvg2-common`, `libglib2.0-bin`, `pulseaudio-utils`, `avahi-daemon`).
 - **Opt-in autostart (`systemd --user`):** Installs `/usr/lib/systemd/user/aexdeck.service` (`ExecStart=/usr/bin/aexdeck --background`, `PartOf=graphical-session.target`, `Restart=on-failure`, `RestartSec=3`) **without** a `graphical-session.target.wants` symlink, so auto-start on Ubuntu login is disabled by default (users may opt in via `systemctl --user enable --now aexdeck.service`). `postinst` removes legacy pre-1.0.0 `/etc/xdg/autostart/aexdeck.desktop` and never spawns a GTK daemon as root. `prerm` gracefully stops running instances (`SIGTERM`).
-- **Hardware rules & optional helper scripts:** Installs udev rules (`60-aexdeck-i2c.rules` with `uaccess`, `60-aexdeck-fan.rules` with `aexdeck-fan`), `i2c-dev` module load conf, and bundles optional one-time setup scripts under `/usr/share/aexdeck/scripts/`.
+- **Pluggable extensions & hardware rules:** Core `.deb` ships zero hardware udev rules or GNOME Shell bridges. Each optional extension (`aexdeck-ext-{quickfocus,notifications,display,power,battery,web}`) installs into `/usr/lib/aexdeck/extensions/<id>/` and bundles its own hardware rules/helpers (`60-aexdeck-i2c.rules`, `aexdeck-i2c.conf`, `60-aexdeck-fan.rules`, `aexdeck-bridge@aexdeck.dev`, `/usr/share/aexdeck/scripts/setup-*.sh`); optional metapackage `aexdeck-extensions` installs all six together.
 
 ---
 

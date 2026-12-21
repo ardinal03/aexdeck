@@ -162,6 +162,8 @@ class DashboardViewModel @Inject constructor(
   private var fanToggleJob: Job? = null
   private var powerProfileJob: Job? = null
   private var macroTileJob: Job? = null
+  private var displaySyncJob: Job? = null
+  private var powerSyncJob: Job? = null
   private var batterySyncJob: Job? = null
   private var batteryRefreshJob: Job? = null
   private var windowsSyncJob: Job? = null
@@ -226,6 +228,10 @@ class DashboardViewModel @Inject constructor(
           powerProfileJob = null
           macroTileJob?.cancel()
           macroTileJob = null
+          displaySyncJob?.cancel()
+          displaySyncJob = null
+          powerSyncJob?.cancel()
+          powerSyncJob = null
           batterySyncJob?.cancel()
           batterySyncJob = null
           batteryRefreshJob?.cancel()
@@ -276,25 +282,67 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       connectionRepository.extensionsState.collect { extState ->
-        val prevQuickFocusEnabled = _uiState.value.quickFocusEnabled
+        val prevState = _uiState.value
+        val prevQuickFocusEnabled = prevState.quickFocusEnabled
+        val prevDisplayEnabled = prevState.displayEnabled
+        val prevPowerEnabled = prevState.powerEnabled
+        val prevBatteryEnabled = prevState.batteryEnabled
+
         val nextQuickFocusEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+        val nextDisplayEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)
+        val nextPowerEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)
+        val nextBatteryEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
+
         if (extState.synced && !nextQuickFocusEnabled) {
           windowsSyncJob?.cancel()
           windowsSyncJob = null
         }
+        if (extState.synced && !nextDisplayEnabled) {
+          displaySyncJob?.cancel()
+          displaySyncJob = null
+          nightLightToggleJob?.cancel()
+          nightLightToggleJob = null
+        }
+        if (extState.synced && !nextPowerEnabled) {
+          powerSyncJob?.cancel()
+          powerSyncJob = null
+          fanToggleJob?.cancel()
+          fanToggleJob = null
+          powerProfileJob?.cancel()
+          powerProfileJob = null
+        }
+        if (extState.synced && !nextBatteryEnabled) {
+          batterySyncJob?.cancel()
+          batterySyncJob = null
+          batteryRefreshJob?.cancel()
+          batteryRefreshJob = null
+        }
+
         _uiState.update { current ->
           current.copy(
             extensionsState = extState,
             appWindowsSheetTile = if (nextQuickFocusEnabled) current.appWindowsSheetTile else null,
+            isTogglingNightLight = if (nextDisplayEnabled) current.isTogglingNightLight else false,
+            isTogglingFan = if (nextPowerEnabled) current.isTogglingFan else false,
+            isCyclingPowerProfile = if (nextPowerEnabled) current.isCyclingPowerProfile else false,
+            selectedBatteryDeviceId = if (nextBatteryEnabled) current.selectedBatteryDeviceId else null,
+            isRefreshingBattery = if (nextBatteryEnabled) current.isRefreshingBattery else false,
           )
         }
-        if (
-          !prevQuickFocusEnabled &&
-          nextQuickFocusEnabled &&
-          _uiState.value.connectionState is ConnectionState.Connected &&
-          !_uiState.value.windowsState.synced
-        ) {
-          syncWindowsSummary()
+
+        if (_uiState.value.connectionState is ConnectionState.Connected) {
+          if (!prevQuickFocusEnabled && nextQuickFocusEnabled && !_uiState.value.windowsState.synced) {
+            syncWindowsSummary()
+          }
+          if (!prevDisplayEnabled && nextDisplayEnabled && !_uiState.value.displayState.synced) {
+            syncDisplaySummary()
+          }
+          if (!prevPowerEnabled && nextPowerEnabled && !_uiState.value.powerState.synced) {
+            syncPowerSummary()
+          }
+          if (!prevBatteryEnabled && nextBatteryEnabled && !_uiState.value.batteryState.synced) {
+            syncBatterySummary()
+          }
         }
       }
     }
@@ -429,12 +477,35 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun syncDisplaySummary() {
-    viewModelScope.launch {
-      getDisplayStateUseCase()
+    val extState = connectionRepository.extensionsState.value
+    if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+      return
     }
+    if (_uiState.value.extensionsState.synced && !_uiState.value.displayEnabled) {
+      return
+    }
+    if (displaySyncJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        getDisplayStateUseCase()
+      } finally {
+        if (displaySyncJob === coroutineContext[Job]) {
+          displaySyncJob = null
+        }
+      }
+    }
+    displaySyncJob = job
+    job.start()
   }
 
   private fun syncBatterySummary() {
+    val extState = connectionRepository.extensionsState.value
+    if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+      return
+    }
+    if (_uiState.value.extensionsState.synced && !_uiState.value.batteryEnabled) {
+      return
+    }
     if (batterySyncJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
@@ -477,6 +548,7 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun refreshBattery() {
+    if (!_uiState.value.batteryEnabled) return
     if (_uiState.value.isRefreshingBattery || batteryRefreshJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshingBattery = true) }
@@ -524,9 +596,25 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun syncPowerSummary() {
-    viewModelScope.launch {
-      getPowerStateUseCase()
+    val extState = connectionRepository.extensionsState.value
+    if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+      return
     }
+    if (_uiState.value.extensionsState.synced && !_uiState.value.powerEnabled) {
+      return
+    }
+    if (powerSyncJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        getPowerStateUseCase()
+      } finally {
+        if (powerSyncJob === coroutineContext[Job]) {
+          powerSyncJob = null
+        }
+      }
+    }
+    powerSyncJob = job
+    job.start()
   }
 
   private fun syncWindowsSummary() {
@@ -573,6 +661,7 @@ class DashboardViewModel @Inject constructor(
 
   fun toggleFanMode() {
     val current = _uiState.value
+    if (!current.powerEnabled) return
     if (current.isTogglingFan || fanToggleJob?.isActive == true) return
     val fan = current.powerState.fan
     if (!fan.supported) return
@@ -667,11 +756,12 @@ class DashboardViewModel @Inject constructor(
 
   fun toggleNightLight() {
     val current = _uiState.value
+    if (!current.displayEnabled) return
     if (current.isTogglingNightLight || nightLightToggleJob?.isActive == true) return
     val nightLight = current.displayState.nightLight
     if (!nightLight.supported) return
     val nextEnabled = !(nightLight.enabled || nightLight.active)
-    nightLightToggleJob = viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isTogglingNightLight = true) }
       try {
         val res = setNightLightUseCase(enabled = nextEnabled)
@@ -694,10 +784,13 @@ class DashboardViewModel @Inject constructor(
         }
       }
     }
+    nightLightToggleJob = job
+    job.start()
   }
 
   fun cyclePowerProfile() {
     val current = _uiState.value
+    if (!current.powerEnabled) return
     if (current.isCyclingPowerProfile || powerProfileJob?.isActive == true) return
     val nextProfile = nextPowerProfile(current.powerState) ?: return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -907,6 +1000,10 @@ class DashboardViewModel @Inject constructor(
       powerProfileJob = null
       macroTileJob?.cancel()
       macroTileJob = null
+      displaySyncJob?.cancel()
+      displaySyncJob = null
+      powerSyncJob?.cancel()
+      powerSyncJob = null
       batterySyncJob?.cancel()
       batterySyncJob = null
       batteryRefreshJob?.cancel()

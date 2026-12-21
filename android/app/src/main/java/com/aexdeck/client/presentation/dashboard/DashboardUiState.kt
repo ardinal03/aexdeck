@@ -75,6 +75,18 @@ data class DashboardUiState(
   val notificationsExtensionEnabled: Boolean
     get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)
 
+  val displayEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)
+
+  val powerEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)
+
+  val batteryEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
+
+  val webEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB)
+
   fun matchingWindowsForTile(tile: MacroTile): List<DesktopWindow> {
     val desktopId = tile.desktopId.trim()
     if (!quickFocusEnabled || desktopId.isEmpty() || !windowsState.available) return emptyList()

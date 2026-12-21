@@ -1619,4 +1619,203 @@ class DashboardViewModelTest {
     assertFalse(vm.uiState.value.quickFocusEnabled)
     assertFalse(completed)
   }
+
+  @Test
+  fun dashboardUiStateExposesRemainingExtensionFlagsForLegacyAndSyncedHosts() {
+    // Legacy unsynced host keeps all built-in extensions enabled.
+    val legacyState = DashboardUiState(extensionsState = HostExtensionsState(synced = false))
+    assertTrue(legacyState.displayEnabled)
+    assertTrue(legacyState.powerEnabled)
+    assertTrue(legacyState.batteryEnabled)
+    assertTrue(legacyState.webEnabled)
+
+    // Synced host with all extensions disabled (Core-only mode).
+    val coreOnlyState = DashboardUiState(
+      extensionsState = HostExtensionsState(
+        synced = true,
+        extensions = listOf(
+          HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "disabled"),
+          HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+          HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+          HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "disabled"),
+        ),
+      ),
+    )
+    assertFalse(coreOnlyState.displayEnabled)
+    assertFalse(coreOnlyState.powerEnabled)
+    assertFalse(coreOnlyState.batteryEnabled)
+    assertFalse(coreOnlyState.webEnabled)
+
+    // Synced host with a subset enabled (`display` + `web` running; `power` error; `battery` disabled).
+    val subsetState = DashboardUiState(
+      extensionsState = HostExtensionsState(
+        synced = true,
+        extensions = listOf(
+          HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "running"),
+          HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "error"),
+          HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+          HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "running"),
+        ),
+      ),
+    )
+    assertTrue(subsetState.displayEnabled)
+    assertFalse(subsetState.powerEnabled)
+    assertFalse(subsetState.batteryEnabled)
+    assertTrue(subsetState.webEnabled)
+  }
+
+  @Test
+  fun extensionsStateSkipsBatteryDisplayPowerSyncWhenDisabledAndSyncsWhenEnabled() = runTest(testDispatcher) {
+    batteryFlow.value = BatteryState(available = false, synced = false)
+    displayFlow.value = DisplayState(available = false, synced = false)
+    powerFlow.value = PowerState(available = false, synced = false)
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.displayEnabled)
+    assertFalse(vm.uiState.value.powerEnabled)
+    assertFalse(vm.uiState.value.batteryEnabled)
+    assertFalse(vm.uiState.value.webEnabled)
+    coVerify(exactly = 0) { batteryRepo.getBattery() }
+    coVerify(exactly = 0) { displayRepo.getDisplay() }
+    coVerify(exactly = 0) { powerRepo.getPower() }
+
+    // Transition battery, display, and power to running -> triggers initial sync for each unsynced state.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "running"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.displayEnabled)
+    assertTrue(vm.uiState.value.powerEnabled)
+    assertTrue(vm.uiState.value.batteryEnabled)
+    assertTrue(vm.uiState.value.webEnabled)
+    coVerify(exactly = 1) { batteryRepo.getBattery() }
+    coVerify(exactly = 1) { displayRepo.getDisplay() }
+    coVerify(exactly = 1) { powerRepo.getPower() }
+  }
+
+  @Test
+  fun extensionsStateCancelsInFlightBatterySyncAndActionJobsWhenDisabled() = runTest(testDispatcher) {
+    batteryFlow.value = BatteryState(available = true, synced = false)
+    displayFlow.value = DisplayState(
+      available = true,
+      nightLight = NightLightState(supported = true, enabled = false, active = false),
+      synced = true,
+    )
+    powerFlow.value = PowerState(
+      available = true,
+      profileAvailable = true,
+      activeProfile = PowerProfile.BALANCED,
+      availableProfiles = listOf(PowerProfile.POWER_SAVER, PowerProfile.BALANCED, PowerProfile.PERFORMANCE),
+      fan = FanState(supported = true, controllable = true, setupRequired = false, mode = FanMode.AUTO),
+      synced = true,
+    )
+
+    var batterySyncCompleted = false
+    var nightLightCompleted = false
+    var fanCompleted = false
+    var powerProfileCompleted = false
+
+    coEvery { batteryRepo.getBattery() } coAnswers {
+      delay(300)
+      batterySyncCompleted = true
+      MacroResult(success = true)
+    }
+    coEvery { displayRepo.setNightLight(any(), any()) } coAnswers {
+      delay(300)
+      nightLightCompleted = true
+      MacroResult(success = true)
+    }
+    coEvery { powerRepo.setFanMode(any()) } coAnswers {
+      delay(300)
+      fanCompleted = true
+      MacroResult(success = true)
+    }
+    coEvery { powerRepo.setPowerProfile(any()) } coAnswers {
+      delay(300)
+      powerProfileCompleted = true
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceTimeBy(50)
+
+    vm.toggleNightLight()
+    vm.toggleFanMode()
+    vm.cyclePowerProfile()
+    advanceTimeBy(50)
+
+    assertTrue(vm.uiState.value.isTogglingNightLight)
+    assertTrue(vm.uiState.value.isTogglingFan)
+    assertTrue(vm.uiState.value.isCyclingPowerProfile)
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertFalse(batterySyncCompleted)
+    assertFalse(nightLightCompleted)
+    assertFalse(fanCompleted)
+    assertFalse(powerProfileCompleted)
+    assertFalse(vm.uiState.value.isTogglingNightLight)
+    assertFalse(vm.uiState.value.isTogglingFan)
+    assertFalse(vm.uiState.value.isCyclingPowerProfile)
+  }
+
+  @Test
+  fun portraitHeaderSlotsAdaptCountAccuratelyAcrossExtensionCombinations() {
+    // Core-only mode (no Bento, no Quick Focus) -> 4 header items before pinned apps.
+    val coreOnlySlots = visiblePortraitDashboardHeaderSlots(showSystemBento = false, quickFocusEnabled = false)
+    assertEquals(
+      listOf(
+        PortraitDashboardHeaderSlot.VOLUME,
+        PortraitDashboardHeaderSlot.MEDIA,
+        PortraitDashboardHeaderSlot.QUICK_ACTIONS,
+        PortraitDashboardHeaderSlot.PINNED_HEADER,
+      ),
+      coreOnlySlots,
+    )
+    assertNull(resolvePortraitPinnedReorderIndices(3, 4, coreOnlySlots.size, pinnedCount = 3))
+    assertEquals(0 to 2, resolvePortraitPinnedReorderIndices(4, 6, coreOnlySlots.size, pinnedCount = 3))
+
+    // Bento enabled, Quick Focus disabled -> 5 header items.
+    val bentoOnlySlots = visiblePortraitDashboardHeaderSlots(showSystemBento = true, quickFocusEnabled = false)
+    assertEquals(5, bentoOnlySlots.size)
+    assertTrue(PortraitDashboardHeaderSlot.BENTO in bentoOnlySlots)
+    assertFalse(PortraitDashboardHeaderSlot.QUICK_FOCUS in bentoOnlySlots)
+    assertEquals(0 to 1, resolvePortraitPinnedReorderIndices(5, 6, bentoOnlySlots.size, pinnedCount = 2))
+
+    // Quick Focus enabled, Bento disabled -> 5 header items.
+    val quickFocusOnlySlots = visiblePortraitDashboardHeaderSlots(showSystemBento = false, quickFocusEnabled = true)
+    assertEquals(5, quickFocusOnlySlots.size)
+    assertFalse(PortraitDashboardHeaderSlot.BENTO in quickFocusOnlySlots)
+    assertTrue(PortraitDashboardHeaderSlot.QUICK_FOCUS in quickFocusOnlySlots)
+
+    // Both enabled -> 6 header items.
+    val allSlots = visiblePortraitDashboardHeaderSlots(showSystemBento = true, quickFocusEnabled = true)
+    assertEquals(6, allSlots.size)
+  }
 }

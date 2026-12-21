@@ -6,6 +6,8 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.FanMode
 import com.aexdeck.client.domain.model.FanState
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.PowerActionsCapabilities
 import com.aexdeck.client.domain.model.PowerProfile
@@ -51,6 +53,7 @@ class PowerViewModelTest {
   private val testDispatcher = StandardTestDispatcher()
 
   private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var powerFlow: MutableStateFlow<PowerState>
   private lateinit var batteryFlow: MutableStateFlow<BatteryState>
 
@@ -64,6 +67,7 @@ class PowerViewModelTest {
     Dispatchers.setMain(testDispatcher)
     val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
     connectionFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     powerFlow = MutableStateFlow(
       PowerState(
         available = true,
@@ -89,6 +93,7 @@ class PowerViewModelTest {
     macroRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { powerRepo.powerState } returns powerFlow
     every { batteryRepo.batteryState } returns batteryFlow
 
@@ -270,5 +275,57 @@ class PowerViewModelTest {
     runCurrent()
     assertEquals(BannerSeverity.ERROR, vm.uiState.value.banner?.severity)
     assertEquals("battery rpc failed", vm.uiState.value.banner?.message)
+  }
+
+  @Test
+  fun extensionGatingSkipsDisabledPowerOrBatterySyncPollingAndRefresh() = runTest(testDispatcher) {
+    powerFlow.value = PowerState(available = false, synced = false)
+    batteryFlow.value = BatteryState(available = false, synced = false)
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Battery-only mode: syncs battery only, skips power sync and power telemetry polling.
+    assertEquals(false, vm.uiState.value.powerEnabled)
+    assertEquals(true, vm.uiState.value.batteryEnabled)
+    assertEquals("Batteries", vm.uiState.value.topBarTitle)
+    coVerify(exactly = 0) { powerRepo.getPower() }
+    coVerify(exactly = 1) { batteryRepo.getBattery() }
+
+    vm.setTelemetryPollingActive(true)
+    advanceTimeBy(PowerViewModel.TELEMETRY_POLL_INTERVAL_MS * 2)
+    coVerify(exactly = 0) { powerRepo.refreshPower() }
+
+    vm.refreshAll()
+    advanceUntilIdle()
+    coVerify(exactly = 0) { powerRepo.refreshPower() }
+    coVerify(exactly = 1) { batteryRepo.refreshBattery() }
+
+    // Switch to power-only mode: enables power sync & polling, skips battery refresh.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    runCurrent()
+    assertEquals(true, vm.uiState.value.powerEnabled)
+    assertEquals(false, vm.uiState.value.batteryEnabled)
+    assertEquals("Power & Thermal", vm.uiState.value.topBarTitle)
+    coVerify(exactly = 1) { powerRepo.getPower() }
+
+    vm.refreshAll()
+    runCurrent()
+    coVerify(exactly = 1) { powerRepo.refreshPower() }
+    coVerify(exactly = 1) { batteryRepo.refreshBattery() }
+    vm.setTelemetryPollingActive(false)
   }
 }

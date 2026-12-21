@@ -181,6 +181,7 @@ fun PeripheralBatteryCard(
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
   activeProfileLabel: String? = null,
+  title: String = "Power",
 ) {
   val haptics = LocalHapticFeedback.current
   val cardShape = RoundedCornerShape(22.dp)
@@ -217,7 +218,7 @@ fun PeripheralBatteryCard(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Text(
-          text = "Power",
+          text = title,
           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
           color = AexDeckColors.TextPrimary,
         )
