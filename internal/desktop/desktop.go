@@ -966,6 +966,7 @@ func (d *Desktop) onOpenExtensionsFolder() {
 			d.setExtFeedback(fmt.Sprintf("Create folder failed: %v", err))
 			return
 		}
+		_ = os.Chmod(userDir, 0700)
 		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		defer cancel()
 		if err := exec.CommandContext(ctx, "gio", "open", "--", userDir).Run(); err != nil { //nolint:gosec // G204: local user extensions directory, discrete argv with --
