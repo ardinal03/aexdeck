@@ -5,6 +5,8 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DisplayInfo
 import com.aexdeck.client.domain.model.DisplayState
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.NightLightState
 import com.aexdeck.client.domain.repository.ConnectionRepository
@@ -45,6 +47,7 @@ class DisplayViewModelTest {
   private val testDispatcher = StandardTestDispatcher()
 
   private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var displayFlow: MutableStateFlow<DisplayState>
   private lateinit var prefsFlow: MutableStateFlow<AppPreferences>
 
@@ -57,6 +60,7 @@ class DisplayViewModelTest {
     Dispatchers.setMain(testDispatcher)
     val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
     connectionFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     displayFlow = MutableStateFlow(
       DisplayState(
         available = true,
@@ -96,6 +100,7 @@ class DisplayViewModelTest {
     prefsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { displayRepo.displayState } returns displayFlow
     every { prefsRepo.preferences } returns prefsFlow
     coEvery { displayRepo.refreshDisplay() } returns MacroResult(success = true)
@@ -510,5 +515,70 @@ class DisplayViewModelTest {
     vm.applyPreset(75)
     advanceUntilIdle()
     coVerify(exactly = 0) { displayRepo.setAllBrightness(75) }
+  }
+
+  @Test
+  fun disabledDisplayExtensionSuppressesRpcsCancelsInFlightJobsAndClearsBanners() = runTest(testDispatcher) {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Initial refresh and all user RPCs are suppressed while disabled.
+    coVerify(exactly = 0) { displayRepo.refreshDisplay() }
+    vm.applyPreset(50)
+    vm.onDisplayBrightnessChange("builtin:eDP-1", isBuiltin = true, level = 80)
+    vm.onDisplayBrightnessFinished("builtin:eDP-1", isBuiltin = true)
+    vm.toggleNightLight(true)
+    vm.onNightLightTemperatureChange(3500)
+    vm.onNightLightTemperatureFinished()
+    advanceUntilIdle()
+
+    coVerify(exactly = 0) { displayRepo.setAllBrightness(any()) }
+    coVerify(exactly = 0) { displayRepo.setDisplayBrightness(any(), any()) }
+    coVerify(exactly = 0) { displayRepo.setNightLight(any(), any()) }
+
+    // Re-enable display -> triggers refresh; then disable mid-flight -> cancels jobs & clears banner.
+    var nightLightCompleted = false
+    coEvery { displayRepo.refreshDisplay() } returns MacroResult(success = false, error = "temp error")
+    coEvery { displayRepo.setNightLight(enabled = true, temperature = null) } coAnswers {
+      delay(300)
+      nightLightCompleted = true
+      MacroResult(success = true)
+    }
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "running"),
+      ),
+    )
+    runCurrent()
+    coVerify(exactly = 1) { displayRepo.refreshDisplay() }
+    assertEquals("temp error", vm.uiState.value.statusMessage)
+
+    vm.toggleNightLight(true)
+    advanceTimeBy(50)
+    assertTrue(vm.uiState.value.isTogglingNightLight)
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "display", name = "Display", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertFalse(nightLightCompleted)
+    assertFalse(vm.uiState.value.isTogglingNightLight)
+    assertFalse(vm.uiState.value.isRefreshing)
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.statusMessage)
+    assertFalse(vm.uiState.value.displayState.synced)
   }
 }

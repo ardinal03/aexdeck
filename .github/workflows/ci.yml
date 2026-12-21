@@ -65,6 +65,7 @@ jobs:
 
       - name: Build binary & .deb package smoke check
         run: |
+          umask 0002
           ./scripts/package.sh
           ./build/aexdeck --version
           DEB_FILE=$(ls dist/aexdeck_*.deb | head -n1)
@@ -82,6 +83,8 @@ jobs:
             EXT_DEB=$(ls "dist/aexdeck-ext-${ext}_"*.deb | head -n1)
             dpkg-deb --contents "$EXT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/${ext}/manifest.json"
             dpkg-deb --contents "$EXT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/${ext}/aexdeck-ext-${ext}"
+            # Verify scanner invariant: zero group/world-writable paths under /usr/lib/aexdeck/extensions even under umask 0002.
+            ! dpkg-deb --contents "$EXT_DEB" | grep -E '^[d-][rwx-]{4}w|^[d-][rwx-]{7}w' | grep -F "./usr/lib/aexdeck/extensions"
           done
           dpkg-deb --contents "$(ls dist/aexdeck-ext-quickfocus_*.deb | head -n1)" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
           dpkg-deb --contents "$(ls dist/aexdeck-ext-display_*.deb | head -n1)" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
@@ -93,7 +96,16 @@ jobs:
             packaging/root/DEBIAN/prerm \
             packaging/root/DEBIAN/postrm \
             packaging/root-ext-*/DEBIAN/postinst \
+            packaging/root-ext-*/DEBIAN/prerm \
             packaging/root-ext-*/DEBIAN/postrm
+          # Verify v2.1.0 -> v2.2.0+ upgrade Breaks/Replaces metadata on moved-file extensions
+          rm -rf dist/
+          AEXDECK_VERSION=2.2.0 ./scripts/package.sh
+          for ext in quickfocus display power battery; do
+            EXT_DEB="dist/aexdeck-ext-${ext}_2.2.0_$(dpkg --print-architecture).deb"
+            dpkg-deb --info "$EXT_DEB" | grep -Fq "Breaks: aexdeck (<= 2.1.0)"
+            dpkg-deb --info "$EXT_DEB" | grep -Fq "Replaces: aexdeck (<= 2.1.0)"
+          done
 
   android-client:
     name: Android Client (Kotlin + Lint + R8)

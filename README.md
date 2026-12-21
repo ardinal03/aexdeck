@@ -171,16 +171,14 @@ Pre-built **Ubuntu 24.04 LTS+ (`.deb`, `amd64`)** packages and **Android (`.apk`
 
 ### 1. Install the Ubuntu Host (`.deb`)
 ```bash
-# Install Core (App Launcher, Audio Studio, Media Player, Lock Screen + Extension Host):
-sudo apt install ./aexdeck_<version>_amd64.deb
+# Option A: Install or upgrade Core + all 6 official extensions together (recommended):
+sudo apt install ./aexdeck_<version>_amd64.deb \
+                 ./aexdeck-ext-*_<version>_amd64.deb \
+                 ./aexdeck-extensions_<version>_all.deb
 
-# Install any optional pluggable extensions you want (or install all 6 via aexdeck-extensions):
-sudo apt install ./aexdeck-ext-quickfocus_<version>_amd64.deb \
-                 ./aexdeck-ext-display_<version>_amd64.deb \
-                 ./aexdeck-ext-power_<version>_amd64.deb \
-                 ./aexdeck-ext-battery_<version>_amd64.deb \
-                 ./aexdeck-ext-notifications_<version>_amd64.deb \
-                 ./aexdeck-ext-web_<version>_amd64.deb
+# Option B: Install Core only (App Launcher, Audio Studio, Media Player, Lock Screen + Extension Host):
+# sudo apt install ./aexdeck_<version>_amd64.deb
+# (Or pass Core + only the specific aexdeck-ext-<id>_<version>_amd64.deb packages you want in one command.)
 
 # Launch manually (opens GTK3 window + system tray) from your Applications menu or CLI:
 aexdeck

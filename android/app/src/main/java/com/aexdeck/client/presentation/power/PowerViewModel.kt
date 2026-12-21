@@ -95,11 +95,22 @@ class PowerViewModel @Inject constructor(
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
-    PowerUiState(
-      powerState = powerRepository.powerState.value,
-      batteryState = batteryRepository.batteryState.value,
-      extensionsState = connectionRepository.extensionsState.value,
-    ),
+    run {
+      val initialExt = connectionRepository.extensionsState.value
+      PowerUiState(
+        powerState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+          powerRepository.powerState.value
+        } else {
+          PowerState()
+        },
+        batteryState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+          batteryRepository.batteryState.value
+        } else {
+          BatteryState()
+        },
+        extensionsState = initialExt,
+      )
+    },
   )
   val uiState: StateFlow<PowerUiState> = _uiState.asStateFlow()
 
@@ -121,12 +132,14 @@ class PowerViewModel @Inject constructor(
   init {
     viewModelScope.launch {
       powerRepository.powerState.collect { remote ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) return@collect
         _uiState.update { it.copy(powerState = remote) }
       }
     }
 
     viewModelScope.launch {
       batteryRepository.batteryState.collect { remote ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) return@collect
         _uiState.update { current ->
           val nextFocused = current.focusedBatteryDeviceId?.takeIf { focusedId ->
             remote.devices.any { it.id == focusedId }

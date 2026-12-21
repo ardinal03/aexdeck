@@ -159,16 +159,17 @@ func (f *FrameConn) WriteEnvelope(msgType string, payload any) error {
 	if len(encoded) == 0 || len(encoded) > MaxFrameBytes {
 		return fmt.Errorf("ipc frame too large: %d", len(encoded))
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(encoded)))
+	frame := make([]byte, 4+len(encoded))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(encoded)))
+	copy(frame[4:], encoded)
 
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	_ = f.conn.SetWriteDeadline(time.Now().Add(DefaultWriteTimeout))
-	if _, err := f.conn.Write(header[:]); err != nil {
-		return err
-	}
-	if _, err := f.conn.Write(encoded); err != nil {
+	if _, err := f.conn.Write(frame); err != nil {
+		// Any partial write or deadline timeout leaves the stream framing ambiguous;
+		// fail fast by closing the connection so both peers reconnect cleanly.
+		_ = f.conn.Close()
 		return err
 	}
 	return nil

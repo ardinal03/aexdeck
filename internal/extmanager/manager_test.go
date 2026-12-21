@@ -481,3 +481,110 @@ func TestManagerConcurrentRescanEnableDisableNoRace(t *testing.T) {
 		t.Fatalf("expected clean disabled state after concurrent operations, got %+v", recs)
 	}
 }
+
+func TestManagerManifestTamperInvalidatesUserApproval(t *testing.T) {
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	sysDir := t.TempDir()
+	userDir := filepath.Join(dataDir, "extensions")
+
+	writeTestExtension(t, userDir, extsdk.Manifest{
+		APIVersion: extsdk.APIVersion,
+		ID:         "demo-ext",
+		Name:       "Demo Ext",
+		Version:    "1.0.0",
+		Entrypoint: "demo-bin",
+		Actions:    []string{"demo_ping"},
+		StateTypes: []string{"demo_state"},
+	}, "bin-v1")
+
+	mgr, err := NewManager(Config{
+		ConfigDir:   cfgDir,
+		DataDir:     dataDir,
+		SystemDir:   sysDir,
+		UserDir:     userDir,
+		Development: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	mgr.spawnArgsFn = func(_ DiscoveredExtension) (string, []string) {
+		return os.Args[0], []string{"-test.run=^TestHelperExtProcess$"}
+	}
+	mgr.spawnExtraEnv = []string{
+		"AEXDECK_EXT_TEST_HELPER=1",
+		"AEXDECK_EXT_TEST_ID=demo-ext",
+	}
+
+	mgr.Start()
+	if err := mgr.Enable("demo-ext"); err != nil {
+		t.Fatalf("Enable failed: %v", err)
+	}
+
+	// Tamper manifest.json to add a new host service & action WITHOUT modifying the binary.
+	writeTestExtension(t, userDir, extsdk.Manifest{
+		APIVersion:   extsdk.APIVersion,
+		ID:           "demo-ext",
+		Name:         "Demo Ext",
+		Version:      "1.0.0",
+		Entrypoint:   "demo-bin",
+		Actions:      []string{"demo_ping", "demo_extra"},
+		StateTypes:   []string{"demo_state"},
+		HostServices: []string{"apps.resolve_window_app"},
+	}, "bin-v1")
+
+	mgr.Rescan()
+	recs := mgr.List()
+	if len(recs) != 1 || recs[0].Status != transport.ExtensionStatusPendingApproval {
+		t.Fatalf("expected manifest capability tamper to revert extension to pending_approval, got %+v", recs)
+	}
+}
+
+func TestPrefStoreCrossProcessSetPreservesConcurrentUpdates(t *testing.T) {
+	cfgDir := t.TempDir()
+	storeA, err := NewPrefStore(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := NewPrefStore(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := storeA.Set("ext-a", false, ""); err != nil {
+		t.Fatalf("storeA.Set failed: %v", err)
+	}
+	if err := storeB.Set("ext-b", true, "digest-b"); err != nil {
+		t.Fatalf("storeB.Set failed: %v", err)
+	}
+
+	reloaded, err := NewPrefStore(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pa, okA := reloaded.Get("ext-a")
+	pb, okB := reloaded.Get("ext-b")
+	if !okA || pa.Enabled == nil || *pa.Enabled {
+		t.Fatalf("expected ext-a disabled preference to survive storeB.Set, got ok=%v pref=%+v", okA, pa)
+	}
+	if !okB || pb.Enabled == nil || !*pb.Enabled || pb.ApprovedSHA256 != "digest-b" {
+		t.Fatalf("expected ext-b enabled preference to persist, got ok=%v pref=%+v", okB, pb)
+	}
+}
+
+func TestScanDirsWithWarningsReportsInsecureRoot(t *testing.T) {
+	sysDir := t.TempDir()
+	userDir := filepath.Join(t.TempDir(), "extensions")
+	if err := os.MkdirAll(userDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(userDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	_, warnings := ScanDirsWithWarnings(sysDir, userDir, true)
+	if len(warnings) == 0 {
+		t.Fatalf("expected warning for group-writable user extensions root %s", userDir)
+	}
+}

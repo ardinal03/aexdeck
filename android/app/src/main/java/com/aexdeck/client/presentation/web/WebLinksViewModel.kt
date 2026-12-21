@@ -5,17 +5,21 @@ import androidx.lifecycle.viewModelScope
 import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.ChromeProfile
+import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.WebCategory
 import com.aexdeck.client.domain.model.WebLink
 import com.aexdeck.client.domain.model.WebLinkUtils
 import com.aexdeck.client.domain.model.WebOpenMode
 import com.aexdeck.client.domain.model.WebProfilesCatalog
+import com.aexdeck.client.domain.repository.ConnectionRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
 import com.aexdeck.client.domain.repository.WebLinksRepository
 import com.aexdeck.client.presentation.common.BannerSeverity
 import com.aexdeck.client.presentation.common.InAppBanner
 import com.aexdeck.client.presentation.common.InAppBannerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +57,7 @@ data class WebLinksUiState(
 
 @HiltViewModel
 class WebLinksViewModel @Inject constructor(
+  private val connectionRepository: ConnectionRepository,
   private val webLinksRepository: WebLinksRepository,
   private val preferencesRepository: PreferencesRepository,
 ) : ViewModel() {
@@ -66,6 +71,8 @@ class WebLinksViewModel @Inject constructor(
 
   private var latestPrefs: AppPreferences = AppPreferences()
   private var reorderPersistJob: Job? = null
+  private var refreshProfilesJob: Job? = null
+  private var launchJob: Job? = null
   private var expectedReorderedLinkIds: List<String>? = null
 
   private val bannerController = InAppBannerController(scope = viewModelScope) { banner ->
@@ -116,15 +123,61 @@ class WebLinksViewModel @Inject constructor(
       }
     }
 
-    refreshProfiles(silent = true)
+    viewModelScope.launch {
+      var wasEnabled = connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB)
+      connectionRepository.extensionsState.collect { extState ->
+        val isEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB)
+        if (extState.synced && !isEnabled) {
+          cancelRemoteJobs()
+        } else if (!wasEnabled && isEnabled && connectionRepository.connectionState.value is ConnectionState.Connected) {
+          refreshProfiles(silent = true)
+        }
+        wasEnabled = isEnabled
+      }
+    }
+
+    viewModelScope.launch {
+      connectionRepository.connectionState.collect { conn ->
+        if (conn !is ConnectionState.Connected) {
+          cancelRemoteJobs()
+        }
+      }
+    }
+
+    if (isWebExtensionEnabled()) {
+      refreshProfiles(silent = true)
+    }
+  }
+
+  private fun isWebExtensionEnabled(): Boolean =
+    connectionRepository.connectionState.value is ConnectionState.Connected &&
+      connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB)
+
+  private fun cancelRemoteJobs() {
+    refreshProfilesJob?.cancel()
+    refreshProfilesJob = null
+    launchJob?.cancel()
+    launchJob = null
+    bannerController.dismiss()
+    _uiState.update { current ->
+      current.copy(
+        isRefreshingProfiles = false,
+        profileSyncError = null,
+        pendingLaunchLink = null,
+        isLaunching = false,
+        launchError = null,
+      )
+    }
   }
 
   fun refreshProfiles(silent: Boolean = false) {
-    if (_uiState.value.isRefreshingProfiles) return
-    viewModelScope.launch {
+    if (!isWebExtensionEnabled()) return
+    if (_uiState.value.isRefreshingProfiles || refreshProfilesJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshingProfiles = true, profileSyncError = null) }
       try {
         val result = webLinksRepository.fetchChromeProfiles()
+        if (!isWebExtensionEnabled()) return@launch
         result.onSuccess { catalog ->
           _uiState.update { it.copy(profileSyncError = null) }
           if (!silent) {
@@ -145,9 +198,14 @@ class WebLinksViewModel @Inject constructor(
           }
         }
       } finally {
-        _uiState.update { it.copy(isRefreshingProfiles = false) }
+        if (refreshProfilesJob === coroutineContext[Job]) {
+          refreshProfilesJob = null
+          _uiState.update { it.copy(isRefreshingProfiles = false) }
+        }
       }
     }
+    refreshProfilesJob = job
+    job.start()
   }
 
   fun selectHeaderProfile(profileDir: String) {
@@ -202,15 +260,16 @@ class WebLinksViewModel @Inject constructor(
   }
 
   fun confirmLaunch() {
+    if (!isWebExtensionEnabled()) return
     val state = _uiState.value
     val link = state.pendingLaunchLink ?: return
-    if (state.isLaunching) return
+    if (state.isLaunching || launchJob?.isActive == true) return
 
     val chosenProfileDir = state.launchSheetProfileDir
     val chosenMode = state.launchSheetOpenMode
     val profileLabel = resolveProfileLabel(chosenProfileDir, state.profilesCatalog.profiles)
 
-    viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isLaunching = true, launchError = null) }
       try {
         preferencesRepository.setLastWebOpenMode(chosenMode.wireValue)
@@ -219,6 +278,7 @@ class WebLinksViewModel @Inject constructor(
           profileDir = chosenProfileDir,
           openMode = chosenMode,
         )
+        if (!isWebExtensionEnabled()) return@launch
         val dto = if (res.success && res.output.isNotBlank()) {
           AexDeckProtocol.parseWebOpenUrlResultJson(res.output)
         } else {
@@ -240,9 +300,14 @@ class WebLinksViewModel @Inject constructor(
           bannerController.show(errMsg, BannerSeverity.ERROR)
         }
       } finally {
-        _uiState.update { it.copy(isLaunching = false) }
+        if (launchJob === coroutineContext[Job]) {
+          launchJob = null
+          _uiState.update { it.copy(isLaunching = false) }
+        }
       }
     }
+    launchJob = job
+    job.start()
   }
 
   fun openAddLinkSheet() {

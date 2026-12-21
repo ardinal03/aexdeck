@@ -13,9 +13,9 @@ pass() {
 }
 
 # 1. No shell invocation or raw process exec in Go production code
-if grep -rlPzo 'exec\.Command(Context)?\s*\([^)]*"(/(usr/)?bin/)?(sh|bash|dash|zsh|env)"' cmd/ internal/ --include='*.go' --exclude='*_test.go' >/dev/null 2>&1; then
+if grep -rlPzo 'exec\.Command(Context)?\s*\([^)]*"(/(usr/)?bin/)?(sh|bash|dash|zsh|env)"' cmd/ internal/ extensions/ --include='*.go' --exclude='*_test.go' >/dev/null 2>&1; then
   fail "Shell invocation (sh/bash/dash/zsh/env) found in Go production code!"
-elif grep -rnE '\b(syscall\.Exec|os\.StartProcess)\b' cmd/ internal/ --include='*.go' --exclude='*_test.go' >/dev/null 2>&1; then
+elif grep -rnE '\b(syscall\.Exec|os\.StartProcess)\b' cmd/ internal/ extensions/ --include='*.go' --exclude='*_test.go' >/dev/null 2>&1; then
   fail "Raw process execution (syscall.Exec / os.StartProcess) found in Go production code!"
 else
   pass "Zero shell or raw process-exec invocations in Go production code"
@@ -79,8 +79,8 @@ fi
 # 7. Go security-focused unit tests (must actually execute, never [no tests to run])
 echo "==> Running Go hardening & security tests"
 TEST_OUT=""
-if TEST_OUT="$(go test -v -count=1 -race ./internal/identity/... ./internal/connmanager/... ./internal/service/... \
-  -run "Hardening|Permission|Deadline|Renew|Validate|Allowlist" 2>&1)"; then
+if TEST_OUT="$(go test -v -count=1 -race ./internal/identity/... ./internal/connmanager/... ./internal/service/... ./internal/extmanager/... ./internal/extsdk/... ./internal/singleinstance/... \
+  -run "Hardening|Permission|Deadline|Renew|Validate|Allowlist|Security|Tamper|FailClosed|Symlink|PeerUID" 2>&1)"; then
   if printf '%s\n' "$TEST_OUT" | grep -q -- '--- PASS:'; then
     pass "Go hardening & security tests executed and passed"
   else

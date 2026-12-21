@@ -13,6 +13,7 @@ import (
 	"aexdeck/internal/buildinfo"
 	"aexdeck/internal/config"
 	"aexdeck/internal/extmanager"
+	"aexdeck/internal/extsdk"
 )
 
 type checkStatus string
@@ -38,12 +39,31 @@ type doctorDeps struct {
 	glob         func(string) ([]string, error)
 	openRW       func(string) error
 	hasExtension func(id string) bool
+	extCheck     func() doctorCheck
 }
 
 func defaultDoctorDeps(cfg config.Config) doctorDeps {
+	discovered, scanWarnings := extmanager.ScanDirsWithWarnings(
+		extmanager.DefaultSystemDir(cfg.Development),
+		extmanager.DefaultUserDir(cfg.DataDir),
+		cfg.Development,
+	)
+	prefs, _ := extmanager.NewPrefStore(cfg.ConfigDir)
 	installed := make(map[string]bool)
-	for _, d := range extmanager.ScanDirs(extmanager.DefaultSystemDir(cfg.Development), extmanager.DefaultUserDir(cfg.DataDir), cfg.Development) {
+	var validIDs []string
+	var invalidNotes []string
+	for _, d := range discovered {
+		if d.ValidationErr != "" {
+			invalidNotes = append(invalidNotes, fmt.Sprintf("%s (%s)", extsdk.SanitizeText(d.Manifest.ID, 64), extsdk.SanitizeText(d.ValidationErr, 120)))
+			continue
+		}
+		if prefs != nil {
+			if p, ok := prefs.Get(d.Manifest.ID); ok && p.Enabled != nil && !*p.Enabled {
+				continue
+			}
+		}
 		installed[d.Manifest.ID] = true
+		validIDs = append(validIDs, d.Manifest.ID)
 	}
 	return doctorDeps{
 		getenv:   os.Getenv,
@@ -63,6 +83,35 @@ func defaultDoctorDeps(cfg config.Config) doctorDeps {
 		},
 		hasExtension: func(id string) bool {
 			return installed[id]
+		},
+		extCheck: func() doctorCheck {
+			if len(invalidNotes) > 0 || len(scanWarnings) > 0 {
+				var parts []string
+				if len(invalidNotes) > 0 {
+					parts = append(parts, "invalid: "+strings.Join(invalidNotes, "; "))
+				}
+				if len(scanWarnings) > 0 {
+					parts = append(parts, extsdk.SanitizeText(strings.Join(scanWarnings, "; "), 240))
+				}
+				return doctorCheck{
+					Name:   "Extensions",
+					Status: statusWarn,
+					Detail: fmt.Sprintf("%d active; %s", len(validIDs), strings.Join(parts, " | ")),
+					Hint:   "Run 'aexdeck ext list' or fix extension directory permissions.",
+				}
+			}
+			if len(validIDs) == 0 {
+				return doctorCheck{
+					Name:   "Extensions",
+					Status: statusOK,
+					Detail: "0 active (Core-only mode)",
+				}
+			}
+			return doctorCheck{
+				Name:   "Extensions",
+				Status: statusOK,
+				Detail: fmt.Sprintf("%d active (%s)", len(validIDs), strings.Join(validIDs, ", ")),
+			}
 		},
 	}
 }
@@ -84,6 +133,9 @@ func runDoctor(w io.Writer, cfg config.Config, deps doctorDeps) int {
 		checkPipeWireAudio(deps),
 		checkAvahi(deps),
 		checkFirewall(deps, cfg.HTTPSPort, udpPort),
+	}
+	if deps.extCheck != nil {
+		checks = append(checks, deps.extCheck())
 	}
 	if deps.hasExtension == nil || deps.hasExtension("quickfocus") {
 		checks = append(checks, checkQuickFocusBridge(deps, cfg.Development))

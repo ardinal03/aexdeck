@@ -74,20 +74,27 @@ type Config struct {
 
 // ExtensionRecord is the live host-side view of a discovered extension (for GUI & CLI).
 type ExtensionRecord struct {
-	ID           string
-	Name         string
-	Description  string
-	Version      string
-	Source       string
-	Status       string
-	Enabled      bool
-	Actions      []string
-	StateTypes   []string
-	DoctorHint   string
-	Error        string
-	BinaryPath   string
-	Dir          string
-	BinarySHA256 string
+	ID             string
+	Name           string
+	Description    string
+	Version        string
+	Source         string
+	Status         string
+	Enabled        bool
+	Actions        []string
+	StateTypes     []string
+	HostServices   []string
+	DoctorHint     string
+	Error          string
+	BinaryPath     string
+	Dir            string
+	BinarySHA256   string
+	ApprovalDigest string
+}
+
+type pendingCmdEntry struct {
+	fc *extsdk.FrameConn
+	ch chan extsdk.CmdRespPayload
 }
 
 type managedExtension struct {
@@ -100,7 +107,7 @@ type managedExtension struct {
 	doneCh     chan struct{}
 	fc         *extsdk.FrameConn
 	pendingMu  sync.Mutex
-	pendingCmd map[string]chan extsdk.CmdRespPayload
+	pendingCmd map[string]pendingCmdEntry
 }
 
 // Manager discovers, validates, supervises, and routes IPC for out-of-process extensions.
@@ -113,6 +120,7 @@ type Manager struct {
 	exts         map[string]*managedExtension
 	actionOwner  map[string]string
 	hostServices map[string]HostServiceFunc
+	scanWarnings []string
 	ctx          context.Context
 	cancel       context.CancelFunc
 	closed       bool
@@ -200,9 +208,16 @@ func (m *Manager) UserDir() string {
 	return m.cfg.UserDir
 }
 
-type stopTarget struct {
-	me  *managedExtension
-	gen uint64
+// ScanWarnings returns any non-fatal warnings from the most recent scan (e.g. skipped insecure root dirs).
+func (m *Manager) ScanWarnings() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]string(nil), m.scanWarnings...)
+}
+
+type stopHandle struct {
+	cancel context.CancelFunc
+	doneCh chan struct{}
 }
 
 // Rescan reloads preferences & disk directories, starting/stopping extensions as needed.
@@ -216,16 +231,29 @@ func (m *Manager) rescanLocked() {
 	if err := m.prefs.Reload(); err != nil {
 		log.Printf("Warning: failed to reload extensions preferences (keeping existing prefs): %v", err)
 	}
-	discovered := ScanDirs(m.cfg.SystemDir, m.cfg.UserDir, m.cfg.Development)
+	discovered, warnings := ScanDirsWithWarnings(m.cfg.SystemDir, m.cfg.UserDir, m.cfg.Development)
 
-	var toStop []stopTarget
+	var toStop []stopHandle
 	var toStart []*managedExtension
+
+	detachRunningLocked := func(me *managedExtension) {
+		// Advance generation immediately under lock so a dying supervisor from the
+		// previous generation can never overwrite the new state.
+		me.generation++
+		if me.cancel != nil || me.doneCh != nil {
+			toStop = append(toStop, stopHandle{cancel: me.cancel, doneCh: me.doneCh})
+		}
+		me.cancel = nil
+		me.doneCh = nil
+		me.fc = nil
+	}
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return
 	}
+	m.scanWarnings = warnings
 
 	discMap := make(map[string]DiscoveredExtension, len(discovered))
 	for _, d := range discovered {
@@ -235,9 +263,8 @@ func (m *Manager) rescanLocked() {
 	// Stop removed extensions.
 	for id, me := range m.exts {
 		if _, ok := discMap[id]; !ok {
-			if me.cancel != nil {
-				toStop = append(toStop, stopTarget{me: me, gen: me.generation})
-			}
+			me.enabled = false
+			detachRunningLocked(me)
 			delete(m.exts, id)
 		}
 	}
@@ -253,7 +280,7 @@ func (m *Manager) rescanLocked() {
 				status:     status,
 				enabled:    wantRun,
 				lastError:  errMsg,
-				pendingCmd: make(map[string]chan extsdk.CmdRespPayload),
+				pendingCmd: make(map[string]pendingCmdEntry),
 			}
 			m.exts[id] = me
 			if wantRun {
@@ -262,25 +289,24 @@ func (m *Manager) rescanLocked() {
 			continue
 		}
 
-		binaryChanged := existing.disc.BinaryPath != d.BinaryPath ||
+		changed := existing.disc.BinaryPath != d.BinaryPath ||
 			existing.disc.BinarySHA256 != d.BinarySHA256 ||
+			existing.disc.ManifestSHA256 != d.ManifestSHA256 ||
 			existing.disc.Source != d.Source ||
 			existing.disc.Manifest.Version != d.Manifest.Version
 		existing.disc = d
 		existing.enabled = wantRun
 
 		if !wantRun {
-			if existing.cancel != nil {
-				toStop = append(toStop, stopTarget{me: existing, gen: existing.generation})
-			}
+			detachRunningLocked(existing)
 			existing.status = status
 			existing.lastError = errMsg
 			continue
 		}
 
-		if binaryChanged || existing.cancel == nil || existing.status == transport.ExtensionStatusError {
+		if changed || existing.cancel == nil || existing.status == transport.ExtensionStatusError {
 			if existing.cancel != nil {
-				toStop = append(toStop, stopTarget{me: existing, gen: existing.generation})
+				detachRunningLocked(existing)
 			}
 			existing.status = transport.ExtensionStatusDisabled
 			existing.lastError = ""
@@ -291,8 +317,25 @@ func (m *Manager) rescanLocked() {
 	m.rebuildActionIndexLocked()
 	m.mu.Unlock()
 
-	for _, st := range toStop {
-		m.stopExtension(st.me, st.gen)
+	// Signal all stopped extensions concurrently first (each stopWatch sends MsgShutdown + closes IPC).
+	for _, sh := range toStop {
+		if sh.cancel != nil {
+			sh.cancel()
+		}
+	}
+	waitDeadline := time.Now().Add(extShutdownGrace + extKillGrace + time.Second)
+	for _, sh := range toStop {
+		if sh.doneCh == nil {
+			continue
+		}
+		remaining := time.Until(waitDeadline)
+		if remaining <= 0 {
+			break
+		}
+		select {
+		case <-sh.doneCh:
+		case <-time.After(remaining):
+		}
 	}
 	for _, me := range toStart {
 		m.startExtension(me)
@@ -300,7 +343,7 @@ func (m *Manager) rescanLocked() {
 	m.notifyExtensionsChanged()
 }
 
-// Enable enables (and approves binary hash for user-dir) an extension and starts it immediately.
+// Enable enables (and approves binary + manifest digest for user-dir) an extension and starts it immediately.
 func (m *Manager) Enable(id string) error {
 	m.reconcileMu.Lock()
 	defer m.reconcileMu.Unlock()
@@ -320,16 +363,35 @@ func (m *Manager) Enable(id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("extension %q failed validation: %s", id, msg)
 	}
-	approvedHash := ""
+	approvedDigest := ""
 	if me.disc.Source == SourceUser {
-		approvedHash = me.disc.BinarySHA256
+		approvedDigest = me.disc.ApprovalDigest
 	}
 	m.mu.Unlock()
 
-	if err := m.prefs.Set(id, true, approvedHash); err != nil {
+	if err := m.prefs.Set(id, true, approvedDigest); err != nil {
 		return err
 	}
 	m.rescanLocked()
+
+	// Verify the extension was not removed, invalidated, or modified on disk during rescan.
+	m.mu.RLock()
+	after, exists := m.exts[id]
+	var status, valErr string
+	if exists {
+		status = after.status
+		valErr = after.disc.ValidationErr
+	}
+	m.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("extension %q is no longer present on disk", id)
+	}
+	if valErr != "" {
+		return fmt.Errorf("extension %q failed validation: %s", id, valErr)
+	}
+	if status == transport.ExtensionStatusPendingApproval {
+		return fmt.Errorf("extension %q changed on disk; rescan and approve the updated version", id)
+	}
 	return nil
 }
 
@@ -365,7 +427,7 @@ func (m *Manager) evaluatePolicyLocked(d DiscoveredExtension) (wantRun bool, sta
 		if hasPref && pref.Enabled != nil && !*pref.Enabled {
 			return false, transport.ExtensionStatusDisabled, ""
 		}
-		if !hasPref || pref.Enabled == nil || !*pref.Enabled || pref.ApprovedSHA256 != d.BinarySHA256 {
+		if !hasPref || pref.Enabled == nil || !*pref.Enabled || pref.ApprovedSHA256 != d.ApprovalDigest {
 			return false, transport.ExtensionStatusPendingApproval, ""
 		}
 		return true, transport.ExtensionStatusDisabled, ""
@@ -414,51 +476,23 @@ func (m *Manager) startExtension(me *managedExtension) {
 	}()
 }
 
-func (m *Manager) stopExtension(me *managedExtension, expectedGen uint64) {
-	m.mu.Lock()
-	if expectedGen != 0 && me.generation != expectedGen {
-		m.mu.Unlock()
-		return
-	}
-	cancel := me.cancel
-	doneCh := me.doneCh
-	fc := me.fc
-	me.cancel = nil
-	me.doneCh = nil
-	me.fc = nil
-	if me.status == transport.ExtensionStatusRunning {
-		me.status = transport.ExtensionStatusDisabled
-	}
-	m.mu.Unlock()
-
-	if fc != nil {
-		_ = fc.WriteEnvelope(extsdk.MsgShutdown, nil)
-	}
-	if cancel != nil {
-		cancel()
-	}
-	if doneCh != nil {
-		select {
-		case <-doneCh:
-		case <-time.After(extShutdownGrace + extKillGrace + time.Second):
-		}
-	}
-}
-
 func (m *Manager) superviseExtension(ctx context.Context, me *managedExtension, disc DiscoveredExtension, gen uint64) {
 	var crashTimes []time.Time
-	attempt := 0
 
 	clearSupervisorState := func(status, errMsg string) {
+		changed := false
 		m.mu.Lock()
-		if me.generation == gen {
+		if me.generation == gen && me.enabled {
 			me.status = status
 			me.lastError = extsdk.SanitizeText(errMsg, 200)
 			me.fc = nil
 			me.cancel = nil
+			changed = true
 		}
 		m.mu.Unlock()
-		m.notifyExtensionsChanged()
+		if changed {
+			m.notifyExtensionsChanged()
+		}
 	}
 
 	for {
@@ -498,17 +532,21 @@ func (m *Manager) superviseExtension(ctx context.Context, me *managedExtension, 
 			return
 		}
 
+		changed := false
 		m.mu.Lock()
-		if me.generation == gen {
+		if me.generation == gen && me.enabled {
 			me.status = transport.ExtensionStatusError
 			me.lastError = extsdk.SanitizeText(errText, 200)
 			me.fc = nil
+			changed = true
 		}
 		m.mu.Unlock()
-		m.notifyExtensionsChanged()
+		if changed {
+			m.notifyExtensionsChanged()
+		}
 
-		delay := crashBackoffSchedule[min(attempt, len(crashBackoffSchedule)-1)]
-		attempt++
+		backoffIdx := max(0, min(len(crashTimes)-1, len(crashBackoffSchedule)-1))
+		delay := crashBackoffSchedule[backoffIdx]
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -697,7 +735,9 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 	// Accept IPC connection from the exact spawned child PID (SO_PEERCRED), ignoring unauthorized peers.
 	acceptCh := make(chan net.Conn, 1)
 	acceptErrCh := make(chan error, 1)
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			c, aErr := ln.Accept()
 			if aErr != nil {
@@ -719,6 +759,8 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 	}()
 
 	drainLateAccept := func() {
+		// Wait for accept goroutine to finish after closeListener so no accepted socket fd leaks.
+		<-acceptDone
 		select {
 		case late := <-acceptCh:
 			if late != nil {
@@ -763,7 +805,7 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 	fc := extsdk.NewFrameConn(rawConn, extsdk.PreAuthMaxFrameBytes)
 	defer func() {
 		_ = fc.Close()
-		m.failPendingCommands(me, "extension ipc closed")
+		m.failPendingCommands(me, fc, "extension ipc closed")
 	}()
 
 	_ = fc.SetReadDeadline(time.Now().Add(extHelloTimeout))
@@ -850,7 +892,14 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 				return
 			case push := <-pushCh:
 				if m.cfg.OnStatePush != nil {
-					m.cfg.OnStatePush(push.DeviceID, push.StateType, push.Payload)
+					func() {
+						defer func() {
+							if r := recover(); r != nil {
+								log.Printf("Warning: recovered panic in OnStatePush for %s (%s): %v", disc.Manifest.ID, push.StateType, r)
+							}
+						}()
+						m.cfg.OnStatePush(push.DeviceID, push.StateType, push.Payload)
+					}()
 				}
 			}
 		}
@@ -937,6 +986,16 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 }
 
 func (m *Manager) handleHostCall(ctx context.Context, fc *extsdk.FrameConn, allowed map[string]bool, hc extsdk.HostCallPayload) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("Warning: recovered panic in host service %q: %v", hc.Method, r)
+			_ = fc.WriteEnvelope(extsdk.MsgHostResp, extsdk.HostRespPayload{
+				ReqID:   hc.ReqID,
+				Success: false,
+				Error:   "internal host service error",
+			})
+		}
+	}()
 	if !allowed[hc.Method] {
 		_ = fc.WriteEnvelope(extsdk.MsgHostResp, extsdk.HostRespPayload{
 			ReqID:   hc.ReqID,
@@ -968,21 +1027,24 @@ func (m *Manager) handleHostCall(ctx context.Context, fc *extsdk.FrameConn, allo
 
 func (m *Manager) deliverCmdResp(me *managedExtension, resp extsdk.CmdRespPayload) {
 	me.pendingMu.Lock()
-	ch, ok := me.pendingCmd[resp.ReqID]
+	entry, ok := me.pendingCmd[resp.ReqID]
 	me.pendingMu.Unlock()
 	if ok {
 		select {
-		case ch <- resp:
+		case entry.ch <- resp:
 		default:
 		}
 	}
 }
 
-func (m *Manager) failPendingCommands(me *managedExtension, reason string) {
+func (m *Manager) failPendingCommands(me *managedExtension, fc *extsdk.FrameConn, reason string) {
 	me.pendingMu.Lock()
-	for reqID, ch := range me.pendingCmd {
+	for reqID, entry := range me.pendingCmd {
+		if fc != nil && entry.fc != fc {
+			continue
+		}
 		select {
-		case ch <- extsdk.CmdRespPayload{ReqID: reqID, Success: false, Error: reason}:
+		case entry.ch <- extsdk.CmdRespPayload{ReqID: reqID, Success: false, Error: reason}:
 		default:
 		}
 		delete(me.pendingCmd, reqID)
@@ -1014,7 +1076,7 @@ func (m *Manager) DispatchAction(ctx context.Context, action, macroID string, pa
 	respCh := make(chan extsdk.CmdRespPayload, 1)
 
 	me.pendingMu.Lock()
-	me.pendingCmd[reqID] = respCh
+	me.pendingCmd[reqID] = pendingCmdEntry{fc: fc, ch: respCh}
 	me.pendingMu.Unlock()
 	defer func() {
 		me.pendingMu.Lock()
@@ -1085,20 +1147,22 @@ func (m *Manager) List() []ExtensionRecord {
 	out := make([]ExtensionRecord, 0, len(m.exts))
 	for _, me := range m.exts {
 		out = append(out, ExtensionRecord{
-			ID:           me.disc.Manifest.ID,
-			Name:         me.disc.Manifest.Name,
-			Description:  me.disc.Manifest.Description,
-			Version:      me.disc.Manifest.Version,
-			Source:       me.disc.Source,
-			Status:       me.status,
-			Enabled:      me.enabled,
-			Actions:      append([]string(nil), me.disc.Manifest.Actions...),
-			StateTypes:   append([]string(nil), me.disc.Manifest.StateTypes...),
-			DoctorHint:   me.disc.Manifest.DoctorHint,
-			Error:        me.lastError,
-			BinaryPath:   me.disc.BinaryPath,
-			Dir:          me.disc.Dir,
-			BinarySHA256: me.disc.BinarySHA256,
+			ID:             me.disc.Manifest.ID,
+			Name:           me.disc.Manifest.Name,
+			Description:    me.disc.Manifest.Description,
+			Version:        me.disc.Manifest.Version,
+			Source:         me.disc.Source,
+			Status:         me.status,
+			Enabled:        me.enabled,
+			Actions:        append([]string(nil), me.disc.Manifest.Actions...),
+			StateTypes:     append([]string(nil), me.disc.Manifest.StateTypes...),
+			HostServices:   append([]string(nil), me.disc.Manifest.HostServices...),
+			DoctorHint:     me.disc.Manifest.DoctorHint,
+			Error:          me.lastError,
+			BinaryPath:     me.disc.BinaryPath,
+			Dir:            me.disc.Dir,
+			BinarySHA256:   me.disc.BinarySHA256,
+			ApprovalDigest: me.disc.ApprovalDigest,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -1140,20 +1204,17 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
-	conns := make([]*extsdk.FrameConn, 0, len(m.exts))
 	for _, me := range m.exts {
-		if me.fc != nil {
-			conns = append(conns, me.fc)
-		}
+		me.generation++
+		me.enabled = false
 		if me.cancel != nil {
 			me.cancel()
 		}
 	}
 	m.mu.Unlock()
 
-	for _, fc := range conns {
-		_ = fc.WriteEnvelope(extsdk.MsgShutdown, nil)
-	}
+	// Canceling m.ctx + per-extension contexts wakes every stopWatch goroutine concurrently
+	// to send MsgShutdown and close IPC sockets in parallel without sequential blocking.
 	m.cancel()
 	m.wg.Wait()
 	_ = os.RemoveAll(m.sockDir)

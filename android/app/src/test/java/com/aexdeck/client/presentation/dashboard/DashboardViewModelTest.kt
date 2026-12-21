@@ -1877,4 +1877,38 @@ class DashboardViewModelTest {
     assertTrue(vm.uiState.value.batteryState.available)
     assertTrue(vm.uiState.value.windowsState.available)
   }
+
+  @Test
+  fun disabledQuickFocusIgnoresWindowsEmissionsAndSkipsFocusedWindowIconRpc() = runTest(testDispatcher) {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    windowsFlow.value = WindowsState(
+      available = true,
+      focusedWindowId = "w-1",
+      windows = listOf(
+        DesktopWindow(
+          id = "w-1",
+          title = "Editor",
+          appName = "VS Code",
+          desktopId = "code.desktop",
+          iconId = "icon-focused-win",
+          focused = true,
+        ),
+      ),
+      synced = true,
+    )
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.windowsState.synced)
+    assertTrue(vm.uiState.value.windowsState.windows.isEmpty())
+    coVerify(exactly = 0) { appsRepo.getAppIcon("icon-focused-win") }
+  }
 }

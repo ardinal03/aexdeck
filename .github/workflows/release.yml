@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      deb_version: ${{ steps.ver.outputs.deb_version }}
       tag: ${{ steps.ver.outputs.tag }}
       version_code: ${{ steps.ver.outputs.version_code }}
     steps:
@@ -39,10 +40,12 @@ jobs:
             echo "Invalid SemVer: $VERSION" >&2
             exit 1
           fi
+          DEB_VERSION="${VERSION/-/~}"
           CORE="${VERSION%%-*}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE"
           VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "deb_version=${DEB_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
@@ -175,16 +178,34 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
+        env:
+          DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
         run: |
           shopt -s nullglob
-          debs=(*.deb)
+          expected_debs=(
+            "aexdeck_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-quickfocus_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-notifications_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-display_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-power_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-battery_${DEB_VERSION}_amd64.deb"
+            "aexdeck-ext-web_${DEB_VERSION}_amd64.deb"
+            "aexdeck-extensions_${DEB_VERSION}_all.deb"
+          )
+          for f in "${expected_debs[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "Missing expected release .deb asset: $f" >&2
+              ls -la >&2
+              exit 1
+            fi
+          done
           apks=(*.apk)
-          if [ "${#debs[@]}" -eq 0 ] || [ "${#apks[@]}" -eq 0 ]; then
-            echo "Expected both .deb and .apk artifacts in release-assets" >&2
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "Expected .apk artifact in release-assets" >&2
             ls -la >&2
             exit 1
           fi
-          sha256sum -- "${debs[@]}" "${apks[@]}" > SHA256SUMS.txt
+          sha256sum -- "${expected_debs[@]}" "${apks[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
@@ -202,17 +223,20 @@ jobs:
 
             ### Ubuntu Host (Ubuntu 24.04 LTS+)
             ```bash
-            # Install Core (App Launcher, Audio Studio, Media Player, Lock Screen + Extension Host)
-            sudo apt install ./aexdeck_${{ needs.prepare.outputs.version }}_amd64.deb
+            # Option A: Install/upgrade Core + all 6 official extensions in a single command (recommended)
+            sudo apt install ./aexdeck_${{ needs.prepare.outputs.deb_version }}_amd64.deb \
+              ./aexdeck-ext-*_${{ needs.prepare.outputs.deb_version }}_amd64.deb \
+              ./aexdeck-extensions_${{ needs.prepare.outputs.deb_version }}_all.deb
 
-            # Optional: install individual extensions or all 6 together via aexdeck-extensions
-            sudo apt install ./aexdeck-ext-*_${{ needs.prepare.outputs.version }}_amd64.deb ./aexdeck-extensions_${{ needs.prepare.outputs.version }}_all.deb
+            # Option B: Install Core only (App Launcher, Audio Studio, Media Player, Lock Screen + Extension Host)
+            # sudo apt install ./aexdeck_${{ needs.prepare.outputs.deb_version }}_amd64.deb
 
             aexdeck  # Launch from Applications menu or CLI (opens GUI + tray)
             # Optional login auto-start:
             # systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service
             aexdeck doctor
             ```
+            > Note: When upgrading an installation that has extensions, pass Core and your installed `aexdeck-ext-*.deb` packages together in one `sudo apt install` command so exact-version dependencies resolve cleanly.
 
             ### Android Client (Android 7.0+ / API 24+)
             Download and install the `.apk` asset below, then pair over local Wi-Fi/LAN.

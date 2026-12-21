@@ -3,12 +3,17 @@ package com.aexdeck.client.presentation.web
 import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.ChromeProfile
+import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.DiscoveredHost
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.WebCategory
 import com.aexdeck.client.domain.model.WebLink
 import com.aexdeck.client.domain.model.WebLinkUtils
 import com.aexdeck.client.domain.model.WebOpenMode
 import com.aexdeck.client.domain.model.WebProfilesCatalog
+import com.aexdeck.client.domain.repository.ConnectionRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
 import com.aexdeck.client.domain.repository.WebLinksRepository
 import com.aexdeck.client.presentation.common.BannerSeverity
@@ -85,21 +90,30 @@ class WebLinksViewModelTest {
     synced = true,
   )
 
+  private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var linksFlow: MutableStateFlow<List<WebLink>>
   private lateinit var profilesFlow: MutableStateFlow<WebProfilesCatalog>
   private lateinit var prefsFlow: MutableStateFlow<AppPreferences>
+  private lateinit var connectionRepo: ConnectionRepository
   private lateinit var webRepo: WebLinksRepository
   private lateinit var prefsRepo: PreferencesRepository
 
   @Before
   fun setUp() {
     Dispatchers.setMain(testDispatcher)
+    val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
+    connectionFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     linksFlow = MutableStateFlow(sampleLinks)
     profilesFlow = MutableStateFlow(sampleCatalog)
     prefsFlow = MutableStateFlow(AppPreferences())
+    connectionRepo = mockk(relaxed = true)
     webRepo = mockk(relaxed = true)
     prefsRepo = mockk(relaxed = true)
 
+    every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { webRepo.observeWebLinks() } returns linksFlow
     every { webRepo.profilesCatalog } returns profilesFlow
     every { prefsRepo.preferences } returns prefsFlow
@@ -120,6 +134,12 @@ class WebLinksViewModelTest {
   fun tearDown() {
     Dispatchers.resetMain()
   }
+
+  private fun createViewModel(): WebLinksViewModel = WebLinksViewModel(
+    connectionRepository = connectionRepo,
+    webLinksRepository = webRepo,
+    preferencesRepository = prefsRepo,
+  )
 
   @Test
   fun `url normalization prefixes https and rejects unsafe schemes`() {
@@ -154,7 +174,7 @@ class WebLinksViewModelTest {
 
   @Test
   fun `category and search filtering narrow links accurately`() = runTest {
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     val job = backgroundScope.launch { vm.uiState.collect() }
     advanceUntilIdle()
 
@@ -181,7 +201,7 @@ class WebLinksViewModelTest {
       selectedChromeProfile = "Default",
       lastWebOpenMode = "new_window",
     )
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     val job = backgroundScope.launch { vm.uiState.collect() }
     advanceUntilIdle()
 
@@ -216,7 +236,7 @@ class WebLinksViewModelTest {
 
   @Test
   fun `header switcher persists chosen profile and supports default browser sentinel`() = runTest {
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     val job = backgroundScope.launch { vm.uiState.collect() }
     advanceUntilIdle()
 
@@ -235,7 +255,7 @@ class WebLinksViewModelTest {
 
   @Test
   fun `saveLink validates input and upserts normalized web link`() = runTest {
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     val job = backgroundScope.launch { vm.uiState.collect() }
     advanceUntilIdle()
 
@@ -267,7 +287,7 @@ class WebLinksViewModelTest {
 
   @Test
   fun `rapid sequential drag moves update synchronously without bouncing on stale room emissions`() = runTest {
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     advanceUntilIdle()
 
     // Drag item 0 -> 1 then 1 -> 2 across rapid frames before Room debounce completes.
@@ -306,7 +326,7 @@ class WebLinksViewModelTest {
   @Test
   fun `confirmLaunch surfaces inline error on failure or opened=false and reports fallback browser`() = runTest {
     coEvery { webRepo.fetchChromeProfiles() } returns Result.failure(IllegalStateException("host offline"))
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     advanceUntilIdle()
 
     // Silent initial profile sync failure must expose profileSyncError for Retry UI.
@@ -340,7 +360,7 @@ class WebLinksViewModelTest {
     coEvery { webRepo.upsertWebLink(any()) } coAnswers {
       delay(100)
     }
-    val vm = WebLinksViewModel(webRepo, prefsRepo)
+    val vm = createViewModel()
     advanceUntilIdle()
 
     val longTitle = "X".repeat(120)
@@ -351,5 +371,59 @@ class WebLinksViewModelTest {
     val savedSlot = slot<WebLink>()
     coVerify(exactly = 1) { webRepo.upsertWebLink(capture(savedSlot)) }
     assertEquals(WebLinksViewModel.MAX_LINK_TITLE_LEN, savedSlot.captured.title.length)
+  }
+
+  @Test
+  fun `disabled web extension suppresses profile sync and launch and cancels in-flight jobs`() = runTest {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    coVerify(exactly = 0) { webRepo.fetchChromeProfiles() }
+    vm.openLaunchSheet(sampleLinks.first())
+    vm.confirmLaunch()
+    advanceUntilIdle()
+    coVerify(exactly = 0) { webRepo.openWebLink(any(), any(), any()) }
+
+    // Enable web extension -> triggers profile sync; disable while launch is in-flight -> cancels launch.
+    var launchCompleted = false
+    coEvery { webRepo.openWebLink(any(), any(), any()) } coAnswers {
+      delay(300)
+      launchCompleted = true
+      MacroResult(success = true)
+    }
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "running"),
+      ),
+    )
+    runCurrent()
+    coVerify(exactly = 1) { webRepo.fetchChromeProfiles() }
+
+    vm.openLaunchSheet(sampleLinks.first())
+    vm.confirmLaunch()
+    advanceTimeBy(50)
+    assertTrue(vm.uiState.value.isLaunching)
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertFalse(launchCompleted)
+    assertFalse(vm.uiState.value.isLaunching)
+    assertNull(vm.uiState.value.pendingLaunchLink)
+    assertNull(vm.uiState.value.banner)
   }
 }

@@ -255,13 +255,14 @@ func TestServeWithConfigEOFUnblocksInFlightCallHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Drop host IPC without replying — ServeWithConfig must cancel & unblock CallHost promptly.
+	// Drop host IPC without replying — ServeWithConfig must cancel & unblock CallHost promptly
+	// and return a non-nil error (not silent exit 0) on unexpected EOF.
 	_ = fc.Close()
 
 	select {
 	case err := <-serveDone:
-		if err != nil {
-			t.Fatalf("ServeWithConfig returned error: %v", err)
+		if err == nil {
+			t.Fatalf("expected non-nil error on unexpected host IPC EOF")
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("ServeWithConfig hung waiting for blocked CallHost on IPC EOF")
@@ -271,4 +272,120 @@ func TestServeWithConfigEOFUnblocksInFlightCallHost(t *testing.T) {
 	case <-time.After(1 * time.Second):
 		t.Fatalf("expected handler.Close to run after unblocking CallHost")
 	}
+}
+
+type startCallHostHandler struct {
+	gotResult chan string
+	gotClosed chan struct{}
+}
+
+func (h *startCallHostHandler) Start(ctx context.Context, host *HostClient, _ RuntimeInfo) error {
+	raw, err := host.CallHost(ctx, "apps.resolve_window_app", map[string]string{"app_id": "firefox"})
+	if err != nil {
+		return err
+	}
+	h.gotResult <- string(raw)
+	return nil
+}
+
+func (h *startCallHostHandler) HandleAction(_ context.Context, action, _ string, _ json.RawMessage) (string, error) {
+	if action == "panic_action" {
+		panic("boom")
+	}
+	return "ok", nil
+}
+
+func (h *startCallHostHandler) SyncState(_ context.Context, _ string) {}
+func (h *startCallHostHandler) Close()                                { close(h.gotClosed) }
+
+func TestServeWithConfigHostCallDuringStartAndPanicRecovery(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "ext-start-hc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	handler := &startCallHostHandler{
+		gotResult: make(chan string, 1),
+		gotClosed: make(chan struct{}),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeWithConfig(ctx, sock, "tok", "quickfocus", "2.2.0", handler)
+	}()
+
+	srvConn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := NewFrameConn(srvConn, PreAuthMaxFrameBytes)
+	defer func() { _ = fc.Close() }()
+
+	if _, err := fc.ReadEnvelope(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.WriteEnvelope(MsgHelloAck, HelloAckPayload{OK: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Handler calls HostClient.CallHost synchronously inside Start() — must not deadlock.
+	hcEnv, err := fc.ReadEnvelope()
+	if err != nil || hcEnv.Type != MsgHostCall {
+		t.Fatalf("expected MsgHostCall during Start(), got type=%q err=%v", hcEnv.Type, err)
+	}
+	var hc HostCallPayload
+	if err := json.Unmarshal(hcEnv.Payload, &hc); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.WriteEnvelope(MsgHostResp, HostRespPayload{
+		ReqID:   hc.ReqID,
+		Success: true,
+		Result:  json.RawMessage(`{"app_name":"Firefox"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case res := <-handler.gotResult:
+		if res != `{"app_name":"Firefox"}` {
+			t.Fatalf("unexpected CallHost result: %s", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Start() deadlocked waiting for MsgHostResp")
+	}
+
+	// Panicking action must be recovered and return error CmdRespPayload without killing extension.
+	if err := fc.WriteEnvelope(MsgCmdReq, CmdReqPayload{ReqID: "r-panic", Action: "panic_action"}); err != nil {
+		t.Fatal(err)
+	}
+	respEnv, err := fc.ReadEnvelope()
+	if err != nil || respEnv.Type != MsgCmdResp {
+		t.Fatalf("expected MsgCmdResp after panic, got type=%q err=%v", respEnv.Type, err)
+	}
+	var resp CmdRespPayload
+	if err := json.Unmarshal(respEnv.Payload, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success || resp.Error == "" {
+		t.Fatalf("expected failed CmdRespPayload after panic, got %+v", resp)
+	}
+
+	// Clean MsgShutdown must exit with nil error.
+	if err := fc.WriteEnvelope(MsgShutdown, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("expected nil error on clean MsgShutdown, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("ServeWithConfig hung on clean shutdown")
+	}
+	<-handler.gotClosed
 }

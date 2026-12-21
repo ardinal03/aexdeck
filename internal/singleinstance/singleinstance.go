@@ -41,7 +41,9 @@ func Acquire(configDir, runtimeName string) (*Instance, error) {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return nil, fmt.Errorf("create config dir: %w", err)
 	}
-	_ = os.Chmod(configDir, 0700)
+	if err := os.Chmod(configDir, 0700); err != nil {
+		return nil, fmt.Errorf("chmod config dir: %w", err)
+	}
 
 	lf, err := os.OpenFile(lockPath(configDir, runtimeName), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
@@ -56,7 +58,10 @@ func Acquire(configDir, runtimeName string) (*Instance, error) {
 		_ = lf.Close()
 		return nil, fmt.Errorf("lock path is not a regular file")
 	}
-	_ = lf.Chmod(0600)
+	if err := lf.Chmod(0600); err != nil {
+		_ = lf.Close()
+		return nil, fmt.Errorf("chmod lock file: %w", err)
+	}
 
 	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lf.Close()
@@ -84,7 +89,11 @@ func Acquire(configDir, runtimeName string) (*Instance, error) {
 			return nil, err
 		}
 	}
-	_ = os.Chmod(path, 0600)
+	if err := os.Chmod(path, 0600); err != nil {
+		_ = listener.Close()
+		releaseLock()
+		return nil, fmt.Errorf("chmod socket: %w", err)
+	}
 	return &Instance{listener: listener, lockFile: lf, path: path}, nil
 }
 
@@ -123,13 +132,43 @@ func (i *Instance) ReceiveOpen(onOpen func()) {
 	i.ReceiveCommands(onOpen, nil)
 }
 
+func peerMatchesUID(conn net.Conn, expectedUID uint32) bool {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	rc, err := uc.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var peerUID uint32
+	var sockErr error
+	ctrlErr := rc.Control(func(fd uintptr) {
+		ucred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		if err != nil {
+			sockErr = err
+			return
+		}
+		peerUID = ucred.Uid
+	})
+	if ctrlErr != nil || sockErr != nil {
+		return false
+	}
+	return peerUID == expectedUID
+}
+
 func (i *Instance) ReceiveCommands(onOpen func(), onReloadExtensions func()) {
+	expectedUID := uint32(os.Getuid()) //nolint:gosec // G115: POSIX UID is non-negative
 	sem := make(chan struct{}, maxConcurrentOpenHandlers)
 	go func() {
 		for {
 			conn, err := i.listener.Accept()
 			if err != nil {
 				return
+			}
+			if !peerMatchesUID(conn, expectedUID) {
+				_ = conn.Close()
+				continue
 			}
 			select {
 			case sem <- struct{}{}:

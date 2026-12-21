@@ -367,4 +367,52 @@ class PowerViewModelTest {
     assertEquals(true, vm.uiState.value.batteryEnabled)
     assertEquals(null, vm.uiState.value.banner)
   }
+
+  @Test
+  fun disabledPowerAndBatteryIgnoreLateRepositoryStateEmissions() = runTest(testDispatcher) {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertEquals(false, vm.uiState.value.powerState.synced)
+    assertEquals(true, vm.uiState.value.batteryState.synced)
+
+    // Late power emission while power is disabled must be ignored.
+    powerFlow.value = PowerState(
+      available = true,
+      profileAvailable = true,
+      activeProfile = PowerProfile.PERFORMANCE,
+      synced = true,
+    )
+    advanceUntilIdle()
+    assertEquals(false, vm.uiState.value.powerState.synced)
+    assertNull(vm.uiState.value.powerState.activeProfile)
+
+    // Disable battery too; late battery emission must be ignored.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+    assertEquals(false, vm.uiState.value.batteryState.synced)
+
+    batteryFlow.value = BatteryState(
+      available = true,
+      devices = listOf(BatteryDevice(id = "upower:BAT0", name = "Laptop", percentage = 99)),
+      synced = true,
+    )
+    advanceUntilIdle()
+    assertEquals(false, vm.uiState.value.batteryState.synced)
+    assertEquals(0, vm.uiState.value.batteryState.devices.size)
+  }
 }

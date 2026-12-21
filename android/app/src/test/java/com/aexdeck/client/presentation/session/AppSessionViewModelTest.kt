@@ -8,6 +8,7 @@ import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DiscoveredHost
+import com.aexdeck.client.domain.model.HostExtensionInfo
 import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.SavedHost
@@ -56,6 +57,7 @@ class AppSessionViewModelTest {
 
   private lateinit var context: Context
   private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var networkFlow: MutableStateFlow<Boolean>
   private lateinit var networkChangesFlow: MutableStateFlow<Long>
   private lateinit var prefsFlow: MutableStateFlow<AppPreferences>
@@ -85,6 +87,7 @@ class AppSessionViewModelTest {
 
     context = mockk(relaxed = true)
     connectionFlow = MutableStateFlow(ConnectionState.Disconnected)
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     networkFlow = MutableStateFlow(false)
     networkChangesFlow = MutableStateFlow(0L)
     prefsFlow = MutableStateFlow(AppPreferences(devMode = true))
@@ -99,7 +102,7 @@ class AppSessionViewModelTest {
     discoveryRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionFlow
-    every { connectionRepo.extensionsState } returns MutableStateFlow(HostExtensionsState())
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { connectionRepo.localNetworkChanges } returns networkChangesFlow
     every { connectionRepo.lastDisconnectReason } returns MutableStateFlow<String?>(null)
@@ -410,5 +413,31 @@ class AppSessionViewModelTest {
     advanceUntilIdle()
 
     coVerify(exactly = 1) { connectionRepo.connect(saved.toDiscoveredHost(), true) }
+  }
+
+  @Test
+  fun disablingWebExtensionClearsWebLinksSessionCache() = runTest(testDispatcher) {
+    val host = DiscoveredHost("host-1", "192.168.1.10", 18443, "udp", "Ubuntu")
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "running"),
+      ),
+    )
+
+    createViewModel()
+    advanceUntilIdle()
+    verify(exactly = 0) { webLinksRepo.clearSessionCache() }
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "web", name = "Web Links", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    verify(exactly = 1) { webLinksRepo.clearSessionCache() }
   }
 }

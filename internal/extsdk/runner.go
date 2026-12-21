@@ -139,6 +139,11 @@ func Serve(id, version string, handler Handler) error {
 	return ServeWithConfig(ctx, sockPath, token, id, version, handler)
 }
 
+const (
+	maxConcurrentCmds  = 16
+	maxConcurrentSyncs = 4
+)
+
 // ServeWithConfig connects to sockPath, authenticates with token, and serves handler until ctx/shutdown/EOF.
 func ServeWithConfig(ctx context.Context, sockPath, token, id, version string, handler Handler) error {
 	if handler == nil {
@@ -181,6 +186,122 @@ func ServeWithConfig(ctx context.Context, sockPath, token, id, version string, h
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	hostClient := newHostClient(fc)
+	readyCh := make(chan struct{})
+	cmdSem := make(chan struct{}, maxConcurrentCmds)
+	syncSem := make(chan struct{}, maxConcurrentSyncs)
+
+	var wg sync.WaitGroup
+	readDone := make(chan struct{})
+	readErrCh := make(chan error, 1)
+
+	// Start the IPC reader before handler.Start so extensions calling HostClient.CallHost
+	// during Start() receive MsgHostResp without deadlocking.
+	go func() {
+		defer close(readDone)
+		for {
+			env, rErr := fc.ReadEnvelope()
+			if rErr != nil {
+				readErrCh <- rErr
+				return
+			}
+			switch env.Type {
+			case MsgShutdown:
+				cancelRun()
+				readErrCh <- nil
+				return
+
+			case MsgHostResp:
+				var resp HostRespPayload
+				if json.Unmarshal(env.Payload, &resp) == nil {
+					hostClient.deliverHostResp(resp)
+				}
+
+			case MsgSyncState:
+				var req SyncStatePayload
+				_ = json.Unmarshal(env.Payload, &req)
+				select {
+				case syncSem <- struct{}{}:
+					wg.Add(1)
+					go func(deviceID string) {
+						defer func() {
+							if r := recover(); r != nil {
+								_ = r
+							}
+							<-syncSem
+							wg.Done()
+						}()
+						select {
+						case <-readyCh:
+						case <-runCtx.Done():
+							return
+						}
+						syncCtx, cancel := context.WithTimeout(runCtx, 5*time.Second)
+						defer cancel()
+						handler.SyncState(syncCtx, deviceID)
+					}(req.DeviceID)
+				default:
+				}
+
+			case MsgCmdReq:
+				var req CmdReqPayload
+				if err := json.Unmarshal(env.Payload, &req); err != nil {
+					continue
+				}
+				select {
+				case cmdSem <- struct{}{}:
+					wg.Add(1)
+					go func(r CmdReqPayload) {
+						defer func() {
+							if rec := recover(); rec != nil {
+								_ = fc.WriteEnvelope(MsgCmdResp, CmdRespPayload{
+									ReqID:   r.ReqID,
+									Success: false,
+									Error:   "internal extension panic",
+								})
+							}
+							<-cmdSem
+							wg.Done()
+						}()
+						select {
+						case <-readyCh:
+						case <-runCtx.Done():
+							_ = fc.WriteEnvelope(MsgCmdResp, CmdRespPayload{
+								ReqID:   r.ReqID,
+								Success: false,
+								Error:   "extension shutting down",
+							})
+							return
+						}
+						timeout := 15 * time.Second
+						if r.TimeoutMs > 0 && r.TimeoutMs <= 60_000 {
+							timeout = time.Duration(r.TimeoutMs) * time.Millisecond
+						}
+						cmdCtx, cancel := context.WithTimeout(runCtx, timeout)
+						defer cancel()
+						out, cmdErr := handler.HandleAction(cmdCtx, r.Action, r.MacroID, r.Params)
+						resp := CmdRespPayload{ReqID: r.ReqID, Success: cmdErr == nil, Output: out}
+						if cmdErr != nil {
+							resp.Error = cmdErr.Error()
+						}
+						_ = fc.WriteEnvelope(MsgCmdResp, resp)
+					}(req)
+				default:
+					_ = fc.WriteEnvelope(MsgCmdResp, CmdRespPayload{
+						ReqID:   req.ReqID,
+						Success: false,
+						Error:   "extension command concurrency limit reached",
+					})
+				}
+			}
+		}
+	}()
+
+	closeWatchDone := make(chan struct{})
+	go func() {
+		defer close(closeWatchDone)
+		<-runCtx.Done()
+		_ = fc.Close()
+	}()
 
 	if err := handler.Start(runCtx, hostClient, RuntimeInfo{
 		Development: ack.Development,
@@ -188,69 +309,28 @@ func ServeWithConfig(ctx context.Context, sockPath, token, id, version string, h
 	}); err != nil {
 		cancelRun()
 		hostClient.closeAllPending()
+		_ = fc.Close()
+		<-readDone
+		<-closeWatchDone
+		wg.Wait()
 		return fmt.Errorf("start extension %s: %w", id, err)
 	}
+	close(readyCh)
 
-	var wg sync.WaitGroup
-	// LIFO teardown order guarantees: cancelRun -> closeAllPending -> wg.Wait -> handler.Close -> fc.Close.
+	// LIFO teardown order guarantees: cancelRun -> closeAllPending -> fc.Close -> readDone/closeWatchDone -> wg.Wait -> handler.Close.
 	defer handler.Close()
 	defer wg.Wait()
+	defer func() {
+		<-closeWatchDone
+		<-readDone
+	}()
+	defer func() { _ = fc.Close() }()
 	defer hostClient.closeAllPending()
 	defer cancelRun()
 
-	go func() {
-		<-runCtx.Done()
-		_ = fc.Close()
-	}()
-
-	for {
-		env, err := fc.ReadEnvelope()
-		if err != nil {
-			return nil
-		}
-		switch env.Type {
-		case MsgShutdown:
-			cancelRun()
-			return nil
-
-		case MsgHostResp:
-			var resp HostRespPayload
-			if json.Unmarshal(env.Payload, &resp) == nil {
-				hostClient.deliverHostResp(resp)
-			}
-
-		case MsgSyncState:
-			var req SyncStatePayload
-			_ = json.Unmarshal(env.Payload, &req)
-			wg.Add(1)
-			go func(deviceID string) {
-				defer wg.Done()
-				syncCtx, cancel := context.WithTimeout(runCtx, 5*time.Second)
-				defer cancel()
-				handler.SyncState(syncCtx, deviceID)
-			}(req.DeviceID)
-
-		case MsgCmdReq:
-			var req CmdReqPayload
-			if err := json.Unmarshal(env.Payload, &req); err != nil {
-				continue
-			}
-			wg.Add(1)
-			go func(r CmdReqPayload) {
-				defer wg.Done()
-				timeout := 15 * time.Second
-				if r.TimeoutMs > 0 && r.TimeoutMs <= 60_000 {
-					timeout = time.Duration(r.TimeoutMs) * time.Millisecond
-				}
-				cmdCtx, cancel := context.WithTimeout(runCtx, timeout)
-				defer cancel()
-				out, cmdErr := handler.HandleAction(cmdCtx, r.Action, r.MacroID, r.Params)
-				resp := CmdRespPayload{ReqID: r.ReqID, Success: cmdErr == nil, Output: out}
-				if cmdErr != nil {
-					resp.Error = cmdErr.Error()
-				}
-				_ = fc.WriteEnvelope(MsgCmdResp, resp)
-			}(req)
-		}
+	readErr := <-readErrCh
+	if readErr == nil || runCtx.Err() != nil {
+		return nil
 	}
+	return readErr
 }

@@ -1040,14 +1040,20 @@ object AexDeckProtocol {
   private fun JsonObject.optionalStringField(key: String): String =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
 
+  private const val MAX_EXTENSIONS_COUNT = 32
+  private const val MAX_RAW_EXTENSIONS_SCAN = 128
+
   private fun JsonObject.optionalStringListField(
     key: String,
     itemMaxLen: Int,
     maxItems: Int,
   ): List<String> {
+    if (maxItems <= 0) return emptyList()
     val array = this[key] as? JsonArray ?: return emptyList()
+    val scanCap = maxItems * 4
     return array
       .asSequence()
+      .take(scanCap)
       .mapNotNull { el -> (el as? JsonPrimitive)?.takeIf { it.isString }?.content }
       .map { sanitizeExtensionText(it, itemMaxLen) }
       .filter { it.isNotEmpty() }
@@ -1063,12 +1069,14 @@ object AexDeckProtocol {
     val rawExtensions = payload["extensions"] as? JsonArray
       ?: return HostExtensionsState(synced = true, extensions = emptyList())
 
+    val seenIds = HashSet<String>(MAX_EXTENSIONS_COUNT)
     val bounded = rawExtensions
       .asSequence()
+      .take(MAX_RAW_EXTENSIONS_SCAN)
       .mapNotNull { elem ->
         val obj = elem as? JsonObject ?: return@mapNotNull null
         val cleanId = sanitizeExtensionText(obj.optionalStringField("id"), 64)
-        if (cleanId.isEmpty()) return@mapNotNull null
+        if (cleanId.isEmpty() || !seenIds.add(cleanId)) return@mapNotNull null
         val cleanName = sanitizeExtensionText(obj.optionalStringField("name"), 80).ifBlank { cleanId }
         val cleanVersion = sanitizeExtensionText(obj.optionalStringField("version"), 32)
         val cleanError = sanitizeExtensionText(obj.optionalStringField("error"), 200)
@@ -1090,8 +1098,7 @@ object AexDeckProtocol {
           error = cleanError,
         )
       }
-      .distinctBy { it.id }
-      .take(32)
+      .take(MAX_EXTENSIONS_COUNT)
       .toList()
 
     return HostExtensionsState(
