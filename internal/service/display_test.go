@@ -884,3 +884,66 @@ func TestDisplayStaleSyncFastDoesNotOverwriteNewerSync(t *testing.T) {
 		t.Fatalf("stale SyncFast overwrote newer state: got %+v", got)
 	}
 }
+
+func TestResolveMonitorNameSkipsInactiveMonitorAtOrigin(t *testing.T) {
+	monitors := []MonitorDescriptor{
+		{Connector: "eDP-1", DisplayName: "Built-in", IsBuiltin: true, Active: false, X: 0, Y: 0},
+		{Connector: "DP-1", DisplayName: "Dell U2723QE", IsBuiltin: false, Active: true, Primary: true, X: 0, Y: 0},
+	}
+	got := resolveMonitorNameFromList(monitors, 0, 0, 0, true)
+	if got != "Dell U2723QE" {
+		t.Fatalf("expected active external monitor Dell U2723QE, got %q", got)
+	}
+}
+
+func TestDisplaySyncStatePreservesStateOnCanceledContext(t *testing.T) {
+	sys := &fakeDisplaySystemBackend{
+		nightLight: NightLightSnapshot{Supported: true, Enabled: true, Active: true, Temperature: 3500},
+	}
+	broadcastCount := 0
+	ctrl := NewDisplayController(sys, nil, t.TempDir(), func(transport.DisplayStatePayload) {
+		broadcastCount++
+	})
+	initial := ctrl.SyncFast(context.Background())
+	if !initial.Available || !initial.NightLight.Enabled {
+		t.Fatalf("expected initial synced state, got %+v", initial)
+	}
+	beforeBroadcasts := broadcastCount
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	after := ctrl.SyncFast(canceledCtx)
+	if !after.Available || !after.NightLight.Enabled || after.NightLight.Temperature != 3500 {
+		t.Fatalf("canceled SyncFast clobbered state: %+v", after)
+	}
+	if broadcastCount != beforeBroadcasts {
+		t.Fatalf("canceled SyncFast must not broadcast state")
+	}
+}
+
+type failOnCallSoftwareBackend struct {
+	t *testing.T
+}
+
+func (b *failOnCallSoftwareBackend) ProbeSoftwareBrightness(context.Context, string) (int, error) {
+	b.t.Fatalf("ProbeSoftwareBrightness must not run on canceled context")
+	return 0, nil
+}
+func (b *failOnCallSoftwareBackend) SetSoftwareBrightness(context.Context, string, int) error {
+	return nil
+}
+func (b *failOnCallSoftwareBackend) ReapplySoftwareBrightness(context.Context) error {
+	return nil
+}
+
+func TestHybridDetectExternalCanceledSkipsSoftwareFallback(t *testing.T) {
+	hybrid := NewHybridExternalDisplayBackend(nil, &failOnCallSoftwareBackend{t: t})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := hybrid.DetectExternal(ctx, []MonitorDescriptor{
+		{Connector: "DP-1", DisplayName: "External", Active: true},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}

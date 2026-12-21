@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -390,6 +391,9 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 		h.replaceSoftwareConnectors(nil)
 		return nil, nil
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
 
 	var results []transport.DisplayInfoPayload
 	skippedPrimary := false
@@ -398,6 +402,9 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 		results = buildUnavailableExternalDisplays(monitors, DisplayUnavailableDDCUnsupported)
 	} else if h.primary != nil {
 		res, err := h.primary.DetectExternal(ctx, monitors)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
 		if err == nil && len(res) > 0 {
 			results = res
 		} else {
@@ -421,7 +428,10 @@ func (h *HybridExternalDisplayBackend) DetectExternal(
 			}
 			probeCtx := ctx
 			var cancel context.CancelFunc
-			if probeCtx.Err() != nil {
+			if errors.Is(probeCtx.Err(), context.Canceled) {
+				return nil, probeCtx.Err()
+			}
+			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
 				// Primary DDC scan may have exhausted the caller's deadline; give fast Mutter gamma fallback a short budget.
 				probeCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
 			}

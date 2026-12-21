@@ -490,17 +490,17 @@ func (b *Background) GetExtensionManager() *extmanager.Manager {
 }
 
 func (b *Background) Shutdown() {
-	if b.extMgr != nil {
-		b.extMgr.Close()
-	}
 	if b.cancelBg != nil {
 		b.cancelBg()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if b.discovery != nil {
 		b.discovery.Stop()
 	}
+	if b.extMgr != nil {
+		b.extMgr.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if b.connManager != nil {
 		b.connManager.Close()
 	}

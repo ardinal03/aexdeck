@@ -516,6 +516,9 @@ func sanitizeWindowText(raw string, maxRunes int) string {
 	prevSpace := false
 	count := 0
 	for _, r := range strings.TrimSpace(raw) {
+		if isBidiControlRune(r) {
+			continue
+		}
 		if unicode.IsControl(r) {
 			if !prevSpace && b.Len() > 0 {
 				if maxRunes > 0 && count >= maxRunes {

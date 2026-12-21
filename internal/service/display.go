@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"aexdeck/internal/transport"
@@ -252,6 +253,12 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 			},
 		}
 	}
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := cloneDisplayState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
 
 	c.mu.Lock()
 	c.syncSeq++
@@ -438,6 +445,13 @@ func (c *DisplayController) syncState(ctx context.Context, probeExternal bool) t
 		anyControllable = true
 	}
 
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		current := cloneDisplayState(c.currentState)
+		c.mu.Unlock()
+		return current
+	}
+
 	nextState := transport.DisplayStatePayload{
 		Available:  anyControllable,
 		Displays:   displays,
@@ -545,7 +559,14 @@ func (c *DisplayController) snapshotActiveMonitors(ctx context.Context) []Monito
 	return active
 }
 
-func resolveMonitorNameFromList(active []MonitorDescriptor, monitorIndex, monitorX, monitorY int, isPrimary bool) string {
+func resolveMonitorNameFromList(monitors []MonitorDescriptor, monitorIndex, monitorX, monitorY int, isPrimary bool) string {
+	active := make([]MonitorDescriptor, 0, len(monitors))
+	for _, mon := range monitors {
+		if mon.Active {
+			active = append(active, mon)
+		}
+	}
+
 	formatMon := func(mon MonitorDescriptor) string {
 		if mon.IsBuiltin {
 			return "Built-in Display"
@@ -1083,7 +1104,7 @@ func (c *DisplayController) loadNightLightOverrideLocked() {
 	if path == "" {
 		return
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: state file inside validated AEXDeck DataDir
 	if err != nil {
 		return
 	}

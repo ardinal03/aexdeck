@@ -16,7 +16,10 @@ import (
 	"aexdeck/internal/transport"
 )
 
-const appResolveCacheTTL = 30 * time.Second
+const (
+	appResolveCacheTTL = 30 * time.Second
+	monitorCacheTTL    = 5 * time.Second
+)
 
 type cachedResolvedApp struct {
 	val       service.ResolvedWindowApp
@@ -34,13 +37,17 @@ type windowFocusParams struct {
 }
 
 type quickFocusHandler struct {
-	host       *extsdk.HostClient
-	winBackend service.WindowBackend
+	host        *extsdk.HostClient
+	winBackend  service.WindowBackend
 	dispBackend *service.DBusDisplayBackend
-	ctrl       *service.WindowsController
+	ctrl        *service.WindowsController
 
 	cacheMu  sync.Mutex
 	appCache map[string]cachedResolvedApp
+
+	monMu        sync.Mutex
+	activeMons   []service.MonitorDescriptor
+	monFetchedAt time.Time
 }
 
 func (h *quickFocusHandler) Start(ctx context.Context, host *extsdk.HostClient, info extsdk.RuntimeInfo) error {
@@ -53,15 +60,36 @@ func (h *quickFocusHandler) Start(ctx context.Context, host *extsdk.HostClient, 
 		_ = host.PushState(transport.TypeWindowsState, "", state)
 	})
 	h.ctrl.SetAppResolver(h.resolveWindowApp)
-	h.ctrl.SetMonitorSnapshotFunc(func(callCtx context.Context) []service.MonitorDescriptor {
-		mons, err := h.dispBackend.GetMonitors(callCtx)
-		if err != nil {
-			return nil
-		}
-		return mons
-	})
+	h.ctrl.SetMonitorSnapshotFunc(h.snapshotActiveMonitors)
 	h.ctrl.StartWatcher(ctx)
 	return nil
+}
+
+func (h *quickFocusHandler) snapshotActiveMonitors(callCtx context.Context) []service.MonitorDescriptor {
+	now := time.Now()
+	h.monMu.Lock()
+	if h.activeMons != nil && now.Sub(h.monFetchedAt) < monitorCacheTTL {
+		cached := append([]service.MonitorDescriptor(nil), h.activeMons...)
+		h.monMu.Unlock()
+		return cached
+	}
+	h.monMu.Unlock()
+
+	mons, err := h.dispBackend.GetMonitors(callCtx)
+	if err != nil {
+		return nil
+	}
+	active := make([]service.MonitorDescriptor, 0, len(mons))
+	for _, mon := range mons {
+		if mon.Active {
+			active = append(active, mon)
+		}
+	}
+	h.monMu.Lock()
+	h.activeMons = active
+	h.monFetchedAt = now
+	h.monMu.Unlock()
+	return append([]service.MonitorDescriptor(nil), active...)
 }
 
 func (h *quickFocusHandler) resolveWindowApp(ctx context.Context, appID, wmClass, wmClassInstance string) service.ResolvedWindowApp {
@@ -138,6 +166,9 @@ func (h *quickFocusHandler) SyncState(ctx context.Context, deviceID string) {
 		return
 	}
 	state := h.ctrl.GetState(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	_ = h.host.PushState(transport.TypeWindowsState, deviceID, state)
 }
 

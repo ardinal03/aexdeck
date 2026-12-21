@@ -130,6 +130,10 @@ func (c *HostClient) closeAllPending() {
 func Serve(id, version string, handler Handler) error {
 	sockPath := os.Getenv(EnvSocketPath)
 	token := os.Getenv(EnvAuthToken)
+	// Strip IPC credentials from process environment immediately so child processes
+	// (browsers, ddcutil, gsettings, sdptool, etc.) never inherit the 256-bit auth token.
+	_ = os.Unsetenv(EnvSocketPath)
+	_ = os.Unsetenv(EnvAuthToken)
 	if sockPath == "" || token == "" {
 		return fmt.Errorf("%s and %s environment variables are required", EnvSocketPath, EnvAuthToken)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -388,4 +389,19 @@ func TestServeWithConfigHostCallDuringStartAndPanicRecovery(t *testing.T) {
 		t.Fatalf("ServeWithConfig hung on clean shutdown")
 	}
 	<-handler.gotClosed
+}
+
+func TestServeUnsetsIPCSecretEnv(t *testing.T) {
+	t.Setenv(EnvSocketPath, filepath.Join(t.TempDir(), "nonexistent.sock"))
+	t.Setenv(EnvAuthToken, "super-secret-ipc-token")
+
+	// Dial will fail because no listener exists, but Serve must have already stripped both env vars.
+	_ = Serve("demo", "1.0.0", &startCallHostHandler{gotClosed: make(chan struct{})})
+
+	if got := os.Getenv(EnvSocketPath); got != "" {
+		t.Fatalf("expected %s to be unset after Serve, got %q", EnvSocketPath, got)
+	}
+	if got := os.Getenv(EnvAuthToken); got != "" {
+		t.Fatalf("expected %s to be unset after Serve, got %q", EnvAuthToken, got)
+	}
 }

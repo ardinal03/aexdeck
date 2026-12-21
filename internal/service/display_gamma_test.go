@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeSoftwareBrightnessBackend struct {
@@ -228,9 +229,9 @@ func TestHybridExternalDisplayCachesNoDDCAndSurvivesExpiredContext(t *testing.T)
 		t.Fatalf("expected ddcutil to be skipped for known no-DDC monitor, got %d calls", ddcCalls)
 	}
 
-	// 3. Even if caller context is already expired, software fallback still gets a bounded fresh context.
-	expiredCtx, cancel := context.WithCancel(context.Background())
-	cancel()
+	// 3. Even if caller context deadline already expired, software fallback still gets a bounded fresh context.
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
 	hybridFresh := NewHybridExternalDisplayBackend(ddc, sw)
 	r3, err := hybridFresh.DetectExternal(expiredCtx, monitors)
 	if err != nil || len(r3) != 1 || !r3[0].Available || r3[0].Backend != DisplayBackendMutterGamma {
