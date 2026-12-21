@@ -215,4 +215,35 @@ class NotificationMirrorManagerTest {
     assertEquals(1, repo.history.value.size)
     verify(exactly = 1) { poster.post(notif) }
   }
+
+  @Test
+  fun disablingNotificationsExtensionClearsUnreadPendingSheetAndShade() {
+    val prefs = AppPreferences(notificationsEnabled = true)
+    val notif = DesktopNotification(id = "n-live", appName = "Slack", summary = "Ping")
+
+    val runningState = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "running"),
+      ),
+    )
+    extensionsFlow.value = runningState
+
+    assertTrue(repo.handleIncoming(notif, prefs, runningState))
+    repo.requestOpenHistorySheet()
+    assertTrue(repo.hasUnread.value)
+    assertTrue(repo.pendingOpenHistorySheet.value)
+
+    // Disable notifications extension at runtime -> must clear unread, pending sheet, and shade.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    verify(timeout = 2000, atLeast = 1) { poster.cancelAll() }
+    assertFalse(repo.hasUnread.value)
+    assertFalse(repo.pendingOpenHistorySheet.value)
+  }
 }

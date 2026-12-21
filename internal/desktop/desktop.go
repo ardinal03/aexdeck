@@ -80,6 +80,7 @@ import (
 
 	"aexdeck/internal/connmanager"
 	"aexdeck/internal/extmanager"
+	"aexdeck/internal/extsdk"
 	"aexdeck/internal/identity"
 	"aexdeck/internal/transport"
 )
@@ -94,6 +95,10 @@ type Desktop struct {
 	extListStore     *gtk.ListStore
 	extTreeView      *gtk.TreeView
 	extFeedbackLabel *gtk.Label
+	extRescanBtn     *gtk.Button
+	extEnableBtn     *gtk.Button
+	extDisableBtn    *gtk.Button
+	extActionBusy    atomic.Bool
 	trayMenu         *gtk.Menu
 	connMgr          *connmanager.Manager
 	identityStore    *identity.Store
@@ -423,6 +428,7 @@ func (d *Desktop) createExtensionsTab() (*gtk.Box, error) {
 		return nil, fmt.Errorf("rescan button init: %w", err)
 	}
 	rescanBtn.Connect("clicked", d.onRescanExtensions)
+	d.extRescanBtn = rescanBtn
 
 	openFolderBtn, err := gtk.ButtonNewWithLabel("Open Folder")
 	if err != nil {
@@ -435,12 +441,14 @@ func (d *Desktop) createExtensionsTab() (*gtk.Box, error) {
 		return nil, fmt.Errorf("enable ext button init: %w", err)
 	}
 	enableBtn.Connect("clicked", d.onEnableExtensionSelected)
+	d.extEnableBtn = enableBtn
 
 	disableBtn, err := gtk.ButtonNewWithLabel("Disable")
 	if err != nil {
 		return nil, fmt.Errorf("disable ext button init: %w", err)
 	}
 	disableBtn.Connect("clicked", d.onDisableExtensionSelected)
+	d.extDisableBtn = disableBtn
 
 	btnBox.PackStart(rescanBtn, false, false, 0)
 	btnBox.PackStart(openFolderBtn, false, false, 0)
@@ -783,12 +791,12 @@ func formatExtStatus(status, errMsg string) string {
 	case transport.ExtensionStatusPendingApproval:
 		return "Pending Approval"
 	case transport.ExtensionStatusError:
-		if errMsg != "" {
-			return "Error: " + sanitizeDisplayName(errMsg)
+		if cleanErr := extsdk.SanitizeText(errMsg, 120); cleanErr != "" {
+			return "Error: " + cleanErr
 		}
 		return "Error"
 	default:
-		return status
+		return extsdk.SanitizeText(status, 32)
 	}
 }
 
@@ -806,15 +814,62 @@ func (d *Desktop) RefreshExtensions() {
 		}
 		for _, ext := range d.extMgr.List() {
 			iter := d.extListStore.Append()
-			_ = d.extListStore.SetValue(iter, 0, sanitizeDisplayName(ext.Name))
-			_ = d.extListStore.SetValue(iter, 1, ext.ID)
-			_ = d.extListStore.SetValue(iter, 2, ext.Version)
-			_ = d.extListStore.SetValue(iter, 3, ext.Source)
+			cleanName := extsdk.SanitizeText(ext.Name, 80)
+			if cleanName == "" {
+				cleanName = extsdk.SanitizeText(ext.ID, 64)
+			}
+			_ = d.extListStore.SetValue(iter, 0, cleanName)
+			_ = d.extListStore.SetValue(iter, 1, extsdk.SanitizeText(ext.ID, 64))
+			_ = d.extListStore.SetValue(iter, 2, extsdk.SanitizeText(ext.Version, 32))
+			_ = d.extListStore.SetValue(iter, 3, extsdk.SanitizeText(ext.Source, 16))
 			_ = d.extListStore.SetValue(iter, 4, formatExtStatus(ext.Status, ext.Error))
-			_ = d.extListStore.SetValue(iter, 5, ext.Error)
+			_ = d.extListStore.SetValue(iter, 5, extsdk.SanitizeText(ext.Error, 200))
 		}
 		return false
 	})
+}
+
+func (d *Desktop) setExtButtonsSensitive(sensitive bool) {
+	if d.quitting.Load() {
+		return
+	}
+	glib.IdleAdd(func() bool {
+		if d.quitting.Load() {
+			return false
+		}
+		if d.extRescanBtn != nil {
+			d.extRescanBtn.SetSensitive(sensitive)
+		}
+		if d.extEnableBtn != nil {
+			d.extEnableBtn.SetSensitive(sensitive)
+		}
+		if d.extDisableBtn != nil {
+			d.extDisableBtn.SetSensitive(sensitive)
+		}
+		return false
+	})
+}
+
+func (d *Desktop) runExtActionAsync(startMsg string, fn func() string) {
+	if d.quitting.Load() || d.extMgr == nil {
+		return
+	}
+	if !d.extActionBusy.CompareAndSwap(false, true) {
+		return
+	}
+	d.setExtButtonsSensitive(false)
+	d.setExtFeedback(startMsg)
+	go func() {
+		defer func() {
+			d.extActionBusy.Store(false)
+			d.setExtButtonsSensitive(true)
+			d.RefreshExtensions()
+		}()
+		msg := fn()
+		if msg != "" {
+			d.setExtFeedback(msg)
+		}
+	}()
 }
 
 func (d *Desktop) getSelectedExtensionID() string {
@@ -854,15 +909,10 @@ func (d *Desktop) setExtFeedback(msg string) {
 }
 
 func (d *Desktop) onRescanExtensions() {
-	if d.quitting.Load() || d.extMgr == nil {
-		return
-	}
-	d.setExtFeedback("Rescanning extensions...")
-	go func() {
+	d.runExtActionAsync("Rescanning extensions...", func() string {
 		d.extMgr.Rescan()
-		d.setExtFeedback("Extensions rescanned.")
-		d.RefreshExtensions()
-	}()
+		return "Extensions rescanned."
+	})
 }
 
 func (d *Desktop) onEnableExtensionSelected() {
@@ -874,15 +924,12 @@ func (d *Desktop) onEnableExtensionSelected() {
 		d.setExtFeedback("Select an extension to enable.")
 		return
 	}
-	d.setExtFeedback(fmt.Sprintf("Enabling %s...", id))
-	go func() {
+	d.runExtActionAsync(fmt.Sprintf("Enabling %s...", id), func() string {
 		if err := d.extMgr.Enable(id); err != nil {
-			d.setExtFeedback(fmt.Sprintf("Enable failed: %v", err))
-		} else {
-			d.setExtFeedback(fmt.Sprintf("Enabled %s.", id))
+			return fmt.Sprintf("Enable failed: %v", err)
 		}
-		d.RefreshExtensions()
-	}()
+		return fmt.Sprintf("Enabled %s.", id)
+	})
 }
 
 func (d *Desktop) onDisableExtensionSelected() {
@@ -894,15 +941,12 @@ func (d *Desktop) onDisableExtensionSelected() {
 		d.setExtFeedback("Select an extension to disable.")
 		return
 	}
-	d.setExtFeedback(fmt.Sprintf("Disabling %s...", id))
-	go func() {
+	d.runExtActionAsync(fmt.Sprintf("Disabling %s...", id), func() string {
 		if err := d.extMgr.Disable(id); err != nil {
-			d.setExtFeedback(fmt.Sprintf("Disable failed: %v", err))
-		} else {
-			d.setExtFeedback(fmt.Sprintf("Disabled %s.", id))
+			return fmt.Sprintf("Disable failed: %v", err)
 		}
-		d.RefreshExtensions()
-	}()
+		return fmt.Sprintf("Disabled %s.", id)
+	})
 }
 
 func (d *Desktop) onOpenExtensionsFolder() {
@@ -913,9 +957,16 @@ func (d *Desktop) onOpenExtensionsFolder() {
 	if userDir == "" {
 		return
 	}
-	_ = os.MkdirAll(userDir, 0700)
+	parentCtx := d.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := os.MkdirAll(userDir, 0700); err != nil {
+			d.setExtFeedback(fmt.Sprintf("Create folder failed: %v", err))
+			return
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		defer cancel()
 		if err := exec.CommandContext(ctx, "gio", "open", "--", userDir).Run(); err != nil { //nolint:gosec // G204: local user extensions directory, discrete argv with --
 			d.setExtFeedback(fmt.Sprintf("Open folder failed: %v", err))

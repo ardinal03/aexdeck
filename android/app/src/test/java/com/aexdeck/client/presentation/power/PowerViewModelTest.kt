@@ -328,4 +328,43 @@ class PowerViewModelTest {
     coVerify(exactly = 1) { batteryRepo.refreshBattery() }
     vm.setTelemetryPollingActive(false)
   }
+
+  @Test
+  fun disablingPowerMidRefreshWhileBatteryRemainsEnabledSuppressesPowerErrorBanner() = runTest(testDispatcher) {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+      ),
+    )
+    coEvery { powerRepo.refreshPower() } coAnswers {
+      delay(150)
+      MacroResult(success = false, error = "power extension disabled")
+    }
+    coEvery { batteryRepo.refreshBattery() } coAnswers {
+      delay(150)
+      MacroResult(success = true)
+    }
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.refreshAll()
+    advanceTimeBy(50)
+
+    // Disable power while refreshAll() is in-flight; battery remains enabled.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "power", name = "Power", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertEquals(false, vm.uiState.value.powerEnabled)
+    assertEquals(true, vm.uiState.value.batteryEnabled)
+    assertEquals(null, vm.uiState.value.banner)
+  }
 }

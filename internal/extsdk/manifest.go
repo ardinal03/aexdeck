@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -34,27 +35,71 @@ type Manifest struct {
 	DoctorHint   string   `json:"doctor_hint,omitempty"`
 }
 
+// SanitizeText removes ASCII/Unicode control and format/Bidi runes, collapses whitespace,
+// and caps output to maxRunes code points.
+func SanitizeText(raw string, maxRunes int) string {
+	if raw == "" || maxRunes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), maxRunes*4))
+	count := 0
+	lastSpace := true
+	for _, r := range raw {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r) {
+			if !lastSpace && count < maxRunes {
+				b.WriteByte(' ')
+				count++
+				lastSpace = true
+			}
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+		lastSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func containsUnsafeControlOrFormat(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
+}
+
 // Validate checks manifest schema, identifiers, bounds, and relative entrypoint safety.
 func (m Manifest) Validate() error {
 	if m.APIVersion != APIVersion {
 		return fmt.Errorf("unsupported api_version %d (want %d)", m.APIVersion, APIVersion)
 	}
 	if !idPattern.MatchString(m.ID) {
-		return fmt.Errorf("invalid extension id %q", m.ID)
+		return fmt.Errorf("invalid extension id %q", SanitizeText(m.ID, 32))
 	}
 	name := strings.TrimSpace(m.Name)
-	if name == "" || len(name) > 80 {
-		return fmt.Errorf("invalid extension name %q", m.Name)
+	if name == "" || len(name) > 80 || containsUnsafeControlOrFormat(m.Name) {
+		return fmt.Errorf("invalid extension name %q", SanitizeText(m.Name, 40))
 	}
 	ver := strings.TrimSpace(m.Version)
-	if ver == "" || len(ver) > 32 {
-		return fmt.Errorf("invalid extension version %q", m.Version)
+	if ver == "" || len(ver) > 32 || containsUnsafeControlOrFormat(m.Version) {
+		return fmt.Errorf("invalid extension version %q", SanitizeText(m.Version, 32))
 	}
-	if len(m.Description) > 256 {
-		return fmt.Errorf("extension description too long")
+	if len(m.Description) > 256 || containsUnsafeControlOrFormat(m.Description) {
+		return fmt.Errorf("invalid extension description")
 	}
-	if len(m.DoctorHint) > 256 {
-		return fmt.Errorf("extension doctor_hint too long")
+	if len(m.DoctorHint) > 256 || containsUnsafeControlOrFormat(m.DoctorHint) {
+		return fmt.Errorf("invalid extension doctor_hint")
 	}
 	if err := validateRelativeEntrypoint(m.Entrypoint); err != nil {
 		return err

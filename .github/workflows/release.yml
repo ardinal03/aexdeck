@@ -202,7 +202,12 @@ jobs:
 
             ### Ubuntu Host (Ubuntu 24.04 LTS+)
             ```bash
+            # Install Core (App Launcher, Audio Studio, Media Player, Lock Screen + Extension Host)
             sudo apt install ./aexdeck_${{ needs.prepare.outputs.version }}_amd64.deb
+
+            # Optional: install individual extensions or all 6 together via aexdeck-extensions
+            sudo apt install ./aexdeck-ext-*_${{ needs.prepare.outputs.version }}_amd64.deb ./aexdeck-extensions_${{ needs.prepare.outputs.version }}_all.deb
+
             aexdeck  # Launch from Applications menu or CLI (opens GUI + tray)
             # Optional login auto-start:
             # systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service

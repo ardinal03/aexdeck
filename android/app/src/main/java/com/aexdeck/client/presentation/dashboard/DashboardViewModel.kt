@@ -17,6 +17,7 @@ import com.aexdeck.client.domain.model.MediaState
 import com.aexdeck.client.domain.model.PowerProfile
 import com.aexdeck.client.domain.model.PowerState
 import com.aexdeck.client.domain.model.VolumeState
+import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.domain.repository.AppsRepository
 import com.aexdeck.client.domain.repository.AudioRepository
 import com.aexdeck.client.domain.repository.BatteryRepository
@@ -319,8 +320,25 @@ class DashboardViewModel @Inject constructor(
         }
 
         _uiState.update { current ->
+          val nextDisplayState = if (extState.synced && !nextDisplayEnabled) DisplayState() else current.displayState
+          val nextBatteryState = if (extState.synced && !nextBatteryEnabled) BatteryState() else current.batteryState
+          val nextPowerState = if (extState.synced && !nextPowerEnabled) PowerState() else current.powerState
+          val nextWindowsState = if (extState.synced && !nextQuickFocusEnabled) WindowsState() else current.windowsState
           current.copy(
             extensionsState = extState,
+            displayState = nextDisplayState,
+            batteryState = nextBatteryState,
+            powerState = nextPowerState,
+            windowsState = nextWindowsState,
+            macroTiles = if (extState.synced && !nextDisplayEnabled) {
+              applyDynamicTileSubtitles(
+                current.macroTiles,
+                nextDisplayState,
+                current.appsCatalog,
+              ).toImmutableList()
+            } else {
+              current.macroTiles
+            },
             appWindowsSheetTile = if (nextQuickFocusEnabled) current.appWindowsSheetTile else null,
             isTogglingNightLight = if (nextDisplayEnabled) current.isTogglingNightLight else false,
             isTogglingFan = if (nextPowerEnabled) current.isTogglingFan else false,
@@ -331,16 +349,16 @@ class DashboardViewModel @Inject constructor(
         }
 
         if (_uiState.value.connectionState is ConnectionState.Connected) {
-          if (!prevQuickFocusEnabled && nextQuickFocusEnabled && !_uiState.value.windowsState.synced) {
+          if (!prevQuickFocusEnabled && nextQuickFocusEnabled) {
             syncWindowsSummary()
           }
-          if (!prevDisplayEnabled && nextDisplayEnabled && !_uiState.value.displayState.synced) {
+          if (!prevDisplayEnabled && nextDisplayEnabled) {
             syncDisplaySummary()
           }
-          if (!prevPowerEnabled && nextPowerEnabled && !_uiState.value.powerState.synced) {
+          if (!prevPowerEnabled && nextPowerEnabled) {
             syncPowerSummary()
           }
-          if (!prevBatteryEnabled && nextBatteryEnabled && !_uiState.value.batteryState.synced) {
+          if (!prevBatteryEnabled && nextBatteryEnabled) {
             syncBatterySummary()
           }
         }
@@ -510,14 +528,21 @@ class DashboardViewModel @Inject constructor(
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         val result = getBatteryStateUseCase()
+        val batteryStillEnabled = _uiState.value.batteryEnabled &&
+          connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
         if (!result.success &&
+          batteryStillEnabled &&
           !batteryRepository.batteryState.value.synced &&
           _uiState.value.connectionState is ConnectionState.Connected
         ) {
           _uiState.update { current ->
-            current.copy(
-              batteryState = current.batteryState.copy(available = false, synced = true),
-            )
+            if (!current.batteryEnabled) {
+              current
+            } else {
+              current.copy(
+                batteryState = current.batteryState.copy(available = false, synced = true),
+              )
+            }
           }
         }
       } finally {
@@ -554,7 +579,7 @@ class DashboardViewModel @Inject constructor(
       _uiState.update { it.copy(isRefreshingBattery = true) }
       try {
         val result = refreshBatteryStateUseCase()
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (_uiState.value.connectionState !is ConnectionState.Connected || !_uiState.value.batteryEnabled) return@launch
         if (!result.success) {
           val isUnsupported = result.error.contains("not allowlisted", ignoreCase = true)
           _uiState.update { current ->
@@ -629,23 +654,29 @@ class DashboardViewModel @Inject constructor(
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         val res = getWindowsUseCase()
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        val quickFocusStillEnabled = _uiState.value.quickFocusEnabled &&
+          connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+        if (_uiState.value.connectionState !is ConnectionState.Connected || !quickFocusStillEnabled) return@launch
         if (!res.success) {
           val isUnsupported = res.error.contains("not allowlisted", ignoreCase = true)
           if (isUnsupported || !windowsRepository.windowsState.value.synced) {
             _uiState.update { current ->
-              current.copy(
-                windowsState = current.windowsState.copy(
-                  available = false,
-                  setupRequired = false,
-                  setupHint = if (isUnsupported) {
-                    "Update the Ubuntu AEXDeck host to enable Quick Focus."
-                  } else {
-                    current.windowsState.setupHint
-                  },
-                  synced = true,
-                ),
-              )
+              if (!current.quickFocusEnabled) {
+                current
+              } else {
+                current.copy(
+                  windowsState = current.windowsState.copy(
+                    available = false,
+                    setupRequired = false,
+                    setupHint = if (isUnsupported) {
+                      "Update the Ubuntu AEXDeck host to enable Quick Focus."
+                    } else {
+                      current.windowsState.setupHint
+                    },
+                    synced = true,
+                  ),
+                )
+              }
             }
           }
         }
@@ -677,7 +708,7 @@ class DashboardViewModel @Inject constructor(
       _uiState.update { it.copy(isTogglingFan = true) }
       try {
         val res = setFanModeUseCase(nextMode)
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (_uiState.value.connectionState !is ConnectionState.Connected || !_uiState.value.powerEnabled) return@launch
         if (res.success) {
           bannerController.show(
             message = "Fan mode: ${nextMode.label}",
@@ -765,7 +796,7 @@ class DashboardViewModel @Inject constructor(
       _uiState.update { it.copy(isTogglingNightLight = true) }
       try {
         val res = setNightLightUseCase(enabled = nextEnabled)
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (_uiState.value.connectionState !is ConnectionState.Connected || !_uiState.value.displayEnabled) return@launch
         if (res.success) {
           bannerController.show(
             message = if (nextEnabled) "Night Light enabled" else "Night Light disabled",
@@ -797,7 +828,7 @@ class DashboardViewModel @Inject constructor(
       _uiState.update { it.copy(isCyclingPowerProfile = true) }
       try {
         val res = setPowerProfileUseCase(nextProfile)
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (_uiState.value.connectionState !is ConnectionState.Connected || !_uiState.value.powerEnabled) return@launch
         if (res.success) {
           bannerController.show(
             message = "Power profile: ${nextProfile.label}",

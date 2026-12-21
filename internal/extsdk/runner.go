@@ -180,33 +180,32 @@ func ServeWithConfig(ctx context.Context, sockPath, token, id, version string, h
 	fc.SetMaxBytes(MaxFrameBytes)
 
 	runCtx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
-
 	hostClient := newHostClient(fc)
-	defer hostClient.closeAllPending()
 
 	if err := handler.Start(runCtx, hostClient, RuntimeInfo{
 		Development: ack.Development,
 		DataDir:     ack.DataDir,
 	}); err != nil {
+		cancelRun()
+		hostClient.closeAllPending()
 		return fmt.Errorf("start extension %s: %w", id, err)
 	}
+
+	var wg sync.WaitGroup
+	// LIFO teardown order guarantees: cancelRun -> closeAllPending -> wg.Wait -> handler.Close -> fc.Close.
 	defer handler.Close()
+	defer wg.Wait()
+	defer hostClient.closeAllPending()
+	defer cancelRun()
 
 	go func() {
 		<-runCtx.Done()
 		_ = fc.Close()
 	}()
 
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
 	for {
 		env, err := fc.ReadEnvelope()
 		if err != nil {
-			if runCtx.Err() != nil {
-				return nil
-			}
 			return nil
 		}
 		switch env.Type {

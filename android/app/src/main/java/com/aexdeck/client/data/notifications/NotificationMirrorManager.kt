@@ -235,7 +235,8 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
   @Volatile
   private var latestPreferences: AppPreferences = AppPreferences()
   @Volatile
-  private var latestExtensionsState: HostExtensionsState = HostExtensionsState()
+  private var latestExtensionsState: HostExtensionsState =
+    runCatching { tlsClient.extensionsState.value }.getOrDefault(HostExtensionsState())
   private val preferencesReady = CompletableDeferred<Unit>()
 
   init {
@@ -255,6 +256,11 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
     scope.launch {
       tlsClient.extensionsState.collect { state ->
         latestExtensionsState = state
+        if (state.synced && !state.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+          _hasUnread.value = false
+          _pendingOpenHistorySheet.value = false
+          poster.cancelAll()
+        }
       }
     }
 

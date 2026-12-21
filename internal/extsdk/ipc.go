@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,21 +95,23 @@ type HostRespPayload struct {
 type FrameConn struct {
 	conn     net.Conn
 	writeMu  sync.Mutex
-	maxBytes uint32
+	maxBytes atomic.Uint32
 }
 
 func NewFrameConn(conn net.Conn, maxBytes uint32) *FrameConn {
 	if maxBytes == 0 || maxBytes > MaxFrameBytes {
 		maxBytes = MaxFrameBytes
 	}
-	return &FrameConn{conn: conn, maxBytes: maxBytes}
+	fc := &FrameConn{conn: conn}
+	fc.maxBytes.Store(maxBytes)
+	return fc
 }
 
 func (f *FrameConn) SetMaxBytes(maxBytes uint32) {
 	if maxBytes == 0 || maxBytes > MaxFrameBytes {
 		maxBytes = MaxFrameBytes
 	}
-	f.maxBytes = maxBytes
+	f.maxBytes.Store(maxBytes)
 }
 
 func (f *FrameConn) SetReadDeadline(t time.Time) error {
@@ -125,8 +128,9 @@ func (f *FrameConn) ReadEnvelope() (Envelope, error) {
 		return Envelope{}, err
 	}
 	length := binary.BigEndian.Uint32(header[:])
-	if length == 0 || length > f.maxBytes {
-		return Envelope{}, fmt.Errorf("invalid ipc frame length %d (max %d)", length, f.maxBytes)
+	maxLen := f.maxBytes.Load()
+	if length == 0 || length > maxLen {
+		return Envelope{}, fmt.Errorf("invalid ipc frame length %d (max %d)", length, maxLen)
 	}
 	buf := make([]byte, length)
 	if _, err := io.ReadFull(f.conn, buf); err != nil {

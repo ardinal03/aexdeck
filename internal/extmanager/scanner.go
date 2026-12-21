@@ -94,6 +94,10 @@ func ScanDirs(systemDir, userDir string, development bool) []DiscoveredExtension
 		if strings.TrimSpace(root) == "" {
 			return
 		}
+		rootInfo, err := os.Lstat(root)
+		if err != nil || !rootInfo.IsDir() || validateOwnershipAndMode(rootInfo, source, development, "extensions root directory") != nil {
+			return
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			return
@@ -168,25 +172,29 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		return disc
 	}
 	var m extsdk.Manifest
+	fallbackID := extsdk.SanitizeText(filepath.Base(extDir), 32)
 	if err := json.Unmarshal(rawManifest, &m); err != nil {
-		disc.Manifest.ID = filepath.Base(extDir)
-		disc.Manifest.Name = disc.Manifest.ID
-		disc.ValidationErr = fmt.Sprintf("invalid manifest.json: %v", err)
+		disc.Manifest.ID = fallbackID
+		disc.Manifest.Name = fallbackID
+		disc.ValidationErr = extsdk.SanitizeText(fmt.Sprintf("invalid manifest.json: %v", err), 200)
+		return disc
+	}
+	if err := m.Validate(); err != nil {
+		disc.Manifest = extsdk.Manifest{
+			ID:      fallbackID,
+			Name:    extsdk.SanitizeText(m.Name, 80),
+			Version: extsdk.SanitizeText(m.Version, 32),
+		}
+		if disc.Manifest.Name == "" {
+			disc.Manifest.Name = fallbackID
+		}
+		disc.ValidationErr = extsdk.SanitizeText(err.Error(), 200)
 		return disc
 	}
 	disc.Manifest = m
-	if err := m.Validate(); err != nil {
-		if disc.Manifest.ID == "" {
-			disc.Manifest.ID = filepath.Base(extDir)
-		}
-		if disc.Manifest.Name == "" {
-			disc.Manifest.Name = disc.Manifest.ID
-		}
-		disc.ValidationErr = err.Error()
-		return disc
-	}
 	if m.ID != filepath.Base(extDir) {
-		disc.ValidationErr = fmt.Sprintf("manifest id %q must match directory name %q", m.ID, filepath.Base(extDir))
+		disc.Manifest.ID = fallbackID
+		disc.ValidationErr = extsdk.SanitizeText(fmt.Sprintf("manifest id %q must match directory name %q", m.ID, fallbackID), 200)
 		return disc
 	}
 
@@ -204,24 +212,13 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		return disc
 	}
 
-	resolvedDir, err := filepath.EvalSymlinks(extDir)
+	binPath, err := validateEntrypointPath(extDir, m.Entrypoint, source, development)
 	if err != nil {
-		disc.ValidationErr = fmt.Sprintf("resolve extension dir: %v", err)
-		return disc
-	}
-	candidateBin := filepath.Join(resolvedDir, m.Entrypoint)
-	resolvedBin, err := filepath.EvalSymlinks(candidateBin)
-	if err != nil {
-		disc.ValidationErr = fmt.Sprintf("resolve entrypoint %q: %v", m.Entrypoint, err)
-		return disc
-	}
-	rel, err := filepath.Rel(resolvedDir, resolvedBin)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		disc.ValidationErr = fmt.Sprintf("entrypoint %q escapes extension directory", m.Entrypoint)
+		disc.ValidationErr = err.Error()
 		return disc
 	}
 
-	binInfo, binHash, err := statAndHashExecutable(resolvedBin)
+	binInfo, binHash, err := statAndHashExecutable(binPath)
 	if err != nil {
 		disc.ValidationErr = err.Error()
 		return disc
@@ -235,9 +232,48 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		return disc
 	}
 
-	disc.BinaryPath = resolvedBin
+	disc.BinaryPath = binPath
 	disc.BinarySHA256 = binHash
 	return disc
+}
+
+func validateEntrypointPath(extDir, entrypoint, source string, development bool) (string, error) {
+	cleaned := filepath.Clean(entrypoint)
+	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("entrypoint %q escapes extension directory", entrypoint)
+	}
+	parts := strings.Split(cleaned, string(filepath.Separator))
+	cur := extDir
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid entrypoint path segment %q", part)
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", fmt.Errorf("stat entrypoint path %q: %w", part, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("entrypoint path %q must not be a symlink", part)
+		}
+		isFinal := i == len(parts)-1
+		if !isFinal {
+			if !info.IsDir() {
+				return "", fmt.Errorf("entrypoint parent %q is not a directory", part)
+			}
+			if err := validateOwnershipAndMode(info, source, development, "entrypoint directory"); err != nil {
+				return "", err
+			}
+		} else {
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("entrypoint is not a regular file")
+			}
+			if err := validateOwnershipAndMode(info, source, development, "extension binary"); err != nil {
+				return "", err
+			}
+		}
+	}
+	return cur, nil
 }
 
 func validateOwnershipAndMode(info os.FileInfo, source string, development bool, label string) error {

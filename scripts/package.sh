@@ -146,6 +146,7 @@ write_ext_control() {
   local recommends="$3"
   local short_desc="$4"
   local long_desc="$5"
+  local replaces_monolith="${6:-}"
   {
     printf 'Package: %s\n' "${pkg}"
     printf 'Version: %s\n' "${VERSION}"
@@ -153,6 +154,10 @@ write_ext_control() {
     printf 'Priority: optional\n'
     printf 'Architecture: %s\n' "${ARCH}"
     printf 'Depends: aexdeck (= %s)\n' "${VERSION}"
+    if [ "${replaces_monolith}" = "yes" ] && dpkg --compare-versions "${VERSION}" ge "2.2.0~"; then
+      printf 'Breaks: aexdeck (<< 2.2.0~)\n'
+      printf 'Replaces: aexdeck (<< 2.2.0~)\n'
+    fi
     if [ -n "${recommends}" ]; then
       printf 'Recommends: %s\n' "${recommends}"
     fi
@@ -192,7 +197,8 @@ chmod 0644 \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
 write_ext_control "${QF_ROOT}" "aexdeck-ext-quickfocus" "" \
   "AEXDeck Quick Focus Extension (GNOME Window Switcher)" \
-  "Pluggable out-of-process Quick Focus extension for AEXDeck, including the aexdeck-bridge@aexdeck.dev GNOME Shell extension and setup helper."
+  "Pluggable out-of-process Quick Focus extension for AEXDeck, including the aexdeck-bridge@aexdeck.dev GNOME Shell extension and setup helper." \
+  "yes"
 cat > "${QF_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -248,7 +254,8 @@ chmod 0644 \
 chmod 0755 "${DP_ROOT}/usr/share/aexdeck/scripts/setup-ddcutil.sh"
 write_ext_control "${DP_ROOT}" "aexdeck-ext-display" "ddcutil" \
   "AEXDeck Display & Night Light Extension" \
-  "Pluggable out-of-process multi-monitor brightness (Mutter, DDC/CI, gamma) and GNOME Night Light extension for AEXDeck."
+  "Pluggable out-of-process multi-monitor brightness (Mutter, DDC/CI, gamma) and GNOME Night Light extension for AEXDeck." \
+  "yes"
 cat > "${DP_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -298,7 +305,8 @@ chmod 0644 "${PW_ROOT}/usr/lib/udev/rules.d/60-aexdeck-fan.rules"
 chmod 0755 "${PW_ROOT}/usr/share/aexdeck/scripts/setup-fan-control.sh"
 write_ext_control "${PW_ROOT}" "aexdeck-ext-power" "" \
   "AEXDeck Power, Fan Boost & System Resources Extension" \
-  "Pluggable out-of-process GNOME Power Profiles, hwmon fan boost, thermal telemetry, system resources, and power actions extension for AEXDeck."
+  "Pluggable out-of-process GNOME Power Profiles, hwmon fan boost, thermal telemetry, system resources, and power actions extension for AEXDeck." \
+  "yes"
 cat > "${PW_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -341,7 +349,8 @@ cp scripts/setup-bluez-battery.sh "${BT_ROOT}/usr/share/aexdeck/scripts/setup-bl
 chmod 0755 "${BT_ROOT}/usr/share/aexdeck/scripts/setup-bluez-battery.sh"
 write_ext_control "${BT_ROOT}" "aexdeck-ext-battery" "bluez" \
   "AEXDeck Battery & Peripherals Extension" \
-  "Pluggable out-of-process UPower, BlueZ, and Samsung Galaxy Buds battery monitoring extension for AEXDeck."
+  "Pluggable out-of-process UPower, BlueZ, and Samsung Galaxy Buds battery monitoring extension for AEXDeck." \
+  "yes"
 cat > "${BT_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
