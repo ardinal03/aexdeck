@@ -37,8 +37,11 @@ bin/
 packaging/root/
 packaging/root-ext-*/
 *.deb
+*.aexext
 *.tar.gz
 *.tgz
+__pycache__/
+*.pyc
 
 # ------------------------------------------
 # Go / Backend

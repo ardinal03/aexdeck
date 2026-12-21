@@ -350,8 +350,38 @@
           "name": "Quick Focus",
           "version": "2.2.0",
           "status": "running",
+          "icon_id": "ext-0123456789abcdef",
           "actions": ["windows_get", "window_focus"],
-          "state_types": ["windows_state"]
+          "state_types": ["windows_state"],
+          "tile_actions": [
+            {
+              "action": "window_focus",
+              "label": "Focus Window",
+              "description": "Focus a specific desktop window",
+              "icon": "window",
+              "kind": "trigger",
+              "badge_var": "active_window",
+              "accent": "sky",
+              "confirm": false,
+              "params_schema": [
+                {
+                  "key": "window_id",
+                  "label": "Window ID",
+                  "type": "string",
+                  "required": true,
+                  "placeholder": "1048576",
+                  "max_length": 32
+                }
+              ]
+            }
+          ],
+          "variables": [
+            {
+              "key": "active_window",
+              "label": "Active Window",
+              "type": "string"
+            }
+          ]
         },
         {
           "id": "notifications",
@@ -361,6 +391,16 @@
           "state_types": ["notification_event"]
         }
       ]
+    }
+  },
+  "extension_vars_state": {
+    "type": "extension_vars_state",
+    "payload": {
+      "extension_id": "quickfocus",
+      "variables": {
+        "active_window": "Visual Studio Code"
+      },
+      "updated_at": 1765000040
     }
   },
   "disconnect": {

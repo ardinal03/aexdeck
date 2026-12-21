@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,17 +80,23 @@ type ExtensionRecord struct {
 	Name           string
 	Description    string
 	Version        string
+	Runtime        string
 	Source         string
 	Status         string
 	Enabled        bool
 	Actions        []string
 	StateTypes     []string
 	HostServices   []string
+	TileActions    []extsdk.TileActionDef
+	Variables      []extsdk.VariableDef
 	DoctorHint     string
 	Error          string
 	BinaryPath     string
 	Dir            string
+	IconPath       string
+	IconID         string
 	BinarySHA256   string
+	DirSHA256      string
 	ApprovalDigest string
 }
 
@@ -98,16 +106,18 @@ type pendingCmdEntry struct {
 }
 
 type managedExtension struct {
-	disc       DiscoveredExtension
-	status     string
-	enabled    bool
-	lastError  string
-	generation uint64
-	cancel     context.CancelFunc
-	doneCh     chan struct{}
-	fc         *extsdk.FrameConn
-	pendingMu  sync.Mutex
-	pendingCmd map[string]pendingCmdEntry
+	disc          DiscoveredExtension
+	status        string
+	enabled       bool
+	lastError     string
+	generation    uint64
+	cancel        context.CancelFunc
+	doneCh        chan struct{}
+	fc            *extsdk.FrameConn
+	vars          map[string]string
+	varsUpdatedAt int64
+	pendingMu     sync.Mutex
+	pendingCmd    map[string]pendingCmdEntry
 }
 
 // Manager discovers, validates, supervises, and routes IPC for out-of-process extensions.
@@ -235,6 +245,7 @@ func (m *Manager) rescanLocked() {
 
 	var toStop []stopHandle
 	var toStart []*managedExtension
+	var clearedVarExts []string
 
 	detachRunningLocked := func(me *managedExtension) {
 		// Advance generation immediately under lock so a dying supervisor from the
@@ -242,6 +253,11 @@ func (m *Manager) rescanLocked() {
 		me.generation++
 		if me.cancel != nil || me.doneCh != nil {
 			toStop = append(toStop, stopHandle{cancel: me.cancel, doneCh: me.doneCh})
+		}
+		if len(me.vars) > 0 {
+			clearedVarExts = append(clearedVarExts, me.disc.Manifest.ID)
+			me.vars = nil
+			me.varsUpdatedAt = 0
 		}
 		me.cancel = nil
 		me.doneCh = nil
@@ -292,6 +308,7 @@ func (m *Manager) rescanLocked() {
 		changed := existing.disc.BinaryPath != d.BinaryPath ||
 			existing.disc.BinarySHA256 != d.BinarySHA256 ||
 			existing.disc.ManifestSHA256 != d.ManifestSHA256 ||
+			existing.disc.DirSHA256 != d.DirSHA256 ||
 			existing.disc.Source != d.Source ||
 			existing.disc.Manifest.Version != d.Manifest.Version
 		existing.disc = d
@@ -335,6 +352,18 @@ func (m *Manager) rescanLocked() {
 		select {
 		case <-sh.doneCh:
 		case <-time.After(remaining):
+		}
+	}
+	if m.cfg.OnStatePush != nil {
+		now := time.Now().Unix()
+		for _, extID := range clearedVarExts {
+			if raw, err := json.Marshal(transport.ExtensionVarsStatePayload{
+				ExtensionID: extID,
+				Variables:   map[string]string{},
+				UpdatedAt:   now,
+			}); err == nil {
+				m.cfg.OnStatePush("", transport.TypeExtensionVarsState, raw)
+			}
 		}
 	}
 	for _, me := range toStart {
@@ -638,8 +667,93 @@ func peerMatchesPID(conn net.Conn, expectedPID int) bool {
 	return peerPID == expectedPID
 }
 
+func verifyDirectoryBeforeSpawn(disc DiscoveredExtension, development bool) error {
+	if disc.DirSHA256 == "" {
+		return nil
+	}
+	gotDirHash, err := ComputeDirectoryDigest(disc.Dir, disc.Source, development)
+	if err != nil {
+		return &fatalExtensionError{status: transport.ExtensionStatusError, reason: err.Error()}
+	}
+	if subtle.ConstantTimeCompare([]byte(gotDirHash), []byte(disc.DirSHA256)) != 1 {
+		if disc.Source == SourceUser {
+			return &fatalExtensionError{
+				status: transport.ExtensionStatusPendingApproval,
+				reason: "extension files changed after approval; re-approval required",
+			}
+		}
+		return &fatalExtensionError{
+			status: transport.ExtensionStatusError,
+			reason: "extension directory digest changed since scan",
+		}
+	}
+	return nil
+}
+
+func resolveFixedSystemInterpreter(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", &fatalExtensionError{status: transport.ExtensionStatusError, reason: fmt.Sprintf("runtime %s not installed: %v", path, err)}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", &fatalExtensionError{status: transport.ExtensionStatusError, reason: fmt.Sprintf("runtime %s is not executable", path)}
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return "", &fatalExtensionError{status: transport.ExtensionStatusError, reason: fmt.Sprintf("runtime %s has unsafe writable permissions", path)}
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+		return "", &fatalExtensionError{status: transport.ExtensionStatusError, reason: fmt.Sprintf("runtime %s must be owned by root", path)}
+	}
+	return resolved, nil
+}
+
+func buildVerifiedExtensionCommand(disc DiscoveredExtension, development bool) (*exec.Cmd, *os.File, error) {
+	if err := verifyDirectoryBeforeSpawn(disc, development); err != nil {
+		return nil, nil, err
+	}
+	switch disc.Manifest.EffectiveRuntime() {
+	case extsdk.RuntimeBinary:
+		f, vErr := openVerifiedExecutable(disc, development)
+		if vErr != nil {
+			return nil, nil, vErr
+		}
+		// Execute the exact verified inode via ExtraFiles fd 3 so no path swap can occur after hashing.
+		cmd := exec.Command("/proc/self/fd/3") //nolint:gosec // G204: executes verified inode fd 3, discrete argv, no shell
+		cmd.Args = []string{disc.BinaryPath}
+		cmd.Dir = disc.Dir
+		cmd.ExtraFiles = []*os.File{f}
+		return cmd, f, nil
+
+	case extsdk.RuntimePython3:
+		pyBin, err := resolveFixedSystemInterpreter("/usr/bin/python3")
+		if err != nil {
+			return nil, nil, err
+		}
+		// Fixed sandboxed argv: -I isolates from user site-packages & PYTHONPATH, -B disables .pyc writes.
+		cmd := exec.Command(pyBin, "-I", "-B", disc.BinaryPath) //nolint:gosec // G204: fixed root-owned python3 binary with verified entrypoint
+		cmd.Dir = disc.Dir
+		return cmd, nil, nil
+
+	case extsdk.RuntimeNode:
+		nodeBin, err := resolveFixedSystemInterpreter("/usr/bin/node")
+		if err != nil {
+			return nil, nil, err
+		}
+		cmd := exec.Command(nodeBin, disc.BinaryPath) //nolint:gosec // G204: fixed root-owned node binary with verified entrypoint
+		cmd.Dir = disc.Dir
+		return cmd, nil, nil
+
+	default:
+		return nil, nil, &fatalExtensionError{
+			status: transport.ExtensionStatusError,
+			reason: fmt.Sprintf("unsupported extension runtime %q", disc.Manifest.EffectiveRuntime()),
+		}
+	}
+}
+
 func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, disc DiscoveredExtension, gen uint64) error {
-	// Pre-spawn verification eliminates binary TOCTOU between ScanDirs/approval and exec.
+	// Pre-spawn verification eliminates binary/script TOCTOU between ScanDirs/approval and exec.
 	var verifiedFile *os.File
 	var cmd *exec.Cmd
 	sockPath := filepath.Join(m.sockDir, fmt.Sprintf("%s-%d.sock", disc.Manifest.ID, m.sockSeq.Add(1)))
@@ -653,15 +767,11 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 		binPath, args := m.spawnArgsFn(disc)
 		cmd = exec.Command(binPath, args...) //nolint:gosec // G204: test hook command
 	} else {
-		f, vErr := openVerifiedExecutable(disc, m.cfg.Development)
+		var vErr error
+		cmd, verifiedFile, vErr = buildVerifiedExtensionCommand(disc, m.cfg.Development)
 		if vErr != nil {
 			return vErr
 		}
-		verifiedFile = f
-		// Execute the exact verified inode via ExtraFiles fd 3 so no path swap can occur after hashing.
-		cmd = exec.Command("/proc/self/fd/3") //nolint:gosec // G204: executes verified inode fd 3, discrete argv, no shell
-		cmd.Args = []string{disc.BinaryPath}
-		cmd.ExtraFiles = []*os.File{verifiedFile}
 	}
 
 	_ = os.Remove(sockPath)
@@ -880,6 +990,10 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 	for _, hs := range disc.Manifest.HostServices {
 		allowedHostServices[hs] = true
 	}
+	allowedVars := make(map[string]extsdk.VariableDef, len(disc.Manifest.Variables))
+	for _, v := range disc.Manifest.Variables {
+		allowedVars[v.Key] = v
+	}
 
 	// Bounded async state-push worker prevents slow Android TCP clients from stalling IPC reads.
 	pushCh := make(chan extsdk.StatePushPayload, statePushQueueSize)
@@ -926,17 +1040,19 @@ func (m *Manager) runExtensionOnce(ctx context.Context, me *managedExtension, di
 				len(push.Payload) > 0 &&
 				allowedStates[push.StateType] &&
 				m.cfg.OnStatePush != nil {
-				select {
-				case pushCh <- push:
-				default:
-					// Drop oldest queued push when consumer is backed up so latest state wins.
-					select {
-					case <-pushCh:
-					default:
-					}
-					select {
-					case pushCh <- push:
-					default:
+				enqueuePush(pushCh, push)
+			}
+
+		case extsdk.MsgVarUpdate:
+			var upd extsdk.VarUpdatePayload
+			if json.Unmarshal(env.Payload, &upd) == nil && len(allowedVars) > 0 {
+				if payload, ok := m.applyVarUpdate(me, disc.Manifest.ID, allowedVars, upd); ok && m.cfg.OnStatePush != nil {
+					if raw, mErr := json.Marshal(payload); mErr == nil {
+						enqueuePush(pushCh, extsdk.StatePushPayload{
+							StateType: transport.TypeExtensionVarsState,
+							DeviceID:  upd.DeviceID,
+							Payload:   raw,
+						})
 					}
 				}
 			}
@@ -1052,6 +1168,191 @@ func (m *Manager) failPendingCommands(me *managedExtension, fc *extsdk.FrameConn
 	me.pendingMu.Unlock()
 }
 
+func enqueuePush(pushCh chan extsdk.StatePushPayload, push extsdk.StatePushPayload) {
+	select {
+	case pushCh <- push:
+	default:
+		// Drop oldest queued push when consumer is backed up so latest state wins.
+		select {
+		case <-pushCh:
+		default:
+		}
+		select {
+		case pushCh <- push:
+		default:
+		}
+	}
+}
+
+func normalizeVarValue(def extsdk.VariableDef, raw any) (string, bool) {
+	if raw == nil {
+		return "", false
+	}
+	switch def.Type {
+	case extsdk.VarTypeBool:
+		b, ok := raw.(bool)
+		if !ok {
+			return "", false
+		}
+		if b {
+			return "true", true
+		}
+		return "false", true
+	case extsdk.VarTypeNumber:
+		var num float64
+		switch v := raw.(type) {
+		case float64:
+			num = v
+		case int:
+			num = float64(v)
+		case int64:
+			num = float64(v)
+		default:
+			return "", false
+		}
+		if math.IsNaN(num) || math.IsInf(num, 0) {
+			return "", false
+		}
+		if num == math.Trunc(num) && math.Abs(num) < 1e15 {
+			return strconv.FormatInt(int64(num), 10), true
+		}
+		return strconv.FormatFloat(num, 'f', -1, 64), true
+	case extsdk.VarTypeString:
+		s, ok := raw.(string)
+		if !ok {
+			return "", false
+		}
+		return extsdk.SanitizeText(s, extsdk.MaxVarValueRunes), true
+	default:
+		return "", false
+	}
+}
+
+func (m *Manager) applyVarUpdate(
+	me *managedExtension,
+	extID string,
+	allowed map[string]extsdk.VariableDef,
+	upd extsdk.VarUpdatePayload,
+) (transport.ExtensionVarsStatePayload, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if me.vars == nil {
+		me.vars = make(map[string]string)
+	}
+	changed := false
+	for _, k := range upd.Clear {
+		if _, ok := allowed[k]; !ok {
+			continue
+		}
+		if _, exists := me.vars[k]; exists {
+			delete(me.vars, k)
+			changed = true
+		}
+	}
+	for k, rawVal := range upd.Variables {
+		def, ok := allowed[k]
+		if !ok {
+			continue
+		}
+		valStr, valid := normalizeVarValue(def, rawVal)
+		if !valid {
+			continue
+		}
+		if prev, exists := me.vars[k]; !exists || prev != valStr {
+			if len(me.vars) >= extsdk.MaxVariables && !exists {
+				continue
+			}
+			me.vars[k] = valStr
+			changed = true
+		}
+	}
+	if !changed && upd.DeviceID == "" {
+		return transport.ExtensionVarsStatePayload{}, false
+	}
+	now := time.Now().Unix()
+	me.varsUpdatedAt = now
+	snapshot := make(map[string]string, len(me.vars))
+	for k, v := range me.vars {
+		snapshot[k] = v
+	}
+	return transport.ExtensionVarsStatePayload{
+		ExtensionID: extID,
+		Variables:   snapshot,
+		UpdatedAt:   now,
+	}, true
+}
+
+func validateTileActionParams(schema []extsdk.ParamFieldDef, raw json.RawMessage) error {
+	if len(schema) == 0 {
+		return nil
+	}
+	parsed := make(map[string]any)
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return fmt.Errorf("params must be a JSON object: %w", err)
+		}
+	}
+	for _, field := range schema {
+		val, exists := parsed[field.Key]
+		if !exists || val == nil {
+			if field.Required {
+				return fmt.Errorf("missing required parameter %q", field.Key)
+			}
+			continue
+		}
+		switch field.Type {
+		case extsdk.ParamTypeString:
+			s, ok := val.(string)
+			if !ok {
+				return fmt.Errorf("parameter %q must be a string", field.Key)
+			}
+			if strings.ContainsRune(s, '\x00') {
+				return fmt.Errorf("parameter %q contains invalid control character", field.Key)
+			}
+			maxLen := field.MaxLength
+			if maxLen <= 0 {
+				maxLen = 256
+			}
+			if len([]rune(s)) > maxLen {
+				return fmt.Errorf("parameter %q exceeds max length %d", field.Key, maxLen)
+			}
+		case extsdk.ParamTypeInt:
+			f, ok := val.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+				return fmt.Errorf("parameter %q must be an integer", field.Key)
+			}
+			iv := int(f)
+			if field.Min != nil && iv < *field.Min {
+				return fmt.Errorf("parameter %q must be >= %d", field.Key, *field.Min)
+			}
+			if field.Max != nil && iv > *field.Max {
+				return fmt.Errorf("parameter %q must be <= %d", field.Key, *field.Max)
+			}
+		case extsdk.ParamTypeBool:
+			if _, ok := val.(bool); !ok {
+				return fmt.Errorf("parameter %q must be a boolean", field.Key)
+			}
+		case extsdk.ParamTypeEnum:
+			s, ok := val.(string)
+			if !ok {
+				return fmt.Errorf("parameter %q must be a string option", field.Key)
+			}
+			matched := false
+			for _, opt := range field.Options {
+				if s == opt {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("parameter %q value %q is not allowed", field.Key, extsdk.SanitizeText(s, 32))
+			}
+		}
+	}
+	return nil
+}
+
 // DispatchAction routes an allowlisted extension action to its running extension child process.
 func (m *Manager) DispatchAction(ctx context.Context, action, macroID string, params json.RawMessage) (string, error) {
 	m.mu.RLock()
@@ -1070,7 +1371,18 @@ func (m *Manager) DispatchAction(ctx context.Context, action, macroID string, pa
 		return "", fmt.Errorf("extension %q is not running (status: %s)", extID, status)
 	}
 	fc := me.fc
+	var tileSchema []extsdk.ParamFieldDef
+	for _, ta := range me.disc.Manifest.TileActions {
+		if ta.Action == action {
+			tileSchema = ta.ParamsSchema
+			break
+		}
+	}
 	m.mu.RUnlock()
+
+	if err := validateTileActionParams(tileSchema, params); err != nil {
+		return "", fmt.Errorf("invalid params for %q: %w", action, err)
+	}
 
 	reqID := fmt.Sprintf("cmd-%d", m.reqSeq.Add(1))
 	respCh := make(chan extsdk.CmdRespPayload, 1)
@@ -1119,16 +1431,51 @@ func (m *Manager) DispatchAction(ctx context.Context, action, macroID string, pa
 func (m *Manager) SyncDevice(deviceID string) {
 	m.mu.RLock()
 	conns := make([]*extsdk.FrameConn, 0, len(m.exts))
+	var cachedVars []transport.ExtensionVarsStatePayload
 	for _, me := range m.exts {
 		if me.status == transport.ExtensionStatusRunning && me.fc != nil {
 			conns = append(conns, me.fc)
+			if len(me.vars) > 0 {
+				snap := make(map[string]string, len(me.vars))
+				for k, v := range me.vars {
+					snap[k] = v
+				}
+				cachedVars = append(cachedVars, transport.ExtensionVarsStatePayload{
+					ExtensionID: me.disc.Manifest.ID,
+					Variables:   snap,
+					UpdatedAt:   me.varsUpdatedAt,
+				})
+			}
 		}
 	}
 	m.mu.RUnlock()
 
+	if m.cfg.OnStatePush != nil {
+		for _, vp := range cachedVars {
+			if raw, err := json.Marshal(vp); err == nil {
+				m.cfg.OnStatePush(deviceID, transport.TypeExtensionVarsState, raw)
+			}
+		}
+	}
 	for _, fc := range conns {
 		_ = fc.WriteEnvelope(extsdk.MsgSyncState, extsdk.SyncStatePayload{DeviceID: deviceID})
 	}
+}
+
+// ResolveIconPath looks up the verified local icon path for a discovered extension icon_id.
+func (m *Manager) ResolveIconPath(iconID string) (string, bool) {
+	id := strings.TrimSpace(iconID)
+	if id == "" {
+		return "", false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, me := range m.exts {
+		if me.disc.ValidationErr == "" && me.disc.IconID == id && me.disc.IconPath != "" {
+			return me.disc.IconPath, true
+		}
+	}
+	return "", false
 }
 
 // HasInstalledExtension reports whether an extension with id is discovered on disk.
@@ -1151,17 +1498,23 @@ func (m *Manager) List() []ExtensionRecord {
 			Name:           me.disc.Manifest.Name,
 			Description:    me.disc.Manifest.Description,
 			Version:        me.disc.Manifest.Version,
+			Runtime:        me.disc.Manifest.EffectiveRuntime(),
 			Source:         me.disc.Source,
 			Status:         me.status,
 			Enabled:        me.enabled,
 			Actions:        append([]string(nil), me.disc.Manifest.Actions...),
 			StateTypes:     append([]string(nil), me.disc.Manifest.StateTypes...),
 			HostServices:   append([]string(nil), me.disc.Manifest.HostServices...),
+			TileActions:    append([]extsdk.TileActionDef(nil), me.disc.Manifest.TileActions...),
+			Variables:      append([]extsdk.VariableDef(nil), me.disc.Manifest.Variables...),
 			DoctorHint:     me.disc.Manifest.DoctorHint,
 			Error:          me.lastError,
 			BinaryPath:     me.disc.BinaryPath,
 			Dir:            me.disc.Dir,
+			IconPath:       me.disc.IconPath,
+			IconID:         me.disc.IconID,
 			BinarySHA256:   me.disc.BinarySHA256,
+			DirSHA256:      me.disc.DirSHA256,
 			ApprovalDigest: me.disc.ApprovalDigest,
 		})
 	}
@@ -1174,14 +1527,62 @@ func (m *Manager) StatePayload() transport.ExtensionsStatePayload {
 	recs := m.List()
 	items := make([]transport.ExtensionInfoPayload, 0, len(recs))
 	for _, r := range recs {
+		var tileActions []transport.ExtensionTileActionPayload
+		for _, ta := range r.TileActions {
+			var schema []transport.ExtensionParamFieldPayload
+			for _, pf := range ta.ParamsSchema {
+				schema = append(schema, transport.ExtensionParamFieldPayload{
+					Key:         pf.Key,
+					Label:       extsdk.SanitizeText(pf.Label, 48),
+					Type:        pf.Type,
+					Required:    pf.Required,
+					Default:     extsdk.FormatParamDefault(pf),
+					Placeholder: extsdk.SanitizeText(pf.Placeholder, 80),
+					Min:         pf.Min,
+					Max:         pf.Max,
+					MaxLength:   pf.MaxLength,
+					Options:     append([]string(nil), pf.Options...),
+				})
+			}
+			kind := ta.Kind
+			if kind == "" {
+				kind = extsdk.TileKindTrigger
+			}
+			tileActions = append(tileActions, transport.ExtensionTileActionPayload{
+				Action:       ta.Action,
+				Label:        extsdk.SanitizeText(ta.Label, 48),
+				Description:  extsdk.SanitizeText(ta.Description, 160),
+				Icon:         ta.Icon,
+				Kind:         kind,
+				StateVar:     ta.StateVar,
+				BadgeVar:     ta.BadgeVar,
+				Accent:       ta.Accent,
+				Confirm:      ta.Confirm,
+				ConfirmTitle: extsdk.SanitizeText(ta.ConfirmTitle, 80),
+				ConfirmBody:  extsdk.SanitizeText(ta.ConfirmBody, 200),
+				ParamsSchema: schema,
+			})
+		}
+		var vars []transport.ExtensionVariablePayload
+		for _, v := range r.Variables {
+			vars = append(vars, transport.ExtensionVariablePayload{
+				Key:   v.Key,
+				Label: extsdk.SanitizeText(v.Label, 64),
+				Type:  v.Type,
+				Unit:  extsdk.SanitizeText(v.Unit, 16),
+			})
+		}
 		items = append(items, transport.ExtensionInfoPayload{
-			ID:         extsdk.SanitizeText(r.ID, 64),
-			Name:       extsdk.SanitizeText(r.Name, 80),
-			Version:    extsdk.SanitizeText(r.Version, 32),
-			Status:     r.Status,
-			Actions:    r.Actions,
-			StateTypes: r.StateTypes,
-			Error:      extsdk.SanitizeText(r.Error, 200),
+			ID:          extsdk.SanitizeText(r.ID, 64),
+			Name:        extsdk.SanitizeText(r.Name, 80),
+			Version:     extsdk.SanitizeText(r.Version, 32),
+			Status:      r.Status,
+			IconID:      extsdk.SanitizeText(r.IconID, 64),
+			Actions:     r.Actions,
+			StateTypes:  r.StateTypes,
+			TileActions: tileActions,
+			Variables:   vars,
+			Error:       extsdk.SanitizeText(r.Error, 200),
 		})
 	}
 	return transport.ExtensionsStatePayload{Extensions: items}

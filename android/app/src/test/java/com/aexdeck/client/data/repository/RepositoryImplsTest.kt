@@ -2,6 +2,7 @@ package com.aexdeck.client.data.repository
 
 import android.content.Context
 import com.aexdeck.client.data.crypto.Ed25519IdentityManager
+import com.aexdeck.client.data.local.MacroTileDao
 import com.aexdeck.client.data.local.SavedHostDao
 import com.aexdeck.client.data.local.SavedHostEntity
 import com.aexdeck.client.data.network.NetworkMonitor
@@ -273,5 +274,37 @@ class RepositoryImplsTest {
     coVerify(exactly = 1) {
       dao.upsertAndDeduplicate(match { it.hostKey == "10.0.0.55:8443" && it.hostId == "host-123" })
     }
+  }
+
+  @Test
+  fun macroRepositoryFetchesCachesAndBoundsExtensionIcons() = runTest {
+    val tlsClient = mockk<AexDeckTlsClient>(relaxed = true)
+    val macroDao = mockk<MacroTileDao>(relaxed = true)
+    val repo = MacroRepositoryImpl(tlsClient, macroDao, StandardTestDispatcher(testScheduler))
+
+    val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D)
+    val validOut = """{"icon_id":"ext-abc123","mime_type":"image/png","data_base64":"${Base64.toBase64String(pngBytes)}"}"""
+    coEvery { tlsClient.sendMacro("ext-icon-ext-abc123", "ext_get_icon", any()) } returns
+      MacroResult(success = true, output = validOut)
+
+    // First fetch calls ext_get_icon; second returns cached bytes without a second RPC.
+    val first = repo.getExtensionIcon("ext-abc123")
+    val second = repo.getExtensionIcon("ext-abc123")
+    assertNotNull(first)
+    assertArrayEquals(pngBytes, first)
+    assertArrayEquals(pngBytes, second)
+    assertArrayEquals(pngBytes, repo.getCachedExtensionIconSync("ext-abc123"))
+    coVerify(exactly = 1) { tlsClient.sendMacro("ext-icon-ext-abc123", "ext_get_icon", any()) }
+
+    // Oversized (> 128 KiB) extension icon is rejected.
+    val huge = ByteArray(129 * 1024) { 0x33 }
+    val hugeOut = """{"icon_id":"ext-huge","mime_type":"image/png","data_base64":"${Base64.toBase64String(huge)}"}"""
+    coEvery { tlsClient.sendMacro("ext-icon-ext-huge", "ext_get_icon", any()) } returns
+      MacroResult(success = true, output = hugeOut)
+    assertNull(repo.getExtensionIcon("ext-huge"))
+    assertNull(repo.getCachedExtensionIconSync("ext-huge"))
+
+    // Invalid icon ID with path traversal is rejected without RPC.
+    assertNull(repo.getExtensionIcon("../evil"))
   }
 }

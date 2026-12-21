@@ -390,4 +390,121 @@ class AexDeckTlsClientTest {
 
     collectJob.cancel()
   }
+
+  @Test
+  fun extensionVarsStateEnforcesSocketOwnershipExtensionGatingPruningAndDisconnectClear() = runTest {
+    val activeSocket = mockk<SSLSocket>(relaxed = true)
+    val staleSocket = mockk<SSLSocket>(relaxed = true)
+    client.setActiveSocketForTest(activeSocket)
+
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extensions":[
+            {"id":"pomodoro","name":"Pomodoro","version":"1.0.0","status":"running"},
+            {"id":"obs","name":"OBS","version":"1.0.0","status":"disabled"}
+          ]}""",
+        ),
+      ),
+    )
+
+    // Running extension variables publish cleanly on active socket.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"pomodoro","variables":{"running":"true","remaining":"24:59"},"updated_at":1765000040}""",
+        ),
+      ),
+    )
+    assertEquals(
+      mapOf("running" to "true", "remaining" to "24:59"),
+      client.extensionVars.value["pomodoro"],
+    )
+
+    // Stale socket cannot overwrite or inject variables.
+    client.handleReaderEnvelope(
+      staleSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"pomodoro","variables":{"running":"false"},"updated_at":1765000041}""",
+        ),
+      ),
+    )
+    assertEquals("true", client.extensionVars.value["pomodoro"]?.get("running"))
+
+    // Disabled extension variables are dropped.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"obs","variables":{"recording":"true"},"updated_at":1765000042}""",
+        ),
+      ),
+    )
+    assertNull(client.extensionVars.value["obs"])
+
+    // Disabling a running extension via extensions_state prunes its cached variables.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extensions":[{"id":"pomodoro","name":"Pomodoro","version":"1.0.0","status":"disabled"}]}""",
+        ),
+      ),
+    )
+    assertTrue(client.extensionVars.value.isEmpty())
+
+    // Re-enabling allows updates again; empty variables map removes the extension entry.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extensions":[{"id":"pomodoro","name":"Pomodoro","version":"1.0.0","status":"running"}]}""",
+        ),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"pomodoro","variables":{"remaining":"10:00"},"updated_at":1765000043}""",
+        ),
+      ),
+    )
+    assertEquals("10:00", client.extensionVars.value["pomodoro"]?.get("remaining"))
+
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"pomodoro","variables":{},"updated_at":1765000044}""",
+        ),
+      ),
+    )
+    assertNull(client.extensionVars.value["pomodoro"])
+
+    // Disconnect clears all cached extension variables.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSION_VARS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extension_id":"pomodoro","variables":{"remaining":"05:00"},"updated_at":1765000045}""",
+        ),
+      ),
+    )
+    assertTrue(client.extensionVars.value.isNotEmpty())
+    client.disconnect()
+    assertTrue(client.extensionVars.value.isEmpty())
+  }
 }

@@ -179,8 +179,32 @@ class ProtocolContractTest {
     assertEquals("2.2.0", quickFocus.version)
     assertEquals("running", quickFocus.status)
     assertTrue(quickFocus.isRunning)
+    assertEquals("ext-0123456789abcdef", quickFocus.iconId)
     assertEquals(listOf("windows_get", "window_focus"), quickFocus.actions)
     assertEquals(listOf("windows_state"), quickFocus.stateTypes)
+    assertEquals(1, quickFocus.tileActions.size)
+    val tileAction = quickFocus.tileActions.single()
+    assertEquals("window_focus", tileAction.action)
+    assertEquals("Focus Window", tileAction.label)
+    assertEquals("Focus a specific desktop window", tileAction.description)
+    assertEquals("window", tileAction.icon)
+    assertEquals("trigger", tileAction.kind)
+    assertEquals("active_window", tileAction.badgeVar)
+    assertEquals("sky", tileAction.accent)
+    assertFalse(tileAction.confirm)
+    assertEquals(1, tileAction.paramsSchema.size)
+    val windowParam = tileAction.paramsSchema.single()
+    assertEquals("window_id", windowParam.key)
+    assertEquals("Window ID", windowParam.label)
+    assertEquals("string", windowParam.type)
+    assertTrue(windowParam.required)
+    assertEquals("1048576", windowParam.placeholder)
+    assertEquals(32, windowParam.maxLength)
+    assertEquals(1, quickFocus.variables.size)
+    assertEquals("active_window", quickFocus.variables.single().key)
+    assertEquals("Active Window", quickFocus.variables.single().label)
+    assertEquals("string", quickFocus.variables.single().type)
+
     val notifications = extState.extensions[1]
     assertEquals("notifications", notifications.id)
     assertEquals("disabled", notifications.status)
@@ -188,6 +212,15 @@ class ProtocolContractTest {
     assertEquals(listOf("notification_event"), notifications.stateTypes)
     assertTrue(extState.isExtensionEnabled("quickfocus"))
     assertFalse(extState.isExtensionEnabled("notifications"))
+
+    val extVarsEnv = AexDeckProtocol.decodeEnvelope(
+      fixtures.getValue("extension_vars_state").toString().toByteArray(),
+    )
+    assertEquals(AexDeckProtocol.TYPE_EXTENSION_VARS_STATE, extVarsEnv.type)
+    val extVars = AexDeckProtocol.parseExtensionVarsState(extVarsEnv.payload)!!
+    assertEquals("quickfocus", extVars.extensionId)
+    assertEquals("Visual Studio Code", extVars.variables["active_window"])
+    assertEquals(1765000040L, extVars.updatedAt)
 
     val discEnv = AexDeckProtocol.decodeEnvelope(fixtures.getValue("disconnect").toString().toByteArray())!!
     assertEquals(AexDeckProtocol.TYPE_DISCONNECT, discEnv.type)

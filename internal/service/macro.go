@@ -106,16 +106,17 @@ type windowFocusParams struct {
 }
 
 type macroControllers struct {
-	volume      *VolumeController
-	media       *MediaController
-	display     *DisplayController
-	battery     *BatteryController
-	apps        *AppsController
-	audio       *AudioController
-	web         *WebController
-	power       *PowerController
-	windows     *WindowsController
-	extDispatch func(ctx context.Context, action, macroID string, params json.RawMessage) (string, error)
+	volume         *VolumeController
+	media          *MediaController
+	display        *DisplayController
+	battery        *BatteryController
+	apps           *AppsController
+	audio          *AudioController
+	web            *WebController
+	power          *PowerController
+	windows        *WindowsController
+	extDispatch    func(ctx context.Context, action, macroID string, params json.RawMessage) (string, error)
+	extResolveIcon func(iconID string) (string, bool)
 }
 
 func executeMacroWithControllers(
@@ -491,6 +492,28 @@ func executeMacroWithServices(
 			return "", fmt.Errorf("invalid app_get_icon params: %w", err)
 		}
 		icon, err := appsCtrl.GetIcon(ctx, req.IconID)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(icon)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+
+	case "ext_get_icon":
+		if appsCtrl == nil || ctrls.extResolveIcon == nil {
+			return "", fmt.Errorf("extension icon resolver unavailable")
+		}
+		var req appGetIconParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return "", fmt.Errorf("invalid ext_get_icon params: %w", err)
+		}
+		iconPath, ok := ctrls.extResolveIcon(req.IconID)
+		if !ok {
+			return "", fmt.Errorf("extension icon %q not found", req.IconID)
+		}
+		icon, err := appsCtrl.GetIconByPath(ctx, req.IconID, iconPath)
 		if err != nil {
 			return "", err
 		}

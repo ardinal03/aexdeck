@@ -7,6 +7,8 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopNotification
 import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.KeepScreenAwakePolicy
 import com.aexdeck.client.domain.model.MacroTile
@@ -40,6 +42,7 @@ data class DashboardUiState(
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val windowsState: WindowsState = WindowsState(),
   val extensionsState: HostExtensionsState = HostExtensionsState(),
+  val extensionVars: Map<String, Map<String, String>> = emptyMap(),
   val appWindowsSheetTile: MacroTile? = null,
   val selectedBatteryDeviceId: String? = null,
   val isRefreshingBattery: Boolean = false,
@@ -54,6 +57,7 @@ data class DashboardUiState(
   val lastPingMs: Long? = null,
   val executingTileId: String? = null,
   val pendingLockScreenConfirm: Boolean = false,
+  val pendingConfirmExtensionTile: MacroTile? = null,
   val lastMessage: String = "",
   val banner: InAppBanner? = null,
 ) {
@@ -62,6 +66,44 @@ data class DashboardUiState(
 
   val hasPinnedApps: Boolean
     get() = macroTiles.any { it.isPinnedApp }
+
+  val pinnedDeckTiles: List<MacroTile>
+    get() = macroTiles.filter { tile ->
+      when {
+        tile.isPinnedApp -> true
+        tile.isPinnedExtension -> extensionsState.isExtensionEnabled(tile.extensionId)
+        else -> false
+      }
+    }
+
+  val hasPinnedDeckTiles: Boolean
+    get() = pinnedDeckTiles.isNotEmpty()
+
+  val hasAvailableExtensionTileActions: Boolean
+    get() = extensionsState.extensions.any { it.isRunning && it.tileActions.isNotEmpty() }
+
+  fun extensionVarValue(extensionId: String, key: String): String? {
+    if (extensionId.isBlank() || key.isBlank()) return null
+    return extensionVars[extensionId]?.get(key)
+  }
+
+  fun isExtensionTileActive(tile: MacroTile): Boolean =
+    tile.isPinnedExtension &&
+      extensionVarValue(tile.extensionId, tile.stateVar)?.equals("true", ignoreCase = true) == true
+
+  fun extensionTileBadge(tile: MacroTile): String? =
+    if (tile.isPinnedExtension && tile.badgeVar.isNotBlank()) {
+      extensionVarValue(tile.extensionId, tile.badgeVar)?.takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
+
+  fun findExtensionTileAction(tile: MacroTile): Pair<HostExtensionInfo, HostExtensionTileAction>? {
+    if (!tile.isPinnedExtension) return null
+    val ext = extensionsState.extensions.firstOrNull { it.id == tile.extensionId } ?: return null
+    val action = ext.tileActions.firstOrNull { it.action == tile.action } ?: return null
+    return ext to action
+  }
 
   val isLockScreenExecuting: Boolean
     get() = executingTileId == DashboardViewModel.LOCK_SCREEN_TILE_ID
@@ -118,6 +160,7 @@ data class DashboardUiState(
       appsCatalog == other.appsCatalog &&
       windowsState == other.windowsState &&
       extensionsState == other.extensionsState &&
+      extensionVars == other.extensionVars &&
       appWindowsSheetTile == other.appWindowsSheetTile &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
       isRefreshingBattery == other.isRefreshingBattery &&
@@ -132,6 +175,7 @@ data class DashboardUiState(
       lastPingMs == other.lastPingMs &&
       executingTileId == other.executingTileId &&
       pendingLockScreenConfirm == other.pendingLockScreenConfirm &&
+      pendingConfirmExtensionTile == other.pendingConfirmExtensionTile &&
       lastMessage == other.lastMessage &&
       banner == other.banner
   }
@@ -158,6 +202,7 @@ data class DashboardUiState(
     result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + windowsState.hashCode()
     result = 31 * result + extensionsState.hashCode()
+    result = 31 * result + extensionVars.hashCode()
     result = 31 * result + (appWindowsSheetTile?.hashCode() ?: 0)
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
     result = 31 * result + isRefreshingBattery.hashCode()
@@ -172,6 +217,7 @@ data class DashboardUiState(
     result = 31 * result + (lastPingMs?.hashCode() ?: 0)
     result = 31 * result + (executingTileId?.hashCode() ?: 0)
     result = 31 * result + pendingLockScreenConfirm.hashCode()
+    result = 31 * result + (pendingConfirmExtensionTile?.hashCode() ?: 0)
     result = 31 * result + lastMessage.hashCode()
     result = 31 * result + (banner?.hashCode() ?: 0)
     return result

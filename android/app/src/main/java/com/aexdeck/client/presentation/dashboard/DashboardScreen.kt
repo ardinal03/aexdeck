@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DisplaySettings
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Laptop
@@ -90,6 +91,8 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DisplayInfo
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.PowerProfile
 import com.aexdeck.client.domain.model.PowerState
@@ -124,6 +127,9 @@ fun DashboardScreen(
   val connected = state.connectionState as? ConnectionState.Connected
   var showDiagnosticsSheet by remember { mutableStateOf(false) }
   var showNotificationsSheet by remember { mutableStateOf(false) }
+  var showExtensionTilePicker by remember { mutableStateOf(false) }
+  var pendingParamFormAction by remember { mutableStateOf<Pair<HostExtensionInfo, HostExtensionTileAction>?>(null) }
+  var editingExtensionTile by remember { mutableStateOf<Triple<MacroTile, HostExtensionInfo, HostExtensionTileAction>?>(null) }
 
   LaunchedEffect(state.notificationsExtensionEnabled) {
     if (!state.notificationsExtensionEnabled) {
@@ -141,10 +147,19 @@ fun DashboardScreen(
     }
   }
 
-  val pinnedApps = remember(state.macroTiles) { state.pinnedApps }
+  val pinnedDeckTiles = remember(state.macroTiles, state.extensionsState) { state.pinnedDeckTiles }
 
-  val handlePinnedAppClick: (MacroTile) -> Unit = { tile ->
-    viewModel.onPinnedAppClick(tile)
+  val handleDeckTileClick: (MacroTile) -> Unit = { tile ->
+    if (state.isEditDeckMode && tile.isPinnedExtension) {
+      val resolved = state.findExtensionTileAction(tile)
+      if (resolved != null && resolved.second.paramsSchema.isNotEmpty()) {
+        editingExtensionTile = Triple(tile, resolved.first, resolved.second)
+      } else {
+        viewModel.unpinTile(tile)
+      }
+    } else {
+      viewModel.onDeckTileClick(tile)
+    }
   }
 
   val navigateToPower: (String?) -> Unit = { deviceId ->
@@ -250,7 +265,7 @@ fun DashboardScreen(
       if (isSideBySideLayout) {
         LandscapeDashboardContent(
           state = state,
-          pinnedApps = pinnedApps,
+          pinnedDeckTiles = pinnedDeckTiles,
           onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
           onOpenDisplay = navigateToDisplay,
@@ -275,14 +290,16 @@ fun DashboardScreen(
           onOpenApps = navigateToApps,
           onOpenWebLinks = navigateToWebLinks,
           onOpenQuickFocus = navigateToQuickFocus,
+          onOpenAddExtensionTile = { showExtensionTilePicker = true },
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
-          onPinnedAppClick = handlePinnedAppClick,
-          onReorderPinnedApps = viewModel::reorderPinnedApps,
+          onDeckTileClick = handleDeckTileClick,
+          onUnpinDeckTile = viewModel::unpinTile,
+          onReorderDeckTiles = viewModel::reorderDeckTiles,
         )
       } else {
         PortraitDashboardContent(
           state = state,
-          pinnedApps = pinnedApps,
+          pinnedDeckTiles = pinnedDeckTiles,
           pinnedColumns = portraitPinnedColumns,
           onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
@@ -308,9 +325,11 @@ fun DashboardScreen(
           onOpenApps = navigateToApps,
           onOpenWebLinks = navigateToWebLinks,
           onOpenQuickFocus = navigateToQuickFocus,
+          onOpenAddExtensionTile = { showExtensionTilePicker = true },
           onToggleEditDeckMode = viewModel::toggleEditDeckMode,
-          onPinnedAppClick = handlePinnedAppClick,
-          onReorderPinnedApps = viewModel::reorderPinnedApps,
+          onDeckTileClick = handleDeckTileClick,
+          onUnpinDeckTile = viewModel::unpinTile,
+          onReorderDeckTiles = viewModel::reorderDeckTiles,
         )
       }
 
@@ -332,6 +351,16 @@ fun DashboardScreen(
       )
     }
 
+    val confirmExtTile = state.pendingConfirmExtensionTile
+    if (confirmExtTile != null) {
+      ExtensionTileConfirmDialog(
+        tile = confirmExtTile,
+        isExecuting = state.executingTileId == confirmExtTile.id,
+        onConfirm = viewModel::confirmExtensionTileExecution,
+        onDismiss = viewModel::dismissExtensionTileConfirmDialog,
+      )
+    }
+
     if (showDiagnosticsSheet) {
       SettingsDiagnosticsSheet(
         snapshot = DiagnosticSnapshot(
@@ -347,7 +376,64 @@ fun DashboardScreen(
         onToggleKeepScreenAwake = viewModel::setKeepScreenAwake,
         onSelectKeepScreenAwakeMinBattery = viewModel::setKeepScreenAwakeMinBatteryPercent,
         onToggleNotificationsEnabled = viewModel::setNotificationsEnabled,
+        onOpenExtensionTilePicker = {
+          showDiagnosticsSheet = false
+          showExtensionTilePicker = true
+        },
         onDismiss = { showDiagnosticsSheet = false },
+      )
+    }
+
+    if (showExtensionTilePicker) {
+      ExtensionTilePickerSheet(
+        extensions = state.extensionsState.extensions,
+        iconBytesById = state.appIconBytesById,
+        onEnsureExtensionIcon = viewModel::ensureExtensionIconLoaded,
+        onSelectAction = { ext, action ->
+          showExtensionTilePicker = false
+          if (action.paramsSchema.isEmpty()) {
+            viewModel.pinExtensionTile(ext, action)
+          } else {
+            pendingParamFormAction = ext to action
+          }
+        },
+        onDismiss = { showExtensionTilePicker = false },
+      )
+    }
+
+    val createPair = pendingParamFormAction
+    if (createPair != null) {
+      DynamicParamFormSheet(
+        extension = createPair.first,
+        action = createPair.second,
+        onSave = { title, paramsJson ->
+          viewModel.pinExtensionTile(
+            extension = createPair.first,
+            action = createPair.second,
+            customTitle = title,
+            paramsJson = paramsJson,
+          )
+          pendingParamFormAction = null
+        },
+        onDismiss = { pendingParamFormAction = null },
+      )
+    }
+
+    val editTriple = editingExtensionTile
+    if (editTriple != null) {
+      DynamicParamFormSheet(
+        extension = editTriple.second,
+        action = editTriple.third,
+        existingTile = editTriple.first,
+        onSave = { title, paramsJson ->
+          viewModel.updateExtensionTile(
+            tile = editTriple.first,
+            title = title,
+            paramsJson = paramsJson,
+          )
+          editingExtensionTile = null
+        },
+        onDismiss = { editingExtensionTile = null },
       )
     }
 
@@ -596,7 +682,7 @@ internal fun resolvePortraitPinnedReorderIndices(
 @Composable
 private fun PortraitDashboardContent(
   state: DashboardUiState,
-  pinnedApps: List<MacroTile>,
+  pinnedDeckTiles: List<MacroTile>,
   pinnedColumns: Int,
   onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
@@ -622,9 +708,11 @@ private fun PortraitDashboardContent(
   onOpenApps: () -> Unit,
   onOpenWebLinks: () -> Unit,
   onOpenQuickFocus: () -> Unit,
+  onOpenAddExtensionTile: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
-  onPinnedAppClick: (MacroTile) -> Unit,
-  onReorderPinnedApps: (Int, Int) -> Unit,
+  onDeckTileClick: (MacroTile) -> Unit,
+  onUnpinDeckTile: (MacroTile) -> Unit,
+  onReorderDeckTiles: (Int, Int) -> Unit,
 ) {
   val showSystemBento = state.batteryEnabled || state.powerEnabled || state.displayEnabled
   val headerSlots = remember(showSystemBento, state.quickFocusEnabled) {
@@ -634,7 +722,7 @@ private fun PortraitDashboardContent(
     )
   }
   val currentHeaderItemCount by rememberUpdatedState(headerSlots.size)
-  val currentPinnedCount by rememberUpdatedState(pinnedApps.size)
+  val currentPinnedCount by rememberUpdatedState(pinnedDeckTiles.size)
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
@@ -645,7 +733,7 @@ private fun PortraitDashboardContent(
       pinnedCount = currentPinnedCount,
     )
     if (resolved != null) {
-      onReorderPinnedApps(resolved.first, resolved.second)
+      onReorderDeckTiles(resolved.first, resolved.second)
       haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
   }
@@ -715,9 +803,12 @@ private fun PortraitDashboardContent(
             )
 
             PortraitDashboardHeaderSlot.PINNED_HEADER -> PinnedAppsHeader(
-              pinnedCount = pinnedApps.size,
+              pinnedCount = pinnedDeckTiles.size,
+              hasExtensionTiles = pinnedDeckTiles.any { it.isPinnedExtension },
               isEditMode = state.isEditDeckMode,
+              showAddTileButton = state.hasAvailableExtensionTileActions || state.isEditDeckMode,
               showWebLinksButton = state.webEnabled,
+              onAddExtensionTile = onOpenAddExtensionTile,
               onToggleEditMode = onToggleEditDeckMode,
               onOpenWebLinks = onOpenWebLinks,
               onOpenAllApps = onOpenApps,
@@ -727,14 +818,18 @@ private fun PortraitDashboardContent(
         }
       }
 
-      // Pinned Apps Grid (or sleek empty prompt)
-      if (pinnedApps.isEmpty()) {
+      // Pinned Deck Grid (Pinned Apps + Dynamic Extension Tiles)
+      if (pinnedDeckTiles.isEmpty()) {
         item(key = "dashboard-pinned-empty", span = { GridItemSpan(maxLineSpan) }) {
           PinnedAppsEmptyCard(onOpenAllApps = onOpenApps)
         }
       } else {
-        items(pinnedApps, key = { it.id }) { tile ->
+        items(pinnedDeckTiles, key = { it.id }) { tile ->
           val matching = state.matchingWindowsForTile(tile)
+          val isExtActive = state.isExtensionTileActive(tile)
+          val liveBadge = state.extensionTileBadge(tile)
+          val canConfigureInEdit = tile.isPinnedExtension &&
+            state.findExtensionTileAction(tile)?.second?.paramsSchema?.isNotEmpty() == true
           ReorderableItem(reorderableState, key = tile.id) { isDragging ->
             CompactPinnedAppTile(
               tile = tile,
@@ -742,12 +837,19 @@ private fun PortraitDashboardContent(
               isExecuting = state.executingTileId == tile.id,
               isDragging = isDragging,
               isEditMode = state.isEditDeckMode,
+              isExtensionActive = isExtActive,
+              liveBadgeText = liveBadge,
+              canConfigureInEdit = canConfigureInEdit,
               runningWindowCount = matching.size,
               isAnyWindowFocused = matching.any { it.focused },
+              onUnpinClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onUnpinDeckTile(tile)
+              },
               onClick = {
                 if (state.isEditDeckMode || state.executingTileId == null) {
                   haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                  onPinnedAppClick(tile)
+                  onDeckTileClick(tile)
                 }
               },
               modifier = Modifier.longPressDraggableHandle(
@@ -772,7 +874,7 @@ private fun PortraitDashboardContent(
 @Composable
 private fun LandscapeDashboardContent(
   state: DashboardUiState,
-  pinnedApps: List<MacroTile>,
+  pinnedDeckTiles: List<MacroTile>,
   onOpenPower: (String?) -> Unit,
   onRefreshBattery: () -> Unit,
   onOpenDisplay: () -> Unit,
@@ -797,16 +899,19 @@ private fun LandscapeDashboardContent(
   onOpenApps: () -> Unit,
   onOpenWebLinks: () -> Unit,
   onOpenQuickFocus: () -> Unit,
+  onOpenAddExtensionTile: () -> Unit,
   onToggleEditDeckMode: () -> Unit,
-  onPinnedAppClick: (MacroTile) -> Unit,
-  onReorderPinnedApps: (Int, Int) -> Unit,
+  onDeckTileClick: (MacroTile) -> Unit,
+  onUnpinDeckTile: (MacroTile) -> Unit,
+  onReorderDeckTiles: (Int, Int) -> Unit,
 ) {
   val leftScrollState = rememberScrollState()
   val haptics = LocalHapticFeedback.current
   val rightGridState = rememberLazyGridState()
+  val currentPinnedCount by rememberUpdatedState(pinnedDeckTiles.size)
   val reorderableState = rememberReorderableLazyGridState(rightGridState) { from, to ->
-    if (from.index in pinnedApps.indices && to.index in pinnedApps.indices) {
-      onReorderPinnedApps(from.index, to.index)
+    if (from.index in 0 until currentPinnedCount && to.index in 0 until currentPinnedCount) {
+      onReorderDeckTiles(from.index, to.index)
       haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
   }
@@ -901,9 +1006,12 @@ private fun LandscapeDashboardContent(
       }
 
       PinnedAppsHeader(
-        pinnedCount = pinnedApps.size,
+        pinnedCount = pinnedDeckTiles.size,
+        hasExtensionTiles = pinnedDeckTiles.any { it.isPinnedExtension },
         isEditMode = state.isEditDeckMode,
+        showAddTileButton = state.hasAvailableExtensionTileActions || state.isEditDeckMode,
         showWebLinksButton = state.webEnabled,
+        onAddExtensionTile = onOpenAddExtensionTile,
         onToggleEditMode = onToggleEditDeckMode,
         onOpenWebLinks = onOpenWebLinks,
         onOpenAllApps = onOpenApps,
@@ -915,7 +1023,7 @@ private fun LandscapeDashboardContent(
           .weight(1f)
           .fillMaxWidth(),
       ) {
-        if (pinnedApps.isEmpty()) {
+        if (pinnedDeckTiles.isEmpty()) {
           Box(
             modifier = Modifier
               .fillMaxWidth()
@@ -932,8 +1040,12 @@ private fun LandscapeDashboardContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            items(pinnedApps, key = { it.id }) { tile ->
+            items(pinnedDeckTiles, key = { it.id }) { tile ->
               val matching = state.matchingWindowsForTile(tile)
+              val isExtActive = state.isExtensionTileActive(tile)
+              val liveBadge = state.extensionTileBadge(tile)
+              val canConfigureInEdit = tile.isPinnedExtension &&
+                state.findExtensionTileAction(tile)?.second?.paramsSchema?.isNotEmpty() == true
               ReorderableItem(reorderableState, key = tile.id) { isDragging ->
                 CompactPinnedAppTile(
                   tile = tile,
@@ -941,12 +1053,19 @@ private fun LandscapeDashboardContent(
                   isExecuting = state.executingTileId == tile.id,
                   isDragging = isDragging,
                   isEditMode = state.isEditDeckMode,
+                  isExtensionActive = isExtActive,
+                  liveBadgeText = liveBadge,
+                  canConfigureInEdit = canConfigureInEdit,
                   runningWindowCount = matching.size,
                   isAnyWindowFocused = matching.any { it.focused },
+                  onUnpinClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUnpinDeckTile(tile)
+                  },
                   onClick = {
                     if (state.isEditDeckMode || state.executingTileId == null) {
                       haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                      onPinnedAppClick(tile)
+                      onDeckTileClick(tile)
                     }
                   },
                   modifier = Modifier.longPressDraggableHandle(
@@ -1825,8 +1944,11 @@ private fun QuickActionStripTile(
 @Composable
 private fun PinnedAppsHeader(
   pinnedCount: Int,
+  hasExtensionTiles: Boolean,
   isEditMode: Boolean,
+  showAddTileButton: Boolean,
   showWebLinksButton: Boolean = true,
+  onAddExtensionTile: () -> Unit,
   onToggleEditMode: () -> Unit,
   onOpenWebLinks: () -> Unit,
   onOpenAllApps: () -> Unit,
@@ -1843,15 +1965,16 @@ private fun PinnedAppsHeader(
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Text(
-          text = "PINNED APPS",
+          text = if (hasExtensionTiles) "DECK" else "PINNED APPS",
           style = MaterialTheme.typography.labelSmall.copy(
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.7.sp,
           ),
           color = AexDeckColors.TextMuted,
+          maxLines = 1,
         )
         if (pinnedCount > 0) {
           Text(
@@ -1869,8 +1992,33 @@ private fun PinnedAppsHeader(
 
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
+        if (showAddTileButton) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(AexDeckColors.AccentBlue.copy(alpha = 0.16f))
+              .border(1.dp, AexDeckColors.AccentSky.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+              .clickable(onClick = onAddExtensionTile)
+              .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = "Add extension tile",
+              tint = AexDeckColors.AccentSky,
+              modifier = Modifier.size(13.dp),
+            )
+            Text(
+              text = "Add",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = AexDeckColors.AccentSky,
+            )
+          }
+        }
+
         if (pinnedCount > 0) {
           Box(
             modifier = Modifier
@@ -1884,7 +2032,7 @@ private fun PinnedAppsHeader(
                 shape = RoundedCornerShape(10.dp),
               )
               .clickable(onClick = onToggleEditMode)
-              .padding(horizontal = 10.dp, vertical = 5.dp),
+              .padding(horizontal = 9.dp, vertical = 5.dp),
           ) {
             Text(
               text = if (isEditMode) "Done" else "Edit",
@@ -1901,9 +2049,9 @@ private fun PinnedAppsHeader(
               .background(AexDeckColors.SlateSurface)
               .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
               .clickable(onClick = onOpenWebLinks)
-              .padding(horizontal = 10.dp, vertical = 5.dp),
+              .padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             Icon(
               imageVector = Icons.Rounded.Language,
@@ -1925,9 +2073,9 @@ private fun PinnedAppsHeader(
             .background(AexDeckColors.SlateSurface)
             .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
             .clickable(onClick = onOpenAllApps)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Apps,
@@ -1936,7 +2084,7 @@ private fun PinnedAppsHeader(
             modifier = Modifier.size(14.dp),
           )
           Text(
-            text = "All Apps",
+            text = if (showAddTileButton) "Apps" else "All Apps",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = AexDeckColors.TextPrimary,
           )
@@ -1946,7 +2094,11 @@ private fun PinnedAppsHeader(
 
     if (isEditMode) {
       Text(
-        text = "Tap an app to unpin",
+        text = if (hasExtensionTiles) {
+          "Tap × to unpin, or tap a configured tile to edit params"
+        } else {
+          "Tap an app to unpin"
+        },
         style = MaterialTheme.typography.labelSmall,
         color = AexDeckColors.UbuntuCoral,
       )
@@ -2014,8 +2166,12 @@ private fun CompactPinnedAppTile(
   isExecuting: Boolean,
   isDragging: Boolean,
   isEditMode: Boolean,
+  isExtensionActive: Boolean = false,
+  liveBadgeText: String? = null,
+  canConfigureInEdit: Boolean = false,
   runningWindowCount: Int = 0,
   isAnyWindowFocused: Boolean = false,
+  onUnpinClick: () -> Unit,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -2031,11 +2187,21 @@ private fun CompactPinnedAppTile(
     label = "pinnedAppTileScale",
   )
 
+  val extAccent = remember(tile.accentKey) { extensionAccentColor(tile.accentKey) }
   val shape = RoundedCornerShape(18.dp)
   val borderColor = when {
+    isEditMode && canConfigureInEdit -> AexDeckColors.AccentSky.copy(alpha = 0.65f)
     isEditMode -> AexDeckColors.RoseError.copy(alpha = 0.55f)
     isDragging -> AexDeckColors.UbuntuCoral
+    tile.isPinnedExtension && isExtensionActive -> extAccent.copy(alpha = 0.72f)
     else -> Color.White.copy(alpha = 0.06f)
+  }
+  val hasLiveBadge = tile.isPinnedExtension && !liveBadgeText.isNullOrBlank()
+  val useCustomExtIcon = tile.isPinnedExtension && tile.iconId.startsWith("ext-")
+  val resolvedIcon = if (tile.isPinnedExtension) {
+    extensionIconFor(tile.iconKey)
+  } else {
+    macroIconFor(tile.iconKey)
   }
 
   Box(
@@ -2045,8 +2211,15 @@ private fun CompactPinnedAppTile(
       .scale(scale)
       .clip(shape)
       .background(AexDeckColors.SlateSurface)
+      .then(
+        if (tile.isPinnedExtension && isExtensionActive && !isEditMode) {
+          Modifier.background(extAccent.copy(alpha = 0.14f))
+        } else {
+          Modifier
+        },
+      )
       .border(
-        width = if (isDragging || isEditMode) 1.4.dp else 1.dp,
+        width = if (isDragging || isEditMode || (tile.isPinnedExtension && isExtensionActive)) 1.4.dp else 1.dp,
         color = borderColor,
         shape = shape,
       )
@@ -2055,39 +2228,34 @@ private fun CompactPinnedAppTile(
         indication = null,
         onClick = onClick,
       )
-      .padding(horizontal = 8.dp, vertical = 11.dp),
+      .padding(horizontal = 8.dp, vertical = if (hasLiveBadge) 8.dp else 11.dp),
   ) {
-    if (isEditMode) {
-      Box(
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .size(20.dp)
-          .clip(CircleShape)
-          .background(AexDeckColors.RoseError.copy(alpha = 0.22f))
-          .border(1.dp, AexDeckColors.RoseError.copy(alpha = 0.65f), CircleShape),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Close,
-          contentDescription = "Unpin ${tile.title}",
-          tint = AexDeckColors.RoseError,
-          modifier = Modifier.size(12.dp),
-        )
-      }
-    }
-
     Column(
       modifier = Modifier.fillMaxSize(),
-      verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+      verticalArrangement = Arrangement.spacedBy(if (hasLiveBadge) 4.dp else 8.dp, Alignment.CenterVertically),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       NativeAppIconBox(
-        iconId = tile.iconId,
-        iconBytes = appIconBytes,
-        fallbackIcon = macroIconFor(tile.iconKey),
+        iconId = if (tile.isPinnedExtension) {
+          if (useCustomExtIcon) tile.iconId else ""
+        } else {
+          tile.iconId
+        },
+        iconBytes = if (tile.isPinnedExtension) {
+          if (useCustomExtIcon) appIconBytes else null
+        } else {
+          appIconBytes
+        },
+        fallbackIcon = resolvedIcon,
         contentDescription = tile.title,
         isLoading = isExecuting,
-        containerSize = 44.dp,
+        containerSize = if (hasLiveBadge) 38.dp else 44.dp,
+        fallbackTint = if (tile.isPinnedExtension) extAccent else AexDeckColors.UbuntuCoral,
+        fallbackContainerColor = if (tile.isPinnedExtension) {
+          extAccent.copy(alpha = if (isExtensionActive) 0.26f else 0.16f)
+        } else {
+          AexDeckColors.UbuntuOrange.copy(alpha = 0.18f)
+        },
       )
 
       Text(
@@ -2099,6 +2267,58 @@ private fun CompactPinnedAppTile(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(),
       )
+
+      if (hasLiveBadge) {
+        Text(
+          text = liveBadgeText.orEmpty(),
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = UbuntuMonoFontFamily,
+          color = if (isExtensionActive) extAccent else AexDeckColors.TextSecondary,
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    }
+
+    if (isEditMode) {
+      if (canConfigureInEdit) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(AexDeckColors.AccentBlue.copy(alpha = 0.24f))
+            .border(1.dp, AexDeckColors.AccentSky.copy(alpha = 0.65f), CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Edit,
+            contentDescription = "Configure ${tile.title}",
+            tint = AexDeckColors.AccentSky,
+            modifier = Modifier.size(11.dp),
+          )
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .size(20.dp)
+          .clip(CircleShape)
+          .background(AexDeckColors.RoseError.copy(alpha = 0.22f))
+          .border(1.dp, AexDeckColors.RoseError.copy(alpha = 0.65f), CircleShape)
+          .clickable(onClick = onUnpinClick),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Unpin ${tile.title}",
+          tint = AexDeckColors.RoseError,
+          modifier = Modifier.size(12.dp),
+        )
+      }
     }
 
     if (!isEditMode && runningWindowCount > 0) {

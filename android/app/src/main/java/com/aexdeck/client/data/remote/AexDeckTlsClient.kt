@@ -124,6 +124,9 @@ class AexDeckTlsClient internal constructor(
   private val _extensionsState = MutableStateFlow(HostExtensionsState())
   val extensionsState: StateFlow<HostExtensionsState> = _extensionsState.asStateFlow()
 
+  private val _extensionVars = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
+  val extensionVars: StateFlow<Map<String, Map<String, String>>> = _extensionVars.asStateFlow()
+
   private val _notificationEvents = MutableSharedFlow<DesktopNotification>(extraBufferCapacity = 32)
   val notificationEvents: SharedFlow<DesktopNotification> = _notificationEvents.asSharedFlow()
 
@@ -412,6 +415,7 @@ class AexDeckTlsClient internal constructor(
         _powerState.value = PowerState()
         _windowsState.value = WindowsState()
         _extensionsState.value = HostExtensionsState()
+        _extensionVars.value = emptyMap()
         _state.value = ConnectionState.Connected(
           host = host,
           hostId = resp.hostId,
@@ -463,6 +467,7 @@ class AexDeckTlsClient internal constructor(
             macroToFail = pendingMacro
             pendingMacro = null
             _extensionsState.value = HostExtensionsState()
+            _extensionVars.value = emptyMap()
             if (_state.value is ConnectionState.Connected) {
               _state.value = ConnectionState.Disconnected
             }
@@ -561,6 +566,26 @@ class AexDeckTlsClient internal constructor(
                 if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
                   _windowsState.value = WindowsState()
                 }
+                val prunedVars = _extensionVars.value.filterKeys { extId ->
+                  parsed.isExtensionEnabled(extId)
+                }
+                if (prunedVars.size != _extensionVars.value.size) {
+                  _extensionVars.value = prunedVars
+                }
+              }
+            }
+          }
+        }
+      }
+      AexDeckProtocol.TYPE_EXTENSION_VARS_STATE -> {
+        AexDeckProtocol.parseExtensionVarsState(env.payload)?.let { dto ->
+          synchronized(socketStateLock) {
+            if (socket === tlsSocket && _extensionsState.value.isExtensionEnabled(dto.extensionId)) {
+              val current = _extensionVars.value
+              _extensionVars.value = if (dto.variables.isEmpty()) {
+                current - dto.extensionId
+              } else {
+                current + (dto.extensionId to dto.variables)
               }
             }
           }
@@ -1206,6 +1231,7 @@ class AexDeckTlsClient internal constructor(
         jobToCancel = readerJob
         readerJob = null
         _extensionsState.value = HostExtensionsState()
+        _extensionVars.value = emptyMap()
         if (updateStateOnClose && _state.value is ConnectionState.Connected) {
           _state.value = ConnectionState.Disconnected
         }
@@ -1224,6 +1250,7 @@ class AexDeckTlsClient internal constructor(
         jobToCancel = readerJob
         readerJob = null
         _extensionsState.value = HostExtensionsState()
+        _extensionVars.value = emptyMap()
         if (updateStateOnClose) {
           _state.value = ConnectionState.Disconnected
         }

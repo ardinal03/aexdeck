@@ -346,8 +346,38 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
         "name": "Quick Focus",
         "version": "2.2.0",
         "status": "running",
+        "icon_id": "ext-0123456789abcdef",
         "actions": ["windows_get", "window_focus"],
-        "state_types": ["windows_state"]
+        "state_types": ["windows_state"],
+        "tile_actions": [
+          {
+            "action": "window_focus",
+            "label": "Focus Window",
+            "description": "Focus a specific desktop window",
+            "icon": "window",
+            "kind": "trigger",
+            "badge_var": "active_window",
+            "accent": "sky",
+            "confirm": false,
+            "params_schema": [
+              {
+                "key": "window_id",
+                "label": "Window ID",
+                "type": "string",
+                "required": true,
+                "placeholder": "1048576",
+                "max_length": 32
+              }
+            ]
+          }
+        ],
+        "variables": [
+          {
+            "key": "active_window",
+            "label": "Active Window",
+            "type": "string"
+          }
+        ]
       },
       {
         "id": "notifications",
@@ -359,4 +389,17 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     ]
   }
   ```
-  `status` is one of `"running"`, `"disabled"`, `"pending_approval"`, or `"error"` (with optional `error` string). Backward compatibility: Android clients connecting to an older host that never sends `extensions_state` keep all legacy feature surfaces visible; once `extensions_state` is received, Android dynamically shows only Core features plus extensions reporting `status == "running"`.
+  `status` is one of `"running"`, `"disabled"`, `"pending_approval"`, or `"error"` (with optional `error` string). Optional additive fields `icon_id`, `tile_actions` (including `params_schema`, `kind`, `state_var`, `badge_var`, `accent`, `confirm`), and `variables` enable Android clients to dynamically discover, configure, and pin Macro Grid tiles for any extension without updating the APK. If `icon_id` is present, Android may fetch the 96x96 PNG via Core macro action `ext_get_icon` (`{"icon_id": "..."}`), which returns the same `AppIconPayload` JSON as `app_get_icon`.
+
+- **`extension_vars_state` (Host → Client push):**
+  Pushes live sanitized variable values (up to 32 keys per extension, values normalized to strings <= 120 runes) for dynamic tile badges and toggle active highlights:
+  ```json
+  {
+    "extension_id": "quickfocus",
+    "variables": {
+      "active_window": "Visual Studio Code"
+    },
+    "updated_at": 1765000040
+  }
+  ```
+  Core automatically clears an extension's variables when it is disabled, removed, or stopped; Android drops variable updates for disabled extensions and clears all variables on disconnect/host switch.

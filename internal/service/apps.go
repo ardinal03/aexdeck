@@ -312,7 +312,25 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 	if sourcePath == "" {
 		return transport.AppIconPayload{}, fmt.Errorf("icon %q not found", id)
 	}
+	return c.rasterizeAndCacheIcon(ctx, id, sourcePath)
+}
 
+// GetIconByPath rasterizes and caches a verified local icon path (used for bundled extension icons).
+func (c *AppsController) GetIconByPath(ctx context.Context, iconID, sourcePath string) (transport.AppIconPayload, error) {
+	id := strings.TrimSpace(iconID)
+	if !isValidIconID(id) {
+		return transport.AppIconPayload{}, fmt.Errorf("invalid icon_id")
+	}
+	if strings.TrimSpace(sourcePath) == "" {
+		return transport.AppIconPayload{}, fmt.Errorf("icon %q not found", id)
+	}
+	if c.backend == nil {
+		return transport.AppIconPayload{}, fmt.Errorf("apps backend unavailable")
+	}
+	return c.rasterizeAndCacheIcon(ctx, id, sourcePath)
+}
+
+func (c *AppsController) rasterizeAndCacheIcon(ctx context.Context, id, sourcePath string) (transport.AppIconPayload, error) {
 	c.mu.Lock()
 	if cached, ok := c.iconCache[id]; ok {
 		c.touchIconOrderLocked(id)
@@ -322,6 +340,10 @@ func (c *AppsController) GetIcon(ctx context.Context, iconID string) (transport.
 			MimeType:   cached.mimeType,
 			DataBase64: cached.dataBase64,
 		}, nil
+	}
+	if c.iconFailed[id] {
+		c.mu.Unlock()
+		return transport.AppIconPayload{}, fmt.Errorf("icon %q failed to rasterize", id)
 	}
 	if existing, ok := c.iconInFlight[id]; ok {
 		c.mu.Unlock()

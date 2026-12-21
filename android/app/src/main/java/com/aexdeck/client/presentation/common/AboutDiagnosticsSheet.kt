@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.LightMode
@@ -247,6 +248,7 @@ fun SettingsDiagnosticsSheet(
   onToggleNotificationsEnabled: (Boolean) -> Unit,
   onDismiss: () -> Unit,
   hostExtensions: HostExtensionsState = HostExtensionsState(),
+  onOpenExtensionTilePicker: (() -> Unit)? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val batterySnapshot by rememberDeviceBatterySnapshot()
@@ -285,7 +287,10 @@ fun SettingsDiagnosticsSheet(
         onToggleNotificationsEnabled = onToggleNotificationsEnabled,
       )
       if (hostExtensions.synced) {
-        HostExtensionsCard(hostExtensions = hostExtensions)
+        HostExtensionsCard(
+          hostExtensions = hostExtensions,
+          onOpenExtensionTilePicker = onOpenExtensionTilePicker,
+        )
       }
       AboutDiagnosticsCard(snapshot = snapshot)
     }
@@ -296,8 +301,10 @@ fun SettingsDiagnosticsSheet(
 private fun HostExtensionsCard(
   hostExtensions: HostExtensionsState,
   modifier: Modifier = Modifier,
+  onOpenExtensionTilePicker: (() -> Unit)? = null,
 ) {
   val activeCount = hostExtensions.extensions.count { it.isRunning }
+  val hasPinnableActions = hostExtensions.extensions.any { it.isRunning && it.tileActions.isNotEmpty() }
   Column(
     modifier = modifier
       .fillMaxWidth()
@@ -317,13 +324,42 @@ private fun HostExtensionsCard(
         style = MaterialTheme.typography.labelSmall,
         color = AexDeckColors.TextMuted,
       )
-      if (hostExtensions.extensions.isNotEmpty()) {
-        Text(
-          text = "$activeCount/${hostExtensions.extensions.size} running",
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = UbuntuMonoFontFamily,
-          color = AexDeckColors.TextSecondary,
-        )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (hostExtensions.extensions.isNotEmpty()) {
+          Text(
+            text = "$activeCount/${hostExtensions.extensions.size} running",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = UbuntuMonoFontFamily,
+            color = AexDeckColors.TextSecondary,
+          )
+        }
+        if (hasPinnableActions && onOpenExtensionTilePicker != null) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(AexDeckColors.AccentBlue.copy(alpha = 0.16f))
+              .border(1.dp, AexDeckColors.AccentSky.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+              .clickable(onClick = onOpenExtensionTilePicker)
+              .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = null,
+              tint = AexDeckColors.AccentSky,
+              modifier = Modifier.size(13.dp),
+            )
+            Text(
+              text = "Pin Actions",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = AexDeckColors.AccentSky,
+            )
+          }
+        }
       }
     }
 

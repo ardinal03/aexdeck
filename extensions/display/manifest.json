@@ -9,10 +9,35 @@
     "display_get",
     "display_refresh",
     "display_set_brightness",
-    "display_set_night_light"
+    "display_set_night_light",
+    "display_toggle_night_light"
   ],
   "state_types": [
     "display_state"
+  ],
+  "tile_actions": [
+    {
+      "action": "display_toggle_night_light",
+      "label": "Night Light",
+      "description": "Toggle GNOME Night Light warm tint on or off",
+      "icon": "nightlight",
+      "kind": "toggle",
+      "state_var": "night_light_enabled",
+      "badge_var": "night_light_label",
+      "accent": "amber"
+    }
+  ],
+  "variables": [
+    {
+      "key": "night_light_enabled",
+      "label": "Night Light Enabled",
+      "type": "bool"
+    },
+    {
+      "key": "night_light_label",
+      "label": "Night Light Status",
+      "type": "string"
+    }
   ],
   "doctor_hint": "Optional DDC/CI setup: sudo /usr/share/aexdeck/scripts/setup-ddcutil.sh"
 }

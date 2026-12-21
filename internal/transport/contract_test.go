@@ -118,8 +118,23 @@ func TestProtocolGoldenContract(t *testing.T) {
 	}
 
 	extState := decodeEnvelope[ExtensionsStatePayload](t, fixtures, "extensions_state", TypeExtensionsState)
-	if len(extState.Extensions) != 2 || extState.Extensions[0].ID != "quickfocus" || extState.Extensions[0].Status != ExtensionStatusRunning || len(extState.Extensions[0].Actions) != 2 || extState.Extensions[1].ID != "notifications" || extState.Extensions[1].Status != ExtensionStatusDisabled {
+	if len(extState.Extensions) != 2 ||
+		extState.Extensions[0].ID != "quickfocus" ||
+		extState.Extensions[0].Status != ExtensionStatusRunning ||
+		extState.Extensions[0].IconID != "ext-0123456789abcdef" ||
+		len(extState.Extensions[0].Actions) != 2 ||
+		len(extState.Extensions[0].TileActions) != 1 ||
+		extState.Extensions[0].TileActions[0].Action != "window_focus" ||
+		len(extState.Extensions[0].TileActions[0].ParamsSchema) != 1 ||
+		len(extState.Extensions[0].Variables) != 1 ||
+		extState.Extensions[1].ID != "notifications" ||
+		extState.Extensions[1].Status != ExtensionStatusDisabled {
 		t.Fatalf("unexpected extensions_state: %+v", extState)
+	}
+
+	extVars := decodeEnvelope[ExtensionVarsStatePayload](t, fixtures, "extension_vars_state", TypeExtensionVarsState)
+	if extVars.ExtensionID != "quickfocus" || extVars.Variables["active_window"] != "Visual Studio Code" || extVars.UpdatedAt != 1765000040 {
+		t.Fatalf("unexpected extension_vars_state: %+v", extVars)
 	}
 
 	var apps AppsCatalogPayload

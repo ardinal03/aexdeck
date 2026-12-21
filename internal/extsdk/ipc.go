@@ -27,6 +27,7 @@ const (
 	MsgCmdReq    = "cmd_req"
 	MsgCmdResp   = "cmd_resp"
 	MsgStatePush = "state_push"
+	MsgVarUpdate = "var_update"
 	MsgSyncState = "sync_state"
 	MsgHostCall  = "host_call"
 	MsgHostResp  = "host_resp"
@@ -72,6 +73,13 @@ type StatePushPayload struct {
 	StateType string          `json:"state_type"`
 	DeviceID  string          `json:"device_id,omitempty"`
 	Payload   json.RawMessage `json:"payload"`
+}
+
+// VarUpdatePayload pushes declared live variables from an extension to Core for Android Dynamic Tiles.
+type VarUpdatePayload struct {
+	DeviceID  string         `json:"device_id,omitempty"`
+	Variables map[string]any `json:"variables,omitempty"`
+	Clear     []string       `json:"clear,omitempty"`
 }
 
 type SyncStatePayload struct {

@@ -28,11 +28,44 @@ type powerHandler struct {
 	ctrl    *service.PowerController
 }
 
+func (h *powerHandler) pushVars(deviceID string, state transport.PowerStatePayload) {
+	if h.host == nil {
+		return
+	}
+	boost := strings.EqualFold(state.Fan.Mode, "max")
+	fanLabel := "Auto"
+	if boost {
+		fanLabel = "Max Boost"
+	}
+	if len(state.Fan.Fans) > 0 && state.Fan.Fans[0].RPM > 0 {
+		fanLabel = fmt.Sprintf("%s · %d RPM", fanLabel, state.Fan.Fans[0].RPM)
+	}
+	profileLabel := "Balanced"
+	switch state.ActiveProfile {
+	case "power-saver":
+		profileLabel = "Power Saver"
+	case "performance":
+		profileLabel = "Performance"
+	case "balanced":
+		profileLabel = "Balanced"
+	default:
+		if state.ActiveProfile != "" {
+			profileLabel = state.ActiveProfile
+		}
+	}
+	_ = h.host.SetVariables(deviceID, map[string]any{
+		"fan_boost_active": boost,
+		"fan_label":        fanLabel,
+		"profile_label":    profileLabel,
+	})
+}
+
 func (h *powerHandler) Start(ctx context.Context, host *extsdk.HostClient, _ extsdk.RuntimeInfo) error {
 	h.host = host
 	h.backend = service.NewDBusPowerBackend()
 	h.ctrl = service.NewPowerController(h.backend, service.NewSysfsHwmonBackend(), func(state transport.PowerStatePayload) {
 		_ = host.PushState(transport.TypePowerState, "", state)
+		h.pushVars("", state)
 	})
 	h.ctrl.SetResourcesBackend(service.NewProcSystemResourcesBackend())
 	h.ctrl.StartWatcher(ctx)
@@ -64,12 +97,45 @@ func (h *powerHandler) HandleAction(ctx context.Context, action, _ string, param
 		data, err := json.Marshal(state)
 		return string(data), err
 
+	case "power_cycle_profile":
+		cur := h.ctrl.GetState(ctx)
+		order := cur.AvailableProfiles
+		if len(order) == 0 {
+			order = []string{"power-saver", "balanced", "performance"}
+		}
+		nextProfile := order[0]
+		for i, p := range order {
+			if p == cur.ActiveProfile {
+				nextProfile = order[(i+1)%len(order)]
+				break
+			}
+		}
+		state, err := h.ctrl.SetProfile(ctx, nextProfile)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		return string(data), err
+
 	case "fan_set_mode":
 		var req fanSetModeParams
 		if err := json.Unmarshal(params, &req); err != nil {
 			return "", fmt.Errorf("invalid fan_set_mode params: %w", err)
 		}
 		state, err := h.ctrl.SetFanMode(ctx, req.Mode)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		return string(data), err
+
+	case "fan_toggle_boost":
+		cur := h.ctrl.GetState(ctx)
+		nextMode := "max"
+		if strings.EqualFold(cur.Fan.Mode, "max") {
+			nextMode = "auto"
+		}
+		state, err := h.ctrl.SetFanMode(ctx, nextMode)
 		if err != nil {
 			return "", err
 		}
@@ -99,6 +165,7 @@ func (h *powerHandler) SyncState(ctx context.Context, deviceID string) {
 		return
 	}
 	_ = h.host.PushState(transport.TypePowerState, deviceID, state)
+	h.pushVars(deviceID, state)
 }
 
 func (h *powerHandler) Close() {

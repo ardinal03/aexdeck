@@ -11,6 +11,8 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaState
@@ -71,6 +73,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.serialization.json.JsonObject
 import javax.inject.Inject
 
 @HiltViewModel
@@ -147,6 +150,7 @@ class DashboardViewModel @Inject constructor(
           WindowsState()
         },
         extensionsState = initialExt,
+        extensionVars = connectionRepository.extensionVars.value,
         notificationHistory = notificationMirrorRepository.history.value,
         hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
       )
@@ -225,10 +229,12 @@ class DashboardViewModel @Inject constructor(
         val effectiveTiles = reconcileObservedTilesWithPendingReorder(tiles)
         _uiState.update { current ->
           val updatedTiles = applyDynamicTileSubtitles(effectiveTiles, current.displayState, current.appsCatalog)
-          val hasPinned = updatedTiles.any { it.isPinnedApp }
+          val hasVisibleDeck = updatedTiles.any { tile ->
+            tile.isPinnedApp || (tile.isPinnedExtension && current.extensionsState.isExtensionEnabled(tile.extensionId))
+          }
           current.copy(
             macroTiles = updatedTiles.toImmutableList(),
-            isEditDeckMode = if (hasPinned) current.isEditDeckMode else false,
+            isEditDeckMode = if (hasVisibleDeck) current.isEditDeckMode else false,
           )
         }
         ensurePinnedTileIconsLoaded(effectiveTiles)
@@ -277,6 +283,7 @@ class DashboardViewModel @Inject constructor(
             isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
             executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
             pendingLockScreenConfirm = if (state is ConnectionState.Connected) current.pendingLockScreenConfirm else false,
+            pendingConfirmExtensionTile = if (state is ConnectionState.Connected) current.pendingConfirmExtensionTile else null,
             appIconBytesById = if (state is ConnectionState.Connected) current.appIconBytesById else emptyMap(),
             appWindowsSheetTile = if (state is ConnectionState.Connected) current.appWindowsSheetTile else null,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
@@ -365,8 +372,22 @@ class DashboardViewModel @Inject constructor(
             isCyclingPowerProfile = if (nextPowerEnabled) current.isCyclingPowerProfile else false,
             selectedBatteryDeviceId = if (nextBatteryEnabled) current.selectedBatteryDeviceId else null,
             isRefreshingBattery = if (nextBatteryEnabled) current.isRefreshingBattery else false,
+            pendingConfirmExtensionTile = current.pendingConfirmExtensionTile?.takeIf { tile ->
+              extState.isExtensionEnabled(tile.extensionId)
+            },
+            isEditDeckMode = if (
+              current.macroTiles.any { tile ->
+                tile.isPinnedApp || (tile.isPinnedExtension && extState.isExtensionEnabled(tile.extensionId))
+              }
+            ) {
+              current.isEditDeckMode
+            } else {
+              false
+            },
           )
         }
+
+        ensurePinnedTileIconsLoaded(_uiState.value.macroTiles)
 
         if (_uiState.value.connectionState is ConnectionState.Connected) {
           if (!prevQuickFocusEnabled && nextQuickFocusEnabled) {
@@ -382,6 +403,12 @@ class DashboardViewModel @Inject constructor(
             syncBatterySummary()
           }
         }
+      }
+    }
+
+    viewModelScope.launch {
+      connectionRepository.extensionVars.collect { varsMap ->
+        _uiState.update { it.copy(extensionVars = varsMap) }
       }
     }
 
@@ -912,8 +939,15 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
-    val activeIconIds = tiles.filter { it.isPinnedApp }
+    val extState = _uiState.value.extensionsState
+    val activeIconIds = tiles
+      .filter { tile ->
+        tile.isPinnedApp || (tile.isPinnedExtension && extState.isExtensionEnabled(tile.extensionId))
+      }
       .mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
+    extState.extensions
+      .filter { it.isRunning && it.iconId.isNotBlank() }
+      .forEach { activeIconIds.add(it.iconId.trim()) }
     if (isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
       _uiState.value.windowsState.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let {
         activeIconIds.add(it)
@@ -932,12 +966,24 @@ class DashboardViewModel @Inject constructor(
     }
   }
 
+  fun ensureExtensionIconLoaded(iconId: String) {
+    val cleanId = iconId.trim()
+    if (cleanId.startsWith("ext-")) {
+      ensureSingleAppIconLoaded(cleanId)
+    }
+  }
+
   private fun ensureSingleAppIconLoaded(iconId: String) {
     if (_uiState.value.connectionState !is ConnectionState.Connected) return
     if (iconId.isEmpty()) return
     if (_uiState.value.appIconBytesById.containsKey(iconId)) return
 
-    val cached = appsRepository.getCachedAppIconSync(iconId)
+    val isExtensionIcon = iconId.startsWith("ext-")
+    val cached = if (isExtensionIcon) {
+      macroRepository.getCachedExtensionIconSync(iconId)
+    } else {
+      appsRepository.getCachedAppIconSync(iconId)
+    }
     if (cached != null) {
       _uiState.update { current ->
         current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
@@ -948,7 +994,11 @@ class DashboardViewModel @Inject constructor(
     if (activeAppIconJobs[iconId]?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
-        val bytes = getAppIconUseCase(iconId)
+        val bytes = if (isExtensionIcon) {
+          macroRepository.getExtensionIcon(iconId)
+        } else {
+          getAppIconUseCase(iconId)
+        }
         if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
           _uiState.update { current ->
             current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
@@ -971,7 +1021,7 @@ class DashboardViewModel @Inject constructor(
 
   fun toggleEditDeckMode() {
     _uiState.update { current ->
-      if (!current.hasPinnedApps) {
+      if (!current.hasPinnedDeckTiles) {
         current.copy(isEditDeckMode = false)
       } else {
         current.copy(isEditDeckMode = !current.isEditDeckMode)
@@ -986,15 +1036,20 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun unpinTile(tile: MacroTile) {
-    if (!tile.isPinnedApp) return
-    val desktopId = tile.desktopId.trim()
-    if (desktopId.isEmpty() || !unpinningTileIds.add(tile.id)) return
+    if (!tile.isDeckTile) return
+    if (!unpinningTileIds.add(tile.id)) return
     reorderPersistJob?.cancel()
     reorderPersistJob = null
     expectedReorderedTileIds = null
     viewModelScope.launch {
       try {
-        unpinAppTileUseCase(desktopId)
+        if (tile.isPinnedApp) {
+          val desktopId = tile.desktopId.trim()
+          if (desktopId.isEmpty()) return@launch
+          unpinAppTileUseCase(desktopId)
+        } else {
+          macroRepository.unpinTileById(tile.id)
+        }
         bannerController.show(
           message = "Unpinned ${tile.title}",
           severity = BannerSeverity.INFO,
@@ -1002,6 +1057,48 @@ class DashboardViewModel @Inject constructor(
       } finally {
         unpinningTileIds.remove(tile.id)
       }
+    }
+  }
+
+  fun pinExtensionTile(
+    extension: HostExtensionInfo,
+    action: HostExtensionTileAction,
+    customTitle: String = action.label,
+    paramsJson: String = "",
+  ) {
+    viewModelScope.launch {
+      val resolvedTitle = customTitle.trim().ifBlank { action.label.ifBlank { action.action } }
+      macroRepository.pinExtensionTile(
+        extensionId = extension.id,
+        action = action,
+        title = resolvedTitle,
+        paramsJson = paramsJson.trim(),
+        iconId = extension.iconId,
+      )
+      bannerController.show(
+        message = "Pinned $resolvedTitle",
+        severity = BannerSeverity.SUCCESS,
+      )
+    }
+  }
+
+  fun updateExtensionTile(
+    tile: MacroTile,
+    title: String,
+    paramsJson: String,
+  ) {
+    if (!tile.isPinnedExtension) return
+    viewModelScope.launch {
+      val resolvedTitle = title.trim().ifBlank { tile.title }
+      macroRepository.updateExtensionTile(
+        tileId = tile.id,
+        title = resolvedTitle,
+        paramsJson = paramsJson.trim(),
+      )
+      bannerController.show(
+        message = "Updated $resolvedTitle",
+        severity = BannerSeverity.SUCCESS,
+      )
     }
   }
 
@@ -1090,6 +1187,7 @@ class DashboardViewModel @Inject constructor(
           isRefreshingBattery = false,
           executingTileId = null,
           pendingLockScreenConfirm = false,
+          pendingConfirmExtensionTile = null,
           appIconBytesById = emptyMap(),
           appWindowsSheetTile = null,
         )
@@ -1099,8 +1197,21 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun onPinnedAppClick(tile: MacroTile) {
+    onDeckTileClick(tile)
+  }
+
+  fun onDeckTileClick(tile: MacroTile) {
     if (_uiState.value.isEditDeckMode) {
       unpinTile(tile)
+      return
+    }
+    if (tile.isPinnedExtension) {
+      if (tile.requireConfirm) {
+        if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+        _uiState.update { it.copy(pendingConfirmExtensionTile = tile) }
+      } else {
+        executeTile(tile)
+      }
       return
     }
     if (!tile.isPinnedApp) {
@@ -1112,6 +1223,21 @@ class DashboardViewModel @Inject constructor(
       matches.isEmpty() -> executeTile(tile)
       matches.size == 1 && !matches.first().focused -> focusPinnedAppWindow(tile, matches.first())
       else -> _uiState.update { it.copy(appWindowsSheetTile = tile) }
+    }
+  }
+
+  fun dismissExtensionTileConfirmDialog() {
+    val pending = _uiState.value.pendingConfirmExtensionTile ?: return
+    if (_uiState.value.executingTileId == pending.id) return
+    _uiState.update { it.copy(pendingConfirmExtensionTile = null) }
+  }
+
+  fun confirmExtensionTileExecution() {
+    val tile = _uiState.value.pendingConfirmExtensionTile ?: return
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+    executeTile(tile)
+    if (macroTileJob?.isActive != true) {
+      _uiState.update { it.copy(pendingConfirmExtensionTile = null) }
     }
   }
 
@@ -1252,7 +1378,12 @@ class DashboardViewModel @Inject constructor(
           return@launch
         }
 
-        val res = sendMacroUseCase(macroId = tile.id, action = tile.action)
+        val paramsElement = if (tile.isPinnedExtension && tile.paramsJson.isNotBlank()) {
+          runCatching { AexDeckProtocol.json.parseToJsonElement(tile.paramsJson) as? JsonObject }.getOrNull()
+        } else {
+          null
+        }
+        val res = sendMacroUseCase(macroId = tile.id, action = tile.action, params = paramsElement)
         if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
         bannerController.show(
           message = if (res.success) {
@@ -1267,8 +1398,13 @@ class DashboardViewModel @Inject constructor(
           macroTileJob = null
           val isLockTile = tile.action == LOCK_SCREEN_ACTION || tile.id == LOCK_SCREEN_TILE_ID
           _uiState.update { current ->
-            val next = if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
-            if (isLockTile) next.copy(pendingLockScreenConfirm = false) else next
+            val clearedExec = if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+            val clearedLock = if (isLockTile) clearedExec.copy(pendingLockScreenConfirm = false) else clearedExec
+            if (clearedLock.pendingConfirmExtensionTile?.id == tile.id) {
+              clearedLock.copy(pendingConfirmExtensionTile = null)
+            } else {
+              clearedLock
+            }
           }
         }
       }
@@ -1286,22 +1422,30 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun reorderPinnedApps(fromPinnedIndex: Int, toPinnedIndex: Int) {
+    reorderDeckTiles(fromPinnedIndex, toPinnedIndex)
+  }
+
+  fun reorderDeckTiles(fromDeckIndex: Int, toDeckIndex: Int) {
     val current = _uiState.value.macroTiles
-    val pinnedIndices = current.indices.filter { current[it].isPinnedApp }
+    val extState = _uiState.value.extensionsState
+    val deckIndices = current.indices.filter { idx ->
+      val tile = current[idx]
+      tile.isPinnedApp || (tile.isPinnedExtension && extState.isExtensionEnabled(tile.extensionId))
+    }
     if (
-      fromPinnedIndex !in pinnedIndices.indices ||
-      toPinnedIndex !in pinnedIndices.indices ||
-      fromPinnedIndex == toPinnedIndex
+      fromDeckIndex !in deckIndices.indices ||
+      toDeckIndex !in deckIndices.indices ||
+      fromDeckIndex == toDeckIndex
     ) {
       return
     }
-    val pinnedList = pinnedIndices.map { current[it] }.toMutableList()
-    val moved = pinnedList.removeAt(fromPinnedIndex)
-    pinnedList.add(toPinnedIndex, moved)
+    val deckList = deckIndices.map { current[it] }.toMutableList()
+    val moved = deckList.removeAt(fromDeckIndex)
+    deckList.add(toDeckIndex, moved)
 
     val merged = current.toMutableList()
-    pinnedIndices.forEachIndexed { idx, fullIdx ->
-      merged[fullIdx] = pinnedList[idx]
+    deckIndices.forEachIndexed { idx, fullIdx ->
+      merged[fullIdx] = deckList[idx]
     }
     commitReorderedTiles(merged)
   }
