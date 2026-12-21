@@ -53,7 +53,11 @@ func (h *batteryHandler) SyncState(ctx context.Context, deviceID string) {
 	if h.ctrl == nil || h.host == nil {
 		return
 	}
-	_ = h.host.PushState(transport.TypeBatteryState, deviceID, h.ctrl.GetState(ctx))
+	state := h.ctrl.GetState(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	_ = h.host.PushState(transport.TypeBatteryState, deviceID, state)
 }
 
 func (h *batteryHandler) Close() {

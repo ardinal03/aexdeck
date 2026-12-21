@@ -391,4 +391,17 @@ func TestWebHardeningURLProfileAndLocalStateBounds(t *testing.T) {
 	if _, err := readChromeLocalStateBounded(dirAsState); err == nil {
 		t.Fatalf("expected readChromeLocalStateBounded to reject directory")
 	}
+
+	// Symlink Local State must be rejected via O_NOFOLLOW.
+	realFile := filepath.Join(tmpDir, "real-state.json")
+	if err := os.WriteFile(realFile, []byte(`{"profile":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkState := filepath.Join(tmpDir, "Local State Symlink")
+	if err := os.Symlink(realFile, symlinkState); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readChromeLocalStateBounded(symlinkState); err == nil {
+		t.Fatalf("expected readChromeLocalStateBounded to reject symlink via O_NOFOLLOW")
+	}
 }

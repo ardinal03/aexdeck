@@ -462,4 +462,18 @@ func TestSanitizeNotificationFieldHugeBodyAndUTF8Boundary(t *testing.T) {
 	if len(truncated) != notifMaxRawBytes-1 {
 		t.Fatalf("expected cut cleanly before 4-byte emoji at %d, got %d", notifMaxRawBytes-1, len(truncated))
 	}
+
+	// Bidi override/isolate runes must be stripped while preserving ZWJ emoji sequences.
+	spoofed := "Hello \u202eSpoof\u2066Test \U0001f468\u200d\U0001f4bb"
+	cleanedNotif := sanitizeNotificationField(spoofed, 128)
+	if strings.ContainsRune(cleanedNotif, '\u202e') || strings.ContainsRune(cleanedNotif, '\u2066') {
+		t.Fatalf("sanitizeNotificationField failed to strip Bidi control runes: %q", cleanedNotif)
+	}
+	if !strings.ContainsRune(cleanedNotif, '\u200d') {
+		t.Fatalf("sanitizeNotificationField unexpectedly stripped ZWJ emoji rune: %q", cleanedNotif)
+	}
+	cleanedWin := sanitizeWindowText(spoofed, 128)
+	if strings.ContainsRune(cleanedWin, '\u202e') || strings.ContainsRune(cleanedWin, '\u2066') {
+		t.Fatalf("sanitizeWindowText failed to strip Bidi control runes: %q", cleanedWin)
+	}
 }

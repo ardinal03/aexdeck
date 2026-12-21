@@ -338,7 +338,7 @@ func sanitizeNotificationField(raw string, maxRunes int) string {
 			}
 			continue
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || isBidiControlRune(r) {
 			continue
 		}
 		if maxRunes > 0 && count >= maxRunes {
@@ -349,6 +349,16 @@ func sanitizeNotificationField(raw string, maxRunes int) string {
 		count++
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// isBidiControlRune matches Unicode bidirectional override/isolate/mark runes that can spoof display text
+// while preserving ZWJ (U+200D) for multi-codepoint emoji sequences.
+func isBidiControlRune(r rune) bool {
+	return (r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069) ||
+		r == 0x061C ||
+		r == 0x200E ||
+		r == 0x200F
 }
 
 func normalizeNotificationUrgency(raw string) string {

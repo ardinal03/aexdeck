@@ -195,23 +195,23 @@ func (c *BatteryController) Refresh(ctx context.Context) transport.BatteryStateP
 
 // StartWatcher performs an initial sync and listens for UPower & BlueZ System D-Bus signals.
 func (c *BatteryController) StartWatcher(ctx context.Context) {
+	triggerCh := make(chan struct{}, 1)
+	trigger := func() {
+		select {
+		case triggerCh <- struct{}{}:
+		default:
+		}
+	}
+
+	c.mu.Lock()
+	budsProvider := c.galaxyBuds
+	c.mu.Unlock()
+	if budsProvider != nil {
+		budsProvider.SetOnUpdate(trigger)
+		budsProvider.Start(ctx)
+	}
+
 	go func() {
-		triggerCh := make(chan struct{}, 1)
-		trigger := func() {
-			select {
-			case triggerCh <- struct{}{}:
-			default:
-			}
-		}
-
-		c.mu.Lock()
-		budsProvider := c.galaxyBuds
-		c.mu.Unlock()
-		if budsProvider != nil {
-			budsProvider.SetOnUpdate(trigger)
-			budsProvider.Start(ctx)
-		}
-
 		initCtx, cancel := context.WithTimeout(ctx, batteryCmdTimeout)
 		c.sync(initCtx, false, false)
 		cancel()

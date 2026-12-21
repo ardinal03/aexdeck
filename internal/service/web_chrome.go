@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"aexdeck/internal/transport"
@@ -44,7 +45,7 @@ func NewChromeWebBackend() *ChromeWebBackend {
 }
 
 func readChromeLocalStateBounded(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: local Chrome Local State path
 	if err != nil {
 		return nil, err
 	}

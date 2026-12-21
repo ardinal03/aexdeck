@@ -444,7 +444,7 @@ func (m *GalaxyBudsBatteryMonitor) pickChannel(ctx context.Context, mac, sppUUID
 
 func (m *GalaxyBudsBatteryMonitor) resolveAndCacheChannel(ctx context.Context, mac, sppUUID string) (uint8, bool) {
 	ch, resolved := m.resolveChannelFn(ctx, mac, sppUUID)
-	if resolved && ch > 0 {
+	if resolved && ch > 0 && ctx.Err() == nil {
 		m.mu.Lock()
 		m.channelCache[mac] = ch
 		m.mu.Unlock()
