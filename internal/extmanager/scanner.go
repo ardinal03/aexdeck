@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -95,7 +96,15 @@ func ScanDirs(systemDir, userDir string, development bool) []DiscoveredExtension
 			return
 		}
 		rootInfo, err := os.Lstat(root)
-		if err != nil || !rootInfo.IsDir() || validateOwnershipAndMode(rootInfo, source, development, "extensions root directory") != nil {
+		if err != nil {
+			return
+		}
+		if !rootInfo.IsDir() {
+			log.Printf("Warning: skipping extensions root %s: not a directory", root)
+			return
+		}
+		if err := validateOwnershipAndMode(rootInfo, source, development, "extensions root directory"); err != nil {
+			log.Printf("Warning: skipping extensions root %s: %v", root, err)
 			return
 		}
 		entries, err := os.ReadDir(root)
