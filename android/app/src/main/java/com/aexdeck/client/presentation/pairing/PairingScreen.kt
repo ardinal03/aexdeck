@@ -362,6 +362,12 @@ fun PairingScreen(
       confirmButton = {
         Button(
           onClick = {
+            val targetKey = hostKey(forgetTarget.address, forgetTarget.tcpPort)
+            if (targetKey.equals(connectedHostKey, ignoreCase = true) ||
+              targetKey.equals(connectingHostKey, ignoreCase = true)
+            ) {
+              onManualDisconnect()
+            }
             viewModel.forgetSavedHost(forgetTarget.address, forgetTarget.tcpPort)
             hostPendingForget = null
           },

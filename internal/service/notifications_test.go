@@ -6,8 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
 	"aexdeck/internal/transport"
@@ -379,5 +382,84 @@ func TestHostConnectionNotifierReplacesPerDeviceAndSelfLoopSafe(t *testing.T) {
 	}
 	if !isSelfLoopNotification("AEXDeck", "aexdeck") {
 		t.Fatalf("expected AEXDeck/aexdeck notification to be filtered as self-loop")
+	}
+}
+
+func TestHostConnectionNotifierSerializesConcurrentSends(t *testing.T) {
+	var inFlight int32
+	var maxInFlight int32
+	var mu sync.Mutex
+	var replacesIDs []uint32
+	firstStarted := make(chan struct{})
+
+	notifier := &HostConnectionNotifier{
+		replacesByDevice: make(map[string]uint32),
+		sendFn: func(_ context.Context, replacesID uint32, _, _ string) (uint32, error) {
+			cur := atomic.AddInt32(&inFlight, 1)
+			defer atomic.AddInt32(&inFlight, -1)
+			for {
+				prev := atomic.LoadInt32(&maxInFlight)
+				if cur <= prev || atomic.CompareAndSwapInt32(&maxInFlight, prev, cur) {
+					break
+				}
+			}
+
+			mu.Lock()
+			idx := len(replacesIDs)
+			replacesIDs = append(replacesIDs, replacesID)
+			mu.Unlock()
+
+			if idx == 0 {
+				close(firstStarted)
+				time.Sleep(40 * time.Millisecond)
+				return 42, nil
+			}
+			return 43, nil
+		},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		notifier.NotifyConnected(context.Background(), "dev-1", "Pixel 9", "wifi")
+	}()
+	<-firstStarted
+	go func() {
+		defer wg.Done()
+		notifier.NotifyConnected(context.Background(), "dev-1", "Pixel 9", "wifi")
+	}()
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&maxInFlight); got != 1 {
+		t.Fatalf("expected concurrent NotifyConnected sends to be serialized (maxInFlight=1), got %d", got)
+	}
+	if len(replacesIDs) != 2 || replacesIDs[0] != 0 || replacesIDs[1] != 42 {
+		t.Fatalf("expected serialized replacesIDs [0, 42], got %v", replacesIDs)
+	}
+}
+
+func TestSanitizeNotificationFieldHugeBodyAndUTF8Boundary(t *testing.T) {
+	// Construct a >64 KiB body with a 4-byte UTF-8 emoji straddling the 16 KiB raw cap boundary.
+	prefix := "<b>" + strings.Repeat("a", notifMaxRawBytes-5) + "🎉" + "</b>" + strings.Repeat("z", 50*1024)
+	out := sanitizeNotificationField(prefix, notifMaxBodyRunes)
+	if !utf8.ValidString(out) {
+		t.Fatalf("expected valid UTF-8 output after raw cap truncation")
+	}
+	if len([]rune(out)) != notifMaxBodyRunes {
+		t.Fatalf("expected output capped to %d runes, got %d", notifMaxBodyRunes, len([]rune(out)))
+	}
+	if strings.Contains(out, "<b>") {
+		t.Fatalf("expected HTML tags to be stripped, got %q", out[:min(len(out), 20)])
+	}
+
+	// Verify UTF-8 boundary helper directly on a multi-byte rune straddling maxBytes.
+	boundaryInput := strings.Repeat("x", notifMaxRawBytes-1) + "🎉tail"
+	truncated := truncateUTF8Bytes(boundaryInput, notifMaxRawBytes)
+	if !utf8.ValidString(truncated) {
+		t.Fatalf("truncateUTF8Bytes produced invalid UTF-8")
+	}
+	if len(truncated) != notifMaxRawBytes-1 {
+		t.Fatalf("expected cut cleanly before 4-byte emoji at %d, got %d", notifMaxRawBytes-1, len(truncated))
 	}
 }

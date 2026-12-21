@@ -128,7 +128,7 @@ func (m *Manager) OnNetworkChanged() {
 	m.mu.RUnlock()
 
 	localIPs := m.currentLocalIPv4Set()
-	staleClosed := make(map[string]bool)
+	staleTargets := make(map[string]*Session)
 	if len(localIPs) > 0 {
 		for id, sess := range active {
 			if sess == nil || sess.Conn == nil {
@@ -144,8 +144,38 @@ func (m *Manager) OnNetworkChanged() {
 				continue
 			}
 			if ip4 := ip.To4(); ip4 != nil && !localIPs[ip4.String()] {
-				_ = sess.Conn.Close()
+				staleTargets[id] = sess
+			}
+		}
+	}
+
+	type evictedSession struct {
+		id   string
+		sess *Session
+	}
+	evicted := make([]evictedSession, 0, len(staleTargets))
+	staleClosed := make(map[string]bool, len(staleTargets))
+	staleReconnectable := make(map[string]bool, len(staleTargets))
+	if len(staleTargets) > 0 {
+		m.mu.Lock()
+		for id, sess := range staleTargets {
+			if m.activeSessions[id] == sess {
+				delete(m.activeSessions, id)
 				staleClosed[id] = true
+				staleReconnectable[id] = sess.Reconnectable
+				sess.Reconnectable = false
+				evicted = append(evicted, evictedSession{id: id, sess: sess})
+			}
+		}
+		m.mu.Unlock()
+
+		for _, ev := range evicted {
+			_ = ev.sess.Conn.Close()
+			if m.store != nil {
+				_ = m.store.UpdateTransport(ev.id, "none")
+			}
+			if m.callbacks.OnSessionEnd != nil {
+				m.callbacks.OnSessionEnd(ev.id)
 			}
 		}
 	}
@@ -175,6 +205,11 @@ func (m *Manager) OnNetworkChanged() {
 	now := time.Now()
 	if !m.lastNetWakeAt.IsZero() && now.Sub(m.lastNetWakeAt) < m.effectiveNetWakeCooldown() {
 		m.mu.Unlock()
+		for id, shouldReconnect := range staleReconnectable {
+			if shouldReconnect {
+				m.reconnectSession(id)
+			}
+		}
 		return
 	}
 	m.lastNetWakeAt = now
@@ -186,7 +221,7 @@ func (m *Manager) OnNetworkChanged() {
 	m.wg.Add(1)
 	m.mu.Unlock()
 
-	go func(deviceIDs []string) {
+	go func(deviceIDs []string, reconnectFallback map[string]bool) {
 		defer m.wg.Done()
 		defer batchCancel()
 
@@ -211,11 +246,13 @@ func (m *Manager) OnNetworkChanged() {
 				}()
 				ctx, cancel := context.WithTimeout(batchCtx, 8*time.Second)
 				defer cancel()
-				_, _ = m.ConnectDevice(ctx, id, 3*time.Second)
+				if _, err := m.ConnectDevice(ctx, id, 3*time.Second); err != nil && reconnectFallback[id] {
+					m.reconnectSession(id)
+				}
 			}(devID)
 		}
 		batchWg.Wait()
-	}(candidates)
+	}(candidates, staleReconnectable)
 }
 
 // ConnectDevice discovers, dials, or wakes a trusted device (via signed UDP connect_req)

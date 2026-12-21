@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"aexdeck/internal/transport"
 )
@@ -18,6 +19,7 @@ const (
 	notifMaxAppNameRunes = 64
 	notifMaxSummaryRunes = 160
 	notifMaxBodyRunes    = 400
+	notifMaxRawBytes     = 16 * 1024
 
 	notifGlobalWindow    = 5 * time.Second
 	notifGlobalMaxBurst  = 10
@@ -296,21 +298,40 @@ var (
 	notifMarkupRe   = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
 )
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func sanitizeNotificationField(raw string, maxRunes int) string {
 	if raw == "" {
 		return ""
 	}
+	raw = truncateUTF8Bytes(raw, notifMaxRawBytes)
 	s := notifBreakTagRe.ReplaceAllString(raw, " ")
 	s = notifMarkupRe.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)
 
 	var b strings.Builder
-	b.Grow(len(s))
+	growCap := len(s)
+	if maxRunes > 0 && growCap > maxRunes*4 {
+		growCap = maxRunes * 4
+	}
+	b.Grow(growCap)
 	prevSpace := false
 	count := 0
 	for _, r := range s {
 		if unicode.IsSpace(r) {
 			if !prevSpace && count > 0 {
+				if maxRunes > 0 && count >= maxRunes {
+					break
+				}
 				b.WriteByte(' ')
 				prevSpace = true
 				count++

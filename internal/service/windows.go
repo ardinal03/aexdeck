@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"reflect"
@@ -19,6 +20,7 @@ const (
 	windowsCmdTimeout    = 3 * time.Second
 	windowsEventDebounce = 60 * time.Millisecond
 	maxWindowsCount      = 64
+	maxRawWindowsScan    = maxWindowsCount * 4
 	maxWindowTitleRunes  = 160
 )
 
@@ -116,6 +118,12 @@ func (c *WindowsController) GetState(ctx context.Context) transport.WindowsState
 }
 
 func (c *WindowsController) refreshLocked(ctx context.Context) transport.WindowsStatePayload {
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		state := cloneWindowsState(c.currentState)
+		c.mu.Unlock()
+		return state
+	}
 	if c.backend == nil {
 		state := c.unavailableState()
 		c.setCurrentState(state)
@@ -126,30 +134,90 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 	defer cancel()
 
 	snap, err := c.backend.ListWindows(callCtx)
-	if err != nil || strings.TrimSpace(snap.Error) != "" {
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			c.mu.Lock()
+			state := cloneWindowsState(c.currentState)
+			c.mu.Unlock()
+			return state
+		}
+		state := c.unavailableState()
+		c.setCurrentState(state)
+		return cloneWindowsState(state)
+	}
+	if strings.TrimSpace(snap.Error) != "" {
 		state := c.unavailableState()
 		c.setCurrentState(state)
 		return cloneWindowsState(state)
 	}
 
-	type windowItem struct {
-		payload  transport.DesktopWindowPayload
-		userTime uint64
+	rawList := snap.Windows
+	if len(rawList) > maxRawWindowsScan {
+		rawList = rawList[:maxRawWindowsScan]
 	}
 
-	items := make([]windowItem, 0, len(snap.Windows))
-	for _, raw := range snap.Windows {
+	type candidateWindow struct {
+		raw      RawDesktopWindow
+		cleanID  string
+		parsedID uint64
+	}
+
+	candidates := make([]candidateWindow, 0, len(rawList))
+	for _, raw := range rawList {
 		cleanID := strings.TrimSpace(raw.ID)
-		if _, parseErr := parsePositiveWindowID(cleanID); parseErr != nil {
+		parsedID, parseErr := parsePositiveWindowID(cleanID)
+		if parseErr != nil {
 			continue
 		}
 		if strings.EqualFold(raw.AppID, selfDesktopID) || strings.EqualFold(raw.WMClass, "aexdeck") {
 			continue
 		}
+		candidates = append(candidates, candidateWindow{
+			raw:      raw,
+			cleanID:  cleanID,
+			parsedID: parsedID,
+		})
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.raw.Focused != b.raw.Focused {
+			return a.raw.Focused
+		}
+		if a.raw.Minimized != b.raw.Minimized {
+			return !a.raw.Minimized
+		}
+		if !a.raw.Minimized && a.raw.DemandsAttention != b.raw.DemandsAttention {
+			return a.raw.DemandsAttention
+		}
+		if a.raw.UserTime != b.raw.UserTime {
+			return a.raw.UserTime > b.raw.UserTime
+		}
+		return a.parsedID < b.parsedID
+	})
+
+	if len(candidates) > maxWindowsCount {
+		candidates = candidates[:maxWindowsCount]
+	}
+
+	var activeMonitors []MonitorDescriptor
+	if len(candidates) > 0 {
+		if c.appsCtrl != nil {
+			c.appsCtrl.ensureCatalogLoaded(callCtx)
+		}
+		if c.displayCtrl != nil {
+			activeMonitors = c.displayCtrl.snapshotActiveMonitors(callCtx)
+		}
+	}
+
+	windows := make([]transport.DesktopWindowPayload, 0, len(candidates))
+	focusedID := ""
+	for _, item := range candidates {
+		raw := item.raw
 
 		resolvedApp := ResolvedWindowApp{}
 		if c.appsCtrl != nil {
-			resolvedApp = c.appsCtrl.ResolveWindowApp(ctx, raw.AppID, raw.WMClass, raw.WMClassInstance)
+			resolvedApp = c.appsCtrl.resolveWindowAppFromCache(raw.AppID, raw.WMClass, raw.WMClassInstance)
 		}
 
 		appName := sanitizeWindowText(raw.AppName, 80)
@@ -166,13 +234,16 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 		}
 
 		desktopID := strings.TrimSpace(resolvedApp.DesktopID)
-		if desktopID == "" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(raw.AppID)), ".desktop") {
-			desktopID = strings.TrimSpace(raw.AppID)
+		if desktopID == "" {
+			candidateDesktopID := strings.TrimSpace(raw.AppID)
+			if isValidDesktopID(candidateDesktopID) {
+				desktopID = candidateDesktopID
+			}
 		}
 
 		monitorName := ""
 		if c.displayCtrl != nil {
-			monitorName = c.displayCtrl.ResolveMonitorName(ctx, raw.MonitorIndex, raw.MonitorX, raw.MonitorY, raw.MonitorPrimary)
+			monitorName = resolveMonitorNameFromList(activeMonitors, raw.MonitorIndex, raw.MonitorX, raw.MonitorY, raw.MonitorPrimary)
 		} else if raw.MonitorIndex >= 0 {
 			monitorName = fmt.Sprintf("Monitor %d", raw.MonitorIndex+1)
 		}
@@ -186,54 +257,23 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 			monIndex = 0
 		}
 
-		items = append(items, windowItem{
-			payload: transport.DesktopWindowPayload{
-				ID:               cleanID,
-				Title:            title,
-				AppName:          appName,
-				DesktopID:        desktopID,
-				IconID:           strings.TrimSpace(resolvedApp.IconID),
-				WorkspaceIndex:   wsIndex,
-				MonitorIndex:     monIndex,
-				MonitorName:      sanitizeWindowText(monitorName, 64),
-				Focused:          raw.Focused,
-				Minimized:        raw.Minimized,
-				DemandsAttention: raw.DemandsAttention,
-			},
-			userTime: raw.UserTime,
-		})
-	}
-
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if a.payload.Focused != b.payload.Focused {
-			return a.payload.Focused
+		w := transport.DesktopWindowPayload{
+			ID:               item.cleanID,
+			Title:            title,
+			AppName:          appName,
+			DesktopID:        desktopID,
+			IconID:           strings.TrimSpace(resolvedApp.IconID),
+			WorkspaceIndex:   wsIndex,
+			MonitorIndex:     monIndex,
+			MonitorName:      sanitizeWindowText(monitorName, 64),
+			Focused:          raw.Focused,
+			Minimized:        raw.Minimized,
+			DemandsAttention: raw.DemandsAttention,
 		}
-		if a.payload.Minimized != b.payload.Minimized {
-			return !a.payload.Minimized
+		if w.Focused && focusedID == "" {
+			focusedID = w.ID
 		}
-		if !a.payload.Minimized && a.payload.DemandsAttention != b.payload.DemandsAttention {
-			return a.payload.DemandsAttention
-		}
-		if a.userTime != b.userTime {
-			return a.userTime > b.userTime
-		}
-		idA, _ := parsePositiveWindowID(a.payload.ID)
-		idB, _ := parsePositiveWindowID(b.payload.ID)
-		return idA < idB
-	})
-
-	if len(items) > maxWindowsCount {
-		items = items[:maxWindowsCount]
-	}
-
-	windows := make([]transport.DesktopWindowPayload, len(items))
-	focusedID := ""
-	for i, item := range items {
-		windows[i] = item.payload
-		if item.payload.Focused && focusedID == "" {
-			focusedID = item.payload.ID
-		}
+		windows = append(windows, w)
 	}
 	if focusedID == "" {
 		candidate := strings.TrimSpace(snap.FocusedWindowID)
@@ -260,7 +300,7 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 		Available:       true,
 		SetupRequired:   false,
 		SetupHint:       "",
-		BridgeVersion:   strings.TrimSpace(snap.BridgeVersion),
+		BridgeVersion:   sanitizeWindowText(snap.BridgeVersion, 32),
 		ActiveWorkspace: activeWS,
 		WorkspaceCount:  wsCount,
 		FocusedWindowID: focusedID,
@@ -303,7 +343,9 @@ func (c *WindowsController) FocusWindow(ctx context.Context, windowID string) (t
 	}
 
 	updated := c.GetState(ctx)
-	c.publishIfChanged(updated)
+	if ctx.Err() == nil {
+		c.publishCurrentState()
+	}
 	return updated, nil
 }
 
@@ -344,8 +386,12 @@ func (c *WindowsController) StartWatcher(ctx context.Context) {
 			case <-timerCh:
 				timerCh = nil
 				timer = nil
-				state := c.GetState(ctx)
-				c.publishIfChanged(state)
+				syncCtx, cancel := context.WithTimeout(ctx, windowsCmdTimeout)
+				_ = c.GetState(syncCtx)
+				cancel()
+				if ctx.Err() == nil {
+					c.publishCurrentState()
+				}
 			}
 		}
 	}()
@@ -403,19 +449,24 @@ func (c *WindowsController) setCurrentState(state transport.WindowsStatePayload)
 	c.mu.Unlock()
 }
 
-func (c *WindowsController) publishIfChanged(state transport.WindowsStatePayload) {
-	if c.onChange == nil {
-		return
-	}
+func (c *WindowsController) publishCurrentState() transport.WindowsStatePayload {
 	c.cbMu.Lock()
 	defer c.cbMu.Unlock()
 
-	if c.lastPublished != nil && reflect.DeepEqual(*c.lastPublished, state) {
-		return
+	c.mu.Lock()
+	state := cloneWindowsState(c.currentState)
+	changed := c.lastPublished == nil || !reflect.DeepEqual(*c.lastPublished, state)
+	if changed {
+		copied := cloneWindowsState(state)
+		c.lastPublished = &copied
 	}
-	copied := cloneWindowsState(state)
-	c.lastPublished = &copied
-	c.onChange(cloneWindowsState(state))
+	cb := c.onChange
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(cloneWindowsState(state))
+	}
+	return state
 }
 
 func windowExistsInState(state transport.WindowsStatePayload, id string) bool {

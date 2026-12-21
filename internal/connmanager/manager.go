@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	defaultChallengeTTL        = 30 * time.Second
-	defaultPendingPairingTTL   = 2 * time.Minute
-	defaultHandshakeTimeout    = 10 * time.Second
+	defaultChallengeTTL           = 30 * time.Second
+	defaultPendingPairingTTL      = 2 * time.Minute
+	defaultPendingReplaceCooldown = 5 * time.Second
+	defaultHandshakeTimeout       = 10 * time.Second
 	defaultWriteTimeout        = 5 * time.Second
 	expiryWriteTimeout         = 2 * time.Second
 	maxConcurrentHandshakes    = 16
@@ -74,9 +75,10 @@ type Manager struct {
 	sessionWaiters    map[string][]chan *Session // key: DeviceID
 	pendingPairings   map[string]*PendingPairing // key: DeviceID
 	activeChallenges  map[string]time.Time       // key: challengeHex -> expiresAt
-	challengeTTL      time.Duration
-	pendingPairingTTL time.Duration
-	handshakeTimeout  time.Duration
+	challengeTTL           time.Duration
+	pendingPairingTTL      time.Duration
+	pendingReplaceCooldown time.Duration
+	handshakeTimeout       time.Duration
 	reconnectBackoff  []time.Duration
 	netWakeCooldown   time.Duration
 	lastNetWakeAt     time.Time

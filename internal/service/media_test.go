@@ -841,3 +841,51 @@ func TestArtworkHTTPClientBlocksMultiHopHTTPSDowngrade(t *testing.T) {
 		t.Fatalf("expected multi-hop http -> https -> http downgrade redirect to be blocked")
 	}
 }
+
+func TestMediaControllerSyncCanceledPreservesCachedState(t *testing.T) {
+	backend := newFakeMediaBackend()
+	bus := "org.mpris.MediaPlayer2.spotify"
+	backend.setPlayer(MediaPlayerSnapshot{
+		BusName:        bus,
+		Identity:       "Spotify",
+		Title:          "Track A",
+		Artist:         "Artist A",
+		PlaybackStatus: PlaybackStatusPlaying,
+		CanPlay:        true,
+		CanPause:       true,
+	})
+
+	var broadcasts []transport.MediaStatePayload
+	ctrl := NewMediaController(backend, func(s transport.MediaStatePayload) {
+		broadcasts = append(broadcasts, s)
+	})
+
+	initial := ctrl.SyncNow(context.Background())
+	if !initial.Available || !initial.HasActivePlayer || initial.Title != "Track A" {
+		t.Fatalf("expected active media state, got %+v", initial)
+	}
+	beforeCount := len(broadcasts)
+
+	// 1. Pre-canceled context preserves cached player and does not publish.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gotPre := ctrl.SyncNow(canceledCtx)
+	if !gotPre.Available || !gotPre.HasActivePlayer || gotPre.Title != "Track A" {
+		t.Fatalf("expected pre-canceled SyncNow to preserve cached player, got %+v", gotPre)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on canceled SyncNow, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+
+	// 2. Backend returning context.Canceled preserves cached player and does not publish.
+	backend.mu.Lock()
+	backend.listErr = context.Canceled
+	backend.mu.Unlock()
+	gotErr := ctrl.GetState(context.Background())
+	if !gotErr.Available || !gotErr.HasActivePlayer || gotErr.Title != "Track A" {
+		t.Fatalf("expected context.Canceled from ListPlayers to preserve cached state, got %+v", gotErr)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on backend context.Canceled, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+}

@@ -42,7 +42,10 @@ update_gsettings_list() {
   local mode="$2" # add | remove
   local uuid="$3"
   local current
-  current="$(gsettings get org.gnome.shell "$key" 2>/dev/null || echo "@as []")"
+  if ! current="$(gsettings get org.gnome.shell "$key" 2>/dev/null)"; then
+    echo "Error: failed to read org.gnome.shell ${key}." >&2
+    return 1
+  fi
   local updated
   updated="$(python3 - "$current" "$mode" "$uuid" <<'PY'
 import ast
@@ -54,17 +57,22 @@ if text.startswith("@as "):
     text = text[4:].strip()
 try:
     items = ast.literal_eval(text)
-    if not isinstance(items, list):
-        items = []
-except Exception:
-    items = []
+except Exception as exc:
+    sys.stderr.write(f"Error: could not parse gsettings list ({raw!r}): {exc}\n")
+    sys.exit(1)
 
-items = [str(x) for x in items]
+if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+    sys.stderr.write(f"Error: unexpected gsettings list type ({raw!r})\n")
+    sys.exit(1)
+
 if mode == "add":
     if uuid not in items:
         items.append(uuid)
 elif mode == "remove":
     items = [x for x in items if x != uuid]
+else:
+    sys.stderr.write(f"Error: invalid mode {mode!r}\n")
+    sys.exit(1)
 
 print("[" + ", ".join(repr(x) for x in items) + "]")
 PY
@@ -73,15 +81,11 @@ PY
 }
 
 if [ "$ACTION" = "disable" ]; then
-  if [ "$(gsettings get org.gnome.shell disable-user-extensions 2>/dev/null || echo false)" = "true" ]; then
-  gsettings set org.gnome.shell disable-user-extensions false
-  echo "[OK] Re-enabled GNOME user extensions (disable-user-extensions was true)."
-fi
-
-if command -v gnome-extensions >/dev/null 2>&1; then
+  if command -v gnome-extensions >/dev/null 2>&1; then
     gnome-extensions disable "$EXT_UUID" >/dev/null 2>&1 || true
   fi
   update_gsettings_list "enabled-extensions" "remove" "$EXT_UUID"
+  update_gsettings_list "disabled-extensions" "add" "$EXT_UUID"
   echo "[OK] Disabled ${EXT_UUID}."
   exit 0
 fi

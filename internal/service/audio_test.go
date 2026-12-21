@@ -468,3 +468,56 @@ func TestMacroAudioSetDefaultSinkSyncsVolumeController(t *testing.T) {
 		t.Fatalf("expected VolumeController to sync immediately after sink switch, got %+v", syncedStates)
 	}
 }
+
+func TestAudioControllerRefreshCanceledPreservesCachedState(t *testing.T) {
+	fake := &fakeAudioBackend{
+		snap: AudioSnapshot{
+			DefaultSinkName: "speakers",
+			MicVolume:       75,
+			MicAvailable:    true,
+			Sinks: []transport.AudioSinkPayload{
+				{Index: 1, Name: "speakers", Description: "Speakers", IsDefault: true},
+			},
+		},
+	}
+	var broadcasts []transport.AudioStatePayload
+	ctrl := NewAudioController(fake, func(s transport.AudioStatePayload) {
+		broadcasts = append(broadcasts, s)
+	})
+
+	// Warm healthy cache.
+	initial := ctrl.Refresh(context.Background())
+	if !initial.Available || initial.DefaultSinkName != "speakers" {
+		t.Fatalf("expected healthy audio state, got %+v", initial)
+	}
+	beforeCount := len(broadcasts)
+
+	// 1. Pre-canceled context must return preserved cached state without broadcasting.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gotPre := ctrl.Refresh(canceledCtx)
+	if !gotPre.Available || gotPre.DefaultSinkName != "speakers" {
+		t.Fatalf("expected pre-canceled Refresh to preserve cached state, got %+v", gotPre)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on canceled Refresh, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+
+	// 2. Backend returning context.Canceled must also preserve cached state.
+	fake.mu.Lock()
+	fake.snapErr = context.Canceled
+	fake.mu.Unlock()
+	gotErr := ctrl.Refresh(context.Background())
+	if !gotErr.Available || gotErr.DefaultSinkName != "speakers" {
+		t.Fatalf("expected context.Canceled from backend to preserve cached state, got %+v", gotErr)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on backend context.Canceled, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+
+	// Cached GetState must still report healthy state.
+	cached := ctrl.GetState(context.Background())
+	if !cached.Available || cached.DefaultSinkName != "speakers" {
+		t.Fatalf("expected GetState to remain healthy after canceled Refresh, got %+v", cached)
+	}
+}

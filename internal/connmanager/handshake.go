@@ -227,13 +227,20 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		return
 	}
 
-	// Pre-check manager shutdown and pending queue cap before sending pending_approval or touching store.
+	// Pre-check manager shutdown, per-device replacement cooldown, and pending queue cap
+	// before sending pending_approval or touching store.
 	m.mu.RLock()
 	closed := m.closed
-	_, hasExistingPre := m.pendingPairings[req.DeviceID]
+	existingPre, hasExistingPre := m.pendingPairings[req.DeviceID]
+	replaceTooSoonPre := hasExistingPre && time.Since(existingPre.RequestedAt) < m.effectivePendingReplaceCooldown()
 	queueFull := !hasExistingPre && len(m.pendingPairings) >= maxPendingPairings
 	m.mu.RUnlock()
 	if closed {
+		_ = conn.Close()
+		return
+	}
+	if replaceTooSoonPre {
+		_ = m.sendHandshakeResponse(conn, transport.StatusError, "pairing request already pending")
 		_ = conn.Close()
 		return
 	}
@@ -263,6 +270,7 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	}
 
 	var replacedConn transport.Conn
+	remoteIP := extractRemoteIP(conn.RemoteAddr())
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -275,15 +283,27 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 		_ = conn.Close()
 		return
 	}
-	// Disconnect existing pending pairing if any, otherwise enforce pending queue cap
+	// Disconnect existing pending pairing if past cooldown, otherwise enforce pending queue cap
 	// BEFORE persisting to m.store so rejected floods cannot pollute known_devices.json.
 	existing, hasExisting := m.pendingPairings[req.DeviceID]
+	if hasExisting && time.Since(existing.RequestedAt) < m.effectivePendingReplaceCooldown() {
+		m.mu.Unlock()
+		_ = m.sendHandshakeResponse(conn, transport.StatusError, "pairing request already pending")
+		_ = conn.Close()
+		return
+	}
 	if !hasExisting && len(m.pendingPairings) >= maxPendingPairings {
 		m.mu.Unlock()
 		_ = m.sendHandshakeResponse(conn, transport.StatusError, "too many pending pairing requests")
 		_ = conn.Close()
 		return
 	}
+	needStoreUpdate := !hasExisting ||
+		existing.DeviceName != deviceName ||
+		existing.PublicKeyBase64 != req.PublicKeyBase64 ||
+		extractRemoteIP(existing.RemoteAddr) != remoteIP ||
+		existing.Transport != conn.TransportType()
+	notifyDialog := !hasExisting || existing.DeviceName != deviceName
 	if hasExisting {
 		if existing.timer != nil {
 			existing.timer.Stop()
@@ -292,25 +312,27 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	}
 
 	// Store pending record in known_devices store (untrusted state) only after admission checks pass.
-	if err := m.store.AddOrUpdate(identity.Device{
-		ID:              req.DeviceID,
-		Name:            deviceName,
-		PublicKeyBase64: req.PublicKeyBase64,
-		Trusted:         false,
-		ActiveTransport: string(conn.TransportType()),
-		LastIP:          extractRemoteIP(conn.RemoteAddr()),
-		LastSeen:        time.Now(),
-	}); err != nil {
-		if hasExisting {
-			delete(m.pendingPairings, req.DeviceID)
+	if needStoreUpdate {
+		if err := m.store.AddOrUpdate(identity.Device{
+			ID:              req.DeviceID,
+			Name:            deviceName,
+			PublicKeyBase64: req.PublicKeyBase64,
+			Trusted:         false,
+			ActiveTransport: string(conn.TransportType()),
+			LastIP:          remoteIP,
+			LastSeen:        time.Now(),
+		}); err != nil {
+			if hasExisting {
+				delete(m.pendingPairings, req.DeviceID)
+			}
+			m.mu.Unlock()
+			if replacedConn != nil {
+				_ = replacedConn.Close()
+			}
+			_ = m.sendHandshakeResponse(conn, transport.StatusError, "failed to record pending pairing")
+			_ = conn.Close()
+			return
 		}
-		m.mu.Unlock()
-		if replacedConn != nil {
-			_ = replacedConn.Close()
-		}
-		_ = m.sendHandshakeResponse(conn, transport.StatusError, "failed to record pending pairing")
-		_ = conn.Close()
-		return
 	}
 
 	ttl := m.pendingPairingTTL
@@ -328,9 +350,21 @@ func (m *Manager) handleIncomingConn(conn transport.Conn) {
 	}
 
 	releaseSlot()
-	if m.callbacks.OnPendingPairing != nil {
-		m.callbacks.OnPendingPairing(*pending)
+	if notifyDialog && m.callbacks.OnPendingPairing != nil {
+		m.mu.RLock()
+		stillCurrent := !m.closed && m.pendingPairings[req.DeviceID] == pending
+		m.mu.RUnlock()
+		if stillCurrent {
+			m.callbacks.OnPendingPairing(*pending)
+		}
 	}
+}
+
+func (m *Manager) effectivePendingReplaceCooldown() time.Duration {
+	if m.pendingReplaceCooldown > 0 {
+		return m.pendingReplaceCooldown
+	}
+	return defaultPendingReplaceCooldown
 }
 
 func (m *Manager) registerChallenge(nonce string) {
@@ -499,17 +533,34 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 		return fmt.Errorf("connection manager closed")
 	}
 	pending, ok := m.pendingPairings[deviceID]
-	if ok {
-		if pending.timer != nil {
-			pending.timer.Stop()
-		}
-		delete(m.pendingPairings, deviceID)
-	}
-	m.mu.Unlock()
-
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("no pending pairing for device %s", deviceID)
 	}
+	if pending.timer != nil {
+		pending.timer.Stop()
+	}
+	delete(m.pendingPairings, deviceID)
+	m.wg.Add(1)
+	m.mu.Unlock()
+	defer m.wg.Done()
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-m.stopCh:
+			_ = pending.Conn.Close()
+		case <-done:
+		}
+	}()
+	stopWatch := func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	}
+	defer stopWatch()
 
 	if err := m.store.SetTrusted(deviceID, true); err != nil {
 		_ = pending.Conn.Close()
@@ -519,10 +570,16 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 
 	if err := m.sendHandshakeResponse(pending.Conn, transport.StatusApproved, ""); err != nil {
 		_ = pending.Conn.Close()
-		_ = m.store.SetTrusted(deviceID, false)
-		_ = m.store.RemoveIfUntrusted(deviceID)
+		m.mu.RLock()
+		_, hasActive := m.activeSessions[deviceID]
+		m.mu.RUnlock()
+		if !hasActive {
+			_ = m.store.SetTrusted(deviceID, false)
+			_ = m.store.RemoveIfUntrusted(deviceID)
+		}
 		return fmt.Errorf("failed to send pairing approval: %w", err)
 	}
+	stopWatch()
 	setConnMaxMessageSize(pending.Conn, transport.MaxMessageSize)
 
 	sess := &Session{
@@ -546,18 +603,32 @@ func (m *Manager) ApprovePairing(deviceID string) error {
 // RejectPairing rejects a pending pairing request.
 func (m *Manager) RejectPairing(deviceID string) error {
 	m.mu.Lock()
-	pending, ok := m.pendingPairings[deviceID]
-	if ok {
-		if pending.timer != nil {
-			pending.timer.Stop()
-		}
-		delete(m.pendingPairings, deviceID)
+	if m.closed {
+		m.mu.Unlock()
+		return fmt.Errorf("connection manager closed")
 	}
-	m.mu.Unlock()
-
+	pending, ok := m.pendingPairings[deviceID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("no pending pairing for device %s", deviceID)
 	}
+	if pending.timer != nil {
+		pending.timer.Stop()
+	}
+	delete(m.pendingPairings, deviceID)
+	m.wg.Add(1)
+	m.mu.Unlock()
+	defer m.wg.Done()
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-m.stopCh:
+			_ = pending.Conn.Close()
+		case <-done:
+		}
+	}()
 
 	_ = m.store.RemoveIfUntrusted(deviceID)
 	_ = m.sendHandshakeResponse(pending.Conn, transport.StatusRejected, "pairing request rejected by host user")

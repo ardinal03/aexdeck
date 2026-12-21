@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install native GTK3 / GdkPixbuf dependencies
         run: |
@@ -68,20 +70,28 @@ jobs:
           DEB_FILE=$(ls dist/aexdeck_*.deb | head -n1)
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/aexdeck.service"
-          ! dpkg-deb --contents "$DEB_FILE" | grep -q "graphical-session.target.wants"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/systemd/user/aexdeck.service"
+          ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "graphical-session.target.wants"
           dpkg-deb --fsys-tarfile "$DEB_FILE" | tar -xO ./usr/lib/systemd/user/aexdeck.service | grep -q "^ExecStart=/usr/bin/aexdeck --background$"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/modules-load.d/aexdeck-i2c.conf"
-          dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/aexdeck/scripts/setup-fan-control.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/modules-load.d/aexdeck-i2c.conf"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-ddcutil.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-fan-control.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-quick-focus.sh"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json"
+          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
+          shellcheck -s sh packaging/root/DEBIAN/postinst packaging/root/DEBIAN/prerm packaging/root/DEBIAN/postrm
 
   android-client:
     name: Android Client (Kotlin + Lint + R8)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v6
         with:

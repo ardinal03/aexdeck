@@ -6,12 +6,37 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
 	minHTTPSPort = 1
 	maxHTTPSPort = 64535 // leaves room for local status HTTP port (HTTPSPort + 1000 <= 65535)
 )
+
+func safeFallbackBaseDir() string {
+	uid := os.Getuid()
+	if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" && filepath.IsAbs(runtimeDir) {
+		if info, err := os.Lstat(runtimeDir); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 { //nolint:gosec // G703: XDG_RUNTIME_DIR comes from the daemon's own local user session and is validated for ownership & 0700 mode
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == uid && info.Mode().Perm()&0o077 == 0 {
+				return filepath.Join(runtimeDir, "aexdeck-fallback")
+			}
+		}
+	}
+	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("aexdeck-%d", uid))
+	if info, err := os.Lstat(fallback); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			if privateDir, mkErr := os.MkdirTemp("", fmt.Sprintf("aexdeck-%d-*", uid)); mkErr == nil {
+				return privateDir
+			}
+		} else if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != uid {
+			if privateDir, mkErr := os.MkdirTemp("", fmt.Sprintf("aexdeck-%d-*", uid)); mkErr == nil {
+				return privateDir
+			}
+		}
+	}
+	return fallback
+}
 
 type Config struct {
 	Development bool
@@ -32,9 +57,17 @@ func Load() Config {
 		base = "aexdeck-dev"
 	}
 
+	var fallbackBase string
+	getFallbackBase := func() string {
+		if fallbackBase == "" {
+			fallbackBase = safeFallbackBaseDir()
+		}
+		return fallbackBase
+	}
+
 	configRoot, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(configRoot) == "" {
-		configRoot = filepath.Join(os.TempDir(), fmt.Sprintf("aexdeck-%d", os.Getuid()), "config")
+		configRoot = filepath.Join(getFallbackBase(), "config")
 	}
 
 	dataRoot := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
@@ -42,7 +75,7 @@ func Load() Config {
 		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 			dataRoot = filepath.Join(home, ".local", "share")
 		} else {
-			dataRoot = filepath.Join(os.TempDir(), fmt.Sprintf("aexdeck-%d", os.Getuid()), "share")
+			dataRoot = filepath.Join(getFallbackBase(), "share")
 		}
 	}
 

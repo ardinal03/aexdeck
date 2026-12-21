@@ -513,12 +513,20 @@ func (c *DisplayController) ResolveMonitorName(ctx context.Context, monitorIndex
 		}
 		return ""
 	}
+	active := c.snapshotActiveMonitors(ctx)
+	return resolveMonitorNameFromList(active, monitorIndex, monitorX, monitorY, isPrimary)
+}
+
+func (c *DisplayController) snapshotActiveMonitors(ctx context.Context) []MonitorDescriptor {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	monitors := make([]MonitorDescriptor, len(c.cachedMonitors))
 	copy(monitors, c.cachedMonitors)
 	c.mu.Unlock()
 
-	if len(monitors) == 0 && c.sysBackend != nil {
+	if len(monitors) == 0 && c.sysBackend != nil && ctx.Err() == nil {
 		if fetched, err := c.sysBackend.GetMonitors(ctx); err == nil && len(fetched) > 0 {
 			c.mu.Lock()
 			c.cachedMonitors = make([]MonitorDescriptor, len(fetched))
@@ -534,7 +542,10 @@ func (c *DisplayController) ResolveMonitorName(ctx context.Context, monitorIndex
 			active = append(active, mon)
 		}
 	}
+	return active
+}
 
+func resolveMonitorNameFromList(active []MonitorDescriptor, monitorIndex, monitorX, monitorY int, isPrimary bool) string {
 	formatMon := func(mon MonitorDescriptor) string {
 		if mon.IsBuiltin {
 			return "Built-in Display"

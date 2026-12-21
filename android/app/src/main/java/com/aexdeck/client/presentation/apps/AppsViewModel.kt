@@ -284,7 +284,7 @@ class AppsViewModel @Inject constructor(
     }
 
     if (activeIconJobs[cleanId]?.isActive == true) return
-    val job = viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         val bytes = getAppIconUseCase(cleanId)
         if (bytes != null && bytes.isNotEmpty()) {
@@ -293,12 +293,13 @@ class AppsViewModel @Inject constructor(
           }
         }
       } finally {
-        activeIconJobs.remove(cleanId)
+        if (activeIconJobs[cleanId] === coroutineContext[Job]) {
+          activeIconJobs.remove(cleanId)
+        }
       }
     }
-    if (job.isActive) {
-      activeIconJobs[cleanId] = job
-    }
+    activeIconJobs[cleanId] = job
+    job.start()
   }
 
   fun launchApp(app: DesktopApp) {

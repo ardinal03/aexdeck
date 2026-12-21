@@ -83,3 +83,26 @@ func TestLoadPortBoundsAndDirPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeFallbackBaseDirPrefersPrivateXDGRuntimeDir(t *testing.T) {
+	rtDir := filepath.Join(t.TempDir(), "runtime")
+	if err := os.MkdirAll(rtDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rtDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	cfg := Load()
+	wantPrefix := filepath.Join(rtDir, "aexdeck-fallback")
+	if filepath.Dir(filepath.Dir(cfg.ConfigDir)) != wantPrefix {
+		t.Fatalf("expected ConfigDir under %s, got %s", wantPrefix, cfg.ConfigDir)
+	}
+	if filepath.Dir(filepath.Dir(cfg.DataDir)) != wantPrefix {
+		t.Fatalf("expected DataDir under %s, got %s", wantPrefix, cfg.DataDir)
+	}
+}

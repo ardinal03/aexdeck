@@ -14,10 +14,20 @@ DETEKT_JAR="${CACHE_DIR}/detekt-cli-${DETEKT_VERSION}-all.jar"
 if [ ! -f "$DETEKT_JAR" ] || ! printf '%s  %s\n' "$DETEKT_SHA256" "$DETEKT_JAR" | sha256sum -c - >/dev/null 2>&1; then
   TMP_JAR="$(mktemp "${CACHE_DIR}/detekt-cli.XXXXXX.jar")"
   trap 'rm -f "$TMP_JAR"' EXIT
-  curl --fail --show-error --silent --location --retry 3 --retry-delay 2 \
-    "https://repo1.maven.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
-    -o "$TMP_JAR"
-  printf '%s  %s\n' "$DETEKT_SHA256" "$TMP_JAR" | sha256sum -c -
+  DOWNLOADED=0
+  for URL in \
+    "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar" \
+    "https://repo1.maven.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar"; do
+    if curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 "$URL" -o "$TMP_JAR" &&
+      printf '%s  %s\n' "$DETEKT_SHA256" "$TMP_JAR" | sha256sum -c -; then
+      DOWNLOADED=1
+      break
+    fi
+  done
+  if [ "$DOWNLOADED" -ne 1 ]; then
+    echo "Error: failed to download and verify detekt-cli ${DETEKT_VERSION}" >&2
+    exit 1
+  fi
   mv -f "$TMP_JAR" "$DETEKT_JAR"
   trap - EXIT
 fi

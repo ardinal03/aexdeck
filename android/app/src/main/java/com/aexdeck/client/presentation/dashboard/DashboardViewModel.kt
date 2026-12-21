@@ -162,12 +162,16 @@ class DashboardViewModel @Inject constructor(
   private var macroTileJob: Job? = null
   private var batterySyncJob: Job? = null
   private var batteryRefreshJob: Job? = null
+  private var windowsSyncJob: Job? = null
+  private var pingJob: Job? = null
   private var paceGateJob: Job? = null
   private var wakeDispatchWait: CompletableDeferred<Unit>? = null
 
   private var mediaArtworkJob: Job? = null
   private var mediaRefreshJob: Job? = null
   private var mediaPlayPauseJob: Job? = null
+  private var mediaNextJob: Job? = null
+  private var mediaPreviousJob: Job? = null
   private var mediaSelectPlayerJob: Job? = null
   private var seekDebounceJob: Job? = null
   private var seekDispatchJob: Job? = null
@@ -224,6 +228,10 @@ class DashboardViewModel @Inject constructor(
           batterySyncJob = null
           batteryRefreshJob?.cancel()
           batteryRefreshJob = null
+          windowsSyncJob?.cancel()
+          windowsSyncJob = null
+          pingJob?.cancel()
+          pingJob = null
           activeAppIconJobs.values.forEach { it.cancel() }
           activeAppIconJobs.clear()
           bannerController.dismiss()
@@ -495,29 +503,38 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun syncWindowsSummary() {
-    viewModelScope.launch {
-      val res = getWindowsUseCase()
-      if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
-      if (!res.success) {
-        val isUnsupported = res.error.contains("not allowlisted", ignoreCase = true)
-        if (isUnsupported || !windowsRepository.windowsState.value.synced) {
-          _uiState.update { current ->
-            current.copy(
-              windowsState = current.windowsState.copy(
-                available = false,
-                setupRequired = !isUnsupported,
-                setupHint = if (isUnsupported) {
-                  "Update the Ubuntu AEXDeck host to enable Quick Focus."
-                } else {
-                  current.windowsState.setupHint
-                },
-                synced = true,
-              ),
-            )
+    if (windowsSyncJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val res = getWindowsUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (!res.success) {
+          val isUnsupported = res.error.contains("not allowlisted", ignoreCase = true)
+          if (isUnsupported || !windowsRepository.windowsState.value.synced) {
+            _uiState.update { current ->
+              current.copy(
+                windowsState = current.windowsState.copy(
+                  available = false,
+                  setupRequired = false,
+                  setupHint = if (isUnsupported) {
+                    "Update the Ubuntu AEXDeck host to enable Quick Focus."
+                  } else {
+                    current.windowsState.setupHint
+                  },
+                  synced = true,
+                ),
+              )
+            }
           }
+        }
+      } finally {
+        if (windowsSyncJob === coroutineContext[Job]) {
+          windowsSyncJob = null
         }
       }
     }
+    windowsSyncJob = job
+    job.start()
   }
 
   fun toggleFanMode() {
@@ -722,6 +739,7 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun ensureSingleAppIconLoaded(iconId: String) {
+    if (_uiState.value.connectionState !is ConnectionState.Connected) return
     if (iconId.isEmpty()) return
     if (_uiState.value.appIconBytesById.containsKey(iconId)) return
 
@@ -734,7 +752,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     if (activeAppIconJobs[iconId]?.isActive == true) return
-    val job = viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         val bytes = getAppIconUseCase(iconId)
         if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
@@ -743,12 +761,13 @@ class DashboardViewModel @Inject constructor(
           }
         }
       } finally {
-        activeAppIconJobs.remove(iconId)
+        if (activeAppIconJobs[iconId] === coroutineContext[Job]) {
+          activeAppIconJobs.remove(iconId)
+        }
       }
     }
-    if (job.isActive) {
-      activeAppIconJobs[iconId] = job
-    }
+    activeAppIconJobs[iconId] = job
+    job.start()
   }
 
   private fun capIconMap(map: Map<String, ByteArray>): Map<String, ByteArray> {
@@ -811,24 +830,35 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun ping() {
-    viewModelScope.launch {
-      val result = pingHostUseCase()
-      result.fold(
-        onSuccess = { rttMs ->
-          _uiState.update { it.copy(lastPingMs = rttMs) }
-          bannerController.show(
-            message = "Pong received (${rttMs} ms)",
-            severity = BannerSeverity.SUCCESS,
-          )
-        },
-        onFailure = { err ->
-          bannerController.show(
-            message = "Ping failed: ${err.message}",
-            severity = BannerSeverity.ERROR,
-          )
-        },
-      )
+    if (_uiState.value.connectionState !is ConnectionState.Connected) return
+    if (pingJob?.isActive == true) return
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val result = pingHostUseCase()
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        result.fold(
+          onSuccess = { rttMs ->
+            _uiState.update { it.copy(lastPingMs = rttMs) }
+            bannerController.show(
+              message = "Pong received (${rttMs} ms)",
+              severity = BannerSeverity.SUCCESS,
+            )
+          },
+          onFailure = { err ->
+            bannerController.show(
+              message = "Ping failed: ${err.message}",
+              severity = BannerSeverity.ERROR,
+            )
+          },
+        )
+      } finally {
+        if (pingJob === coroutineContext[Job]) {
+          pingJob = null
+        }
+      }
     }
+    pingJob = job
+    job.start()
   }
 
   fun disconnect() {
@@ -847,6 +877,10 @@ class DashboardViewModel @Inject constructor(
       batterySyncJob = null
       batteryRefreshJob?.cancel()
       batteryRefreshJob = null
+      windowsSyncJob?.cancel()
+      windowsSyncJob = null
+      pingJob?.cancel()
+      pingJob = null
       activeAppIconJobs.values.forEach { it.cancel() }
       activeAppIconJobs.clear()
       _uiState.update {
@@ -1153,35 +1187,55 @@ class DashboardViewModel @Inject constructor(
   }
 
   fun mediaNext() {
+    if (_uiState.value.connectionState !is ConnectionState.Connected) return
     val media = _uiState.value.mediaState
     if (!media.hasActivePlayer || !media.canGoNext) return
+    if (mediaNextJob?.isActive == true) return
     cancelPendingMediaSeek()
 
-    viewModelScope.launch {
-      val res = mediaNextUseCase()
-      if (!res.success) {
-        bannerController.show(
-          message = "Next track failed: ${res.error}",
-          severity = BannerSeverity.ERROR,
-        )
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val res = mediaNextUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Next track failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaNextJob === coroutineContext[Job]) {
+          mediaNextJob = null
+        }
       }
     }
+    mediaNextJob = job
+    job.start()
   }
 
   fun mediaPrevious() {
+    if (_uiState.value.connectionState !is ConnectionState.Connected) return
     val media = _uiState.value.mediaState
     if (!media.hasActivePlayer || !media.canGoPrevious) return
+    if (mediaPreviousJob?.isActive == true) return
     cancelPendingMediaSeek()
 
-    viewModelScope.launch {
-      val res = mediaPreviousUseCase()
-      if (!res.success) {
-        bannerController.show(
-          message = "Previous track failed: ${res.error}",
-          severity = BannerSeverity.ERROR,
-        )
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      try {
+        val res = mediaPreviousUseCase()
+        if (!res.success && _uiState.value.connectionState is ConnectionState.Connected) {
+          bannerController.show(
+            message = "Previous track failed: ${res.error}",
+            severity = BannerSeverity.ERROR,
+          )
+        }
+      } finally {
+        if (mediaPreviousJob === coroutineContext[Job]) {
+          mediaPreviousJob = null
+        }
       }
     }
+    mediaPreviousJob = job
+    job.start()
   }
 
   fun mediaRewind10s() {
@@ -1385,6 +1439,10 @@ class DashboardViewModel @Inject constructor(
     mediaRefreshJob = null
     mediaPlayPauseJob?.cancel()
     mediaPlayPauseJob = null
+    mediaNextJob?.cancel()
+    mediaNextJob = null
+    mediaPreviousJob?.cancel()
+    mediaPreviousJob = null
     mediaSelectPlayerJob?.cancel()
     mediaSelectPlayerJob = null
     lastLoadedArtworkId = ""
