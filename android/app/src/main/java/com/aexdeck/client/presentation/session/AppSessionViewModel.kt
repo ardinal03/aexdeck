@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.ReconnectingState
 import com.aexdeck.client.domain.repository.AppsRepository
 import com.aexdeck.client.domain.repository.ConnectionRepository
@@ -60,6 +61,7 @@ class AppSessionViewModel @Inject constructor(
 ) : ViewModel(), DefaultLifecycleObserver {
 
   val connectionState: StateFlow<ConnectionState> = connectionRepository.connectionState
+  val extensionsState: StateFlow<HostExtensionsState> = connectionRepository.extensionsState
 
   val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
     .catch { emit(AppPreferences()) }

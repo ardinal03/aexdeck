@@ -117,6 +117,11 @@ func TestProtocolGoldenContract(t *testing.T) {
 		t.Fatalf("unexpected windows_state: %+v", winState)
 	}
 
+	extState := decodeEnvelope[ExtensionsStatePayload](t, fixtures, "extensions_state", TypeExtensionsState)
+	if len(extState.Extensions) != 2 || extState.Extensions[0].ID != "quickfocus" || extState.Extensions[0].Status != ExtensionStatusRunning || len(extState.Extensions[0].Actions) != 2 || extState.Extensions[1].ID != "notifications" || extState.Extensions[1].Status != ExtensionStatusDisabled {
+		t.Fatalf("unexpected extensions_state: %+v", extState)
+	}
+
 	var apps AppsCatalogPayload
 	if err := json.Unmarshal(fixtures["apps_catalog"], &apps); err != nil {
 		t.Fatalf("unmarshal apps_catalog: %v", err)

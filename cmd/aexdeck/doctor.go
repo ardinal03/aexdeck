@@ -12,6 +12,7 @@ import (
 
 	"aexdeck/internal/buildinfo"
 	"aexdeck/internal/config"
+	"aexdeck/internal/extmanager"
 )
 
 type checkStatus string
@@ -30,15 +31,20 @@ type doctorCheck struct {
 }
 
 type doctorDeps struct {
-	getenv   func(string) string
-	lookPath func(string) (string, error)
-	runCmd   func(ctx context.Context, name string, args ...string) (string, error)
-	readFile func(string) ([]byte, error)
-	glob     func(string) ([]string, error)
-	openRW   func(string) error
+	getenv       func(string) string
+	lookPath     func(string) (string, error)
+	runCmd       func(ctx context.Context, name string, args ...string) (string, error)
+	readFile     func(string) ([]byte, error)
+	glob         func(string) ([]string, error)
+	openRW       func(string) error
+	hasExtension func(id string) bool
 }
 
-func defaultDoctorDeps() doctorDeps {
+func defaultDoctorDeps(cfg config.Config) doctorDeps {
+	installed := make(map[string]bool)
+	for _, d := range extmanager.ScanDirs(extmanager.DefaultSystemDir(cfg.Development), extmanager.DefaultUserDir(cfg.DataDir), cfg.Development) {
+		installed[d.Manifest.ID] = true
+	}
 	return doctorDeps{
 		getenv:   os.Getenv,
 		lookPath: exec.LookPath,
@@ -54,6 +60,9 @@ func defaultDoctorDeps() doctorDeps {
 				return err
 			}
 			return f.Close()
+		},
+		hasExtension: func(id string) bool {
+			return installed[id]
 		},
 	}
 }
@@ -72,14 +81,18 @@ func runDoctor(w io.Writer, cfg config.Config, deps doctorDeps) int {
 
 	checks := []doctorCheck{
 		checkDesktopSession(deps),
-		checkQuickFocusBridge(deps, cfg.Development),
+	}
+	if deps.hasExtension == nil || deps.hasExtension("quickfocus") {
+		checks = append(checks, checkQuickFocusBridge(deps, cfg.Development))
+	}
+	checks = append(checks,
 		checkPipeWireAudio(deps),
 		checkAvahi(deps),
 		checkDDCUtil(deps),
 		checkFanControl(deps),
 		checkBlueZBattery(deps),
 		checkFirewall(deps, cfg.HTTPSPort, udpPort),
-	}
+	)
 
 	failures := 0
 	warnings := 0

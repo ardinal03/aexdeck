@@ -12,6 +12,7 @@ import com.aexdeck.client.di.IoDispatcher
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DeviceIdentity
 import com.aexdeck.client.domain.model.DiscoveredHost
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.SavedHost
 import com.aexdeck.client.domain.repository.ConnectionRepository
 import com.aexdeck.client.domain.repository.DiscoveryRepository
@@ -59,6 +60,7 @@ class ConnectionRepositoryImpl @Inject constructor(
   private val networkMonitor: NetworkMonitor,
 ) : ConnectionRepository {
   override val connectionState: StateFlow<ConnectionState> = tlsClient.state
+  override val extensionsState: StateFlow<HostExtensionsState> = tlsClient.extensionsState
   override val isLocalNetworkAvailable: StateFlow<Boolean> = networkMonitor.isLocalNetworkAvailable
   override val localNetworkChanges: StateFlow<Long> = networkMonitor.networkEpoch
   override val lastDisconnectReason: StateFlow<String?> = tlsClient.lastDisconnectReason

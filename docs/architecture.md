@@ -12,14 +12,17 @@ AEXDeck runs a single self-contained Go daemon (`aexdeck`, Ubuntu 24.04 LTS+ GNO
 - **Single binary (`cmd/aexdeck/`):** Hosts TLS listener, loopback HTTPS status server, mDNS/UDP discovery, D-Bus/PipeWire/hwmon watchers, GTK3 AppIndicator tray, and Known Devices window in one Go process. Production never invokes shell scripts at runtime.
 - **CLI surface (`main.go`, `doctor.go`, `internal/buildinfo/`):**
   - `aexdeck [--background] [--debug]` — starts the desktop daemon, registers the AppIndicator tray, and opens the GTK3 window on manual launch (pass `--background` to start silently in the tray without opening the window).
+  - `aexdeck ext <list|enable|disable|info>` — manages pluggable out-of-process extensions (`internal/extmanager/`, `internal/extsdk/`) and hot-reloads a running daemon via the single-instance socket.
   - `aexdeck --version` — prints SemVer, git commit, and build timestamp injected via `-ldflags` (`scripts/build.sh`).
-  - `aexdeck doctor` — verifies Desktop Session D-Bus, PipeWire (`pactl`), Avahi, `ddcutil`/`/dev/i2c-*`, `hwmon` `pwm1_enable`, BlueZ `Experimental=true`, and UFW firewall rules.
+  - `aexdeck doctor` — verifies Desktop Session D-Bus, PipeWire (`pactl`), Avahi, `ddcutil`/`/dev/i2c-*`, `hwmon` `pwm1_enable`, BlueZ `Experimental=true`, UFW firewall rules, and extension prerequisites (e.g., Quick Focus bridge when `quickfocus` is installed).
 - **Structured logging (`log/slog`):** Writes to `<dataDir>/application.log` (`0600`, rotates to `.1` at `5 MiB` on startup); mirrors to `stderr` when `--debug`, `AEXDECK_DEV=1`, `AEXDECK_DEBUG=1`, or `JOURNAL_STREAM` (`systemd --user`) is active.
 - **Single-instance per session (`internal/singleinstance/`):** Unix socket lock per runtime name. Repeat launches signal the existing process to foreground its GTK3 window (`pendingOpen` buffers early open calls before GTK window creation).
 - **Minimal GTK3 UI (`internal/desktop/`):**
   - Tray menu has exact 2 items: `Open GUI` and `Quit`.
   - Window title `AEXDeck`; closing (`X`) hides only—never stops services.
-  - Shows Host Status (`Running` / `Waiting for Connection` / `Active Connections: N`), Known Devices table (`Name`, 12-char `Device ID`, `Status`, `Transport`), actions (`Refresh`, `Connect`, `Disconnect`, `Remove Device`), and modal `Approve Device` / `Reject` pairing dialog.
+  - Shows Host Status (`Running` / `Waiting for Connection` / `Active Connections: N`) above a 2-tab `GtkNotebook`:
+    - **Devices tab:** Known Devices table (`Name`, 12-char `Device ID`, `Status`, `Transport`), actions (`Refresh`, `Connect`, `Disconnect`, `Remove Device`), and modal `Approve Device` / `Reject` pairing dialog.
+    - **Extensions tab:** Discovered pluggable extensions (`Extension`, `ID`, `Version`, `Source`, `Status`), actions (`Rescan`, `Open Folder`, `Enable`, `Disable`).
 - **Graceful shutdown:** `Quit` or `SIGINT`/`SIGTERM`/`SIGHUP` invokes `desktop.QuitCurrent()`, cancels background watchers, stops mDNS/UDP discovery, closes TLS/HTTP servers, releases socket lock, and exits cleanly.
 
 ### Dev vs. Production Isolation (`internal/config/config.go`)

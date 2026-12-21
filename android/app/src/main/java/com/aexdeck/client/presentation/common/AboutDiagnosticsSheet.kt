@@ -53,6 +53,8 @@ import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DeviceBatterySnapshot
 import com.aexdeck.client.domain.model.DeviceIdentity
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.KeepScreenAwakePolicy
 import com.aexdeck.client.domain.model.KeepScreenAwakeState
 import com.aexdeck.client.presentation.theme.UbuntuMonoFontFamily
@@ -244,6 +246,7 @@ fun SettingsDiagnosticsSheet(
   onSelectKeepScreenAwakeMinBattery: (Int) -> Unit,
   onToggleNotificationsEnabled: (Boolean) -> Unit,
   onDismiss: () -> Unit,
+  hostExtensions: HostExtensionsState = HostExtensionsState(),
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val batterySnapshot by rememberDeviceBatterySnapshot()
@@ -280,7 +283,141 @@ fun SettingsDiagnosticsSheet(
         onSelectMinBattery = onSelectKeepScreenAwakeMinBattery,
         onToggleNotificationsEnabled = onToggleNotificationsEnabled,
       )
+      if (hostExtensions.synced) {
+        HostExtensionsCard(hostExtensions = hostExtensions)
+      }
       AboutDiagnosticsCard(snapshot = snapshot)
+    }
+  }
+}
+
+@Composable
+private fun HostExtensionsCard(
+  hostExtensions: HostExtensionsState,
+  modifier: Modifier = Modifier,
+) {
+  val activeCount = hostExtensions.extensions.count { it.isRunning }
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(16.dp))
+      .background(AexDeckColors.SlateBg)
+      .border(1.dp, AexDeckColors.SlateBorder, RoundedCornerShape(16.dp))
+      .padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "HOST EXTENSIONS",
+        style = MaterialTheme.typography.labelSmall,
+        color = AexDeckColors.TextMuted,
+      )
+      if (hostExtensions.extensions.isNotEmpty()) {
+        Text(
+          text = "$activeCount/${hostExtensions.extensions.size} running",
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = UbuntuMonoFontFamily,
+          color = AexDeckColors.TextSecondary,
+        )
+      }
+    }
+
+    if (hostExtensions.extensions.isEmpty()) {
+      Text(
+        text = "No extensions installed on Ubuntu host",
+        style = MaterialTheme.typography.bodySmall,
+        color = AexDeckColors.TextSecondary,
+      )
+    } else {
+      hostExtensions.extensions.forEachIndexed { index, ext ->
+        if (index > 0) {
+          HorizontalDivider(color = AexDeckColors.SlateBorder.copy(alpha = 0.55f))
+        }
+        HostExtensionRow(extension = ext)
+      }
+    }
+  }
+}
+
+@Composable
+private fun HostExtensionRow(
+  extension: HostExtensionInfo,
+) {
+  val (statusLabel, statusColor, isSlate) = when (extension.status) {
+    HostExtensionInfo.STATUS_RUNNING -> Triple("Running", AexDeckColors.EmeraldConnected, false)
+    HostExtensionInfo.STATUS_DISABLED -> Triple("Disabled", AexDeckColors.TextSecondary, true)
+    HostExtensionInfo.STATUS_PENDING_APPROVAL -> Triple("Pending", AexDeckColors.AmberPending, false)
+    else -> Triple("Error", AexDeckColors.RoseError, false)
+  }
+  val pillBg = if (isSlate) AexDeckColors.SlateSurface else statusColor.copy(alpha = 0.14f)
+  val pillBorder = if (isSlate) AexDeckColors.SlateBorder else statusColor.copy(alpha = 0.34f)
+
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Text(
+        text = extension.name.ifBlank { extension.id },
+        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+        color = AexDeckColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      val meta = buildList {
+        if (extension.version.isNotBlank()) add("v${extension.version}")
+        if (extension.id.isNotBlank()) add(extension.id)
+      }.joinToString(" · ")
+      if (meta.isNotEmpty()) {
+        Text(
+          text = meta,
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = UbuntuMonoFontFamily,
+          color = AexDeckColors.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (extension.error.isNotBlank()) {
+        Text(
+          text = extension.error,
+          style = MaterialTheme.typography.bodySmall,
+          color = AexDeckColors.RoseError,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+
+    Row(
+      modifier = Modifier
+        .clip(CircleShape)
+        .background(pillBg)
+        .border(1.dp, pillBorder, CircleShape)
+        .padding(horizontal = 9.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(6.dp)
+          .clip(CircleShape)
+          .background(statusColor),
+      )
+      Text(
+        text = statusLabel,
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = statusColor,
+        maxLines = 1,
+      )
     }
   }
 }

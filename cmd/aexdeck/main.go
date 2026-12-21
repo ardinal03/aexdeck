@@ -144,6 +144,7 @@ const (
 	actionRun cliAction = iota
 	actionVersion
 	actionDoctor
+	actionExt
 	actionHelp
 )
 
@@ -151,16 +152,22 @@ type cliOptions struct {
 	action     cliAction
 	debug      bool
 	background bool
+	extArgs    []string
 }
 
 func parseCLIArgs(args []string) cliOptions {
 	opts := cliOptions{action: actionRun}
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch arg {
 		case "--version", "-version", "-v", "version":
 			opts.action = actionVersion
 		case "doctor", "--doctor":
 			opts.action = actionDoctor
+		case "ext":
+			opts.action = actionExt
+			opts.extArgs = append([]string(nil), args[i+1:]...)
+			return opts
 		case "--help", "-h", "help":
 			opts.action = actionHelp
 		case "--debug", "-debug":
@@ -176,6 +183,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "%s\n\n", buildinfo.Summary())
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  aexdeck [flags]            Start desktop app & tray daemon")
+	fmt.Fprintln(w, "  aexdeck ext <subcommand>   Manage pluggable extensions (list, enable, disable, info)")
 	fmt.Fprintln(w, "  aexdeck doctor             Inspect Ubuntu prerequisites & permissions")
 	fmt.Fprintln(w, "  aexdeck --version          Print version and build metadata")
 	fmt.Fprintln(w, "\nFlags:")
@@ -218,7 +226,10 @@ func run(args []string) int {
 	cfg := config.Load()
 
 	if opts.action == actionDoctor {
-		return runDoctor(os.Stdout, cfg, defaultDoctorDeps())
+		return runDoctor(os.Stdout, cfg, defaultDoctorDeps(cfg))
+	}
+	if opts.action == actionExt {
+		return runExtCommand(os.Stdout, cfg, opts.extArgs)
 	}
 
 	// Check/acquire single-instance lock BEFORE setupLogging so a repeat launch
@@ -258,7 +269,7 @@ func run(args []string) int {
 		"https_port", cfg.HTTPSPort,
 	)
 
-	background, err := service.Start(cfg.DataDir, cfg.HTTPSPort, cfg.MDNSPort, cfg.Development)
+	background, err := service.StartWithConfigDir(cfg.ConfigDir, cfg.DataDir, cfg.HTTPSPort, cfg.MDNSPort, cfg.Development)
 	if err != nil {
 		slog.Error("background service startup failed", "error", err)
 		return 1
@@ -274,7 +285,11 @@ func run(args []string) int {
 	}
 	defer shutdown()
 
-	instance.ReceiveOpen(desktop.OpenCurrent)
+	instance.ReceiveCommands(desktop.OpenCurrent, func() {
+		if extMgr := background.GetExtensionManager(); extMgr != nil {
+			extMgr.Rescan()
+		}
+	})
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -289,6 +304,6 @@ func run(args []string) int {
 	}()
 
 	slog.Info("background services ready", "https_port", cfg.HTTPSPort)
-	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), shutdown, !opts.background)
+	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), background.GetExtensionManager(), shutdown, !opts.background)
 	return 0
 }

@@ -15,6 +15,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.aexdeck.client.domain.model.ConnectionState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.presentation.apps.AppsScreen
 import com.aexdeck.client.presentation.audio.AudioScreen
 import com.aexdeck.client.presentation.dashboard.DashboardScreen
@@ -57,8 +58,25 @@ fun AexDeckNavHost(
 ) {
   val navController = rememberNavController()
   val connectionState by sessionViewModel.connectionState.collectAsStateWithLifecycle()
+  val extensionsState by sessionViewModel.extensionsState.collectAsStateWithLifecycle()
   val reconnectingState by sessionViewModel.reconnectingState.collectAsStateWithLifecycle()
   val backStackEntry by navController.currentBackStackEntryAsState()
+
+  // Auto-pop QuickFocusRoute back to DashboardRoute if the quickfocus extension is disabled on host.
+  LaunchedEffect(extensionsState, backStackEntry) {
+    if (
+      extensionsState.synced &&
+      !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS) &&
+      backStackEntry?.destination?.hasRoute<QuickFocusRoute>() == true
+    ) {
+      if (!navController.popBackStack(DashboardRoute, inclusive = false)) {
+        navController.navigate(DashboardRoute) {
+          popUpTo(0) { inclusive = true }
+          launchSingleTop = true
+        }
+      }
+    }
+  }
 
   // Auto-return to PairingScreen whenever an active session disconnects or errors.
   LaunchedEffect(connectionState, backStackEntry) {

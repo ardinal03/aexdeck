@@ -15,6 +15,7 @@ import com.aexdeck.client.R
 import com.aexdeck.client.data.remote.AexDeckTlsClient
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.DesktopNotification
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.repository.NotificationMirrorRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
 import com.aexdeck.client.service.NotificationMuteActionReceiver
@@ -233,6 +234,8 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
 
   @Volatile
   private var latestPreferences: AppPreferences = AppPreferences()
+  @Volatile
+  private var latestExtensionsState: HostExtensionsState = HostExtensionsState()
   private val preferencesReady = CompletableDeferred<Unit>()
 
   init {
@@ -250,9 +253,19 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
     }
 
     scope.launch {
+      tlsClient.extensionsState.collect { state ->
+        latestExtensionsState = state
+      }
+    }
+
+    scope.launch {
       tlsClient.notificationEvents.collect { incoming ->
         preferencesReady.await()
-        handleIncoming(incoming, latestPreferences)
+        val extState = runCatching { tlsClient.extensionsState.value }.getOrDefault(latestExtensionsState)
+        if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+          return@collect
+        }
+        handleIncoming(incoming, latestPreferences, extState)
       }
     }
   }
@@ -260,7 +273,11 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
   internal fun handleIncoming(
     incoming: DesktopNotification,
     prefs: AppPreferences,
+    extensionsState: HostExtensionsState = latestExtensionsState,
   ): Boolean {
+    if (extensionsState.synced && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+      return false
+    }
     if (!prefs.notificationsEnabled) return false
     if (isAppMuted(incoming.appName, prefs.mutedNotificationApps)) return false
 

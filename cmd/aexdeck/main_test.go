@@ -37,11 +37,58 @@ func TestParseCLIArgs(t *testing.T) {
 	if got := parseCLIArgs([]string{"-background", "--debug"}); got.action != actionRun || !got.background || !got.debug {
 		t.Fatalf("expected background+debug run opts, got %+v", got)
 	}
+	if got := parseCLIArgs([]string{"ext", "enable", "quickfocus"}); got.action != actionExt || len(got.extArgs) != 2 || got.extArgs[0] != "enable" || got.extArgs[1] != "quickfocus" {
+		t.Fatalf("expected actionExt with args, got %+v", got)
+	}
 
 	var usage bytes.Buffer
 	printUsage(&usage)
-	if !strings.Contains(usage.String(), "--background") {
-		t.Fatalf("expected usage to document --background:\n%s", usage.String())
+	if !strings.Contains(usage.String(), "--background") || !strings.Contains(usage.String(), "aexdeck ext") {
+		t.Fatalf("expected usage to document --background and ext:\n%s", usage.String())
+	}
+}
+
+func TestRunDoctorSkipsQuickFocusWhenExtensionNotInstalled(t *testing.T) {
+	deps := doctorDeps{
+		getenv: func(k string) string {
+			if k == "DBUS_SESSION_BUS_ADDRESS" {
+				return "unix:path=/run/user/1000/bus"
+			}
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+		lookPath: func(name string) (string, error) {
+			if name == "gdbus" {
+				t.Fatalf("expected doctor not to probe gdbus when quickfocus extension is not installed")
+			}
+			return "/usr/bin/" + name, nil
+		},
+		runCmd: func(_ context.Context, name string, _ ...string) (string, error) {
+			switch name {
+			case "pactl":
+				return "Server Name: PipeWire\n", nil
+			case "systemctl":
+				return "active\n", nil
+			case "ufw":
+				return "Status: inactive\n", nil
+			default:
+				return "", nil
+			}
+		},
+		readFile:     func(string) ([]byte, error) { return []byte("Experimental=true\n"), nil },
+		glob:         func(string) ([]string, error) { return []string{"/dev/mock"}, nil },
+		openRW:       func(string) error { return nil },
+		hasExtension: func(string) bool { return false },
+	}
+	var buf bytes.Buffer
+	code := runDoctor(&buf, config.Config{HTTPSPort: 8443, DataDir: "/tmp/aexdeck", LogFile: "/tmp/aexdeck/a.log"}, deps)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d:\n%s", code, buf.String())
+	}
+	if strings.Contains(buf.String(), "Quick Focus Bridge") {
+		t.Fatalf("did not expect Quick Focus Bridge check when quickfocus extension is absent:\n%s", buf.String())
 	}
 }
 

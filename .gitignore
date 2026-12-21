@@ -35,6 +35,7 @@ dist/
 bin/
 /bin/
 packaging/root/
+packaging/root-ext-*/
 *.deb
 *.tar.gz
 *.tgz

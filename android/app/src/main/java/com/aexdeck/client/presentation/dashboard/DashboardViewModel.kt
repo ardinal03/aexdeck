@@ -11,6 +11,7 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaState
 import com.aexdeck.client.domain.model.PowerProfile
@@ -126,6 +127,7 @@ class DashboardViewModel @Inject constructor(
       audioState = audioRepository.audioState.value,
       appsCatalog = appsRepository.appsCatalog.value,
       windowsState = windowsRepository.windowsState.value,
+      extensionsState = connectionRepository.extensionsState.value,
       notificationHistory = notificationMirrorRepository.history.value,
       hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
     ),
@@ -269,6 +271,31 @@ class DashboardViewModel @Inject constructor(
     viewModelScope.launch {
       connectionRepository.isLocalNetworkAvailable.collect { available ->
         _uiState.update { it.copy(isLocalNetworkAvailable = available) }
+      }
+    }
+
+    viewModelScope.launch {
+      connectionRepository.extensionsState.collect { extState ->
+        val prevQuickFocusEnabled = _uiState.value.quickFocusEnabled
+        val nextQuickFocusEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+        if (extState.synced && !nextQuickFocusEnabled) {
+          windowsSyncJob?.cancel()
+          windowsSyncJob = null
+        }
+        _uiState.update { current ->
+          current.copy(
+            extensionsState = extState,
+            appWindowsSheetTile = if (nextQuickFocusEnabled) current.appWindowsSheetTile else null,
+          )
+        }
+        if (
+          !prevQuickFocusEnabled &&
+          nextQuickFocusEnabled &&
+          _uiState.value.connectionState is ConnectionState.Connected &&
+          !_uiState.value.windowsState.synced
+        ) {
+          syncWindowsSummary()
+        }
       }
     }
 
@@ -503,6 +530,13 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun syncWindowsSummary() {
+    val extState = connectionRepository.extensionsState.value
+    if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+      return
+    }
+    if (_uiState.value.extensionsState.synced && !_uiState.value.quickFocusEnabled) {
+      return
+    }
     if (windowsSyncJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {

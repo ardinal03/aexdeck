@@ -68,6 +68,8 @@ jobs:
           ./scripts/package.sh
           ./build/aexdeck --version
           DEB_FILE=$(ls dist/aexdeck_*.deb | head -n1)
+          QF_DEB=$(ls dist/aexdeck-ext-quickfocus_*.deb | head -n1)
+          NT_DEB=$(ls dist/aexdeck-ext-notifications_*.deb | head -n1)
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/systemd/user/aexdeck.service"
@@ -80,10 +82,20 @@ jobs:
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-ddcutil.sh"
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-bluez-battery.sh"
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-fan-control.sh"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-quick-focus.sh"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
-          shellcheck -s sh packaging/root/DEBIAN/postinst packaging/root/DEBIAN/prerm packaging/root/DEBIAN/postrm
+          ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "aexdeck-bridge@aexdeck.dev"
+          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/quickfocus/manifest.json"
+          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/quickfocus/aexdeck-ext-quickfocus"
+          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/aexdeck/scripts/setup-quick-focus.sh"
+          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json"
+          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
+          dpkg-deb --contents "$NT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/notifications/manifest.json"
+          dpkg-deb --contents "$NT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/notifications/aexdeck-ext-notifications"
+          shellcheck -s sh \
+            packaging/root/DEBIAN/postinst \
+            packaging/root/DEBIAN/prerm \
+            packaging/root/DEBIAN/postrm \
+            packaging/root-ext-quickfocus/DEBIAN/postinst \
+            packaging/root-ext-notifications/DEBIAN/postinst
 
   android-client:
     name: Android Client (Kotlin + Lint + R8)

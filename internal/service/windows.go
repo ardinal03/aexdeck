@@ -66,11 +66,13 @@ type WindowBackend interface {
 // WindowsController manages live desktop window enumeration, app/monitor enrichment,
 // allowlisted focus execution, and signal-driven windows_state broadcasts.
 type WindowsController struct {
-	backend     WindowBackend
-	appsCtrl    *AppsController
-	displayCtrl *DisplayController
-	development bool
-	onChange    func(transport.WindowsStatePayload)
+	backend       WindowBackend
+	appsCtrl      *AppsController
+	displayCtrl   *DisplayController
+	appResolverFn func(ctx context.Context, appID, wmClass, wmClassInstance string) ResolvedWindowApp
+	monitorSnapFn func(ctx context.Context) []MonitorDescriptor
+	development   bool
+	onChange      func(transport.WindowsStatePayload)
 
 	mu            sync.Mutex
 	cbMu          sync.Mutex
@@ -107,6 +109,20 @@ func quickFocusSetupHint(development bool) string {
 		return "Run ./scripts/setup-quick-focus.sh on Ubuntu, then log out and log back in once to enable Quick Focus."
 	}
 	return "Run /usr/share/aexdeck/scripts/setup-quick-focus.sh on Ubuntu, then log out and log back in once to enable Quick Focus."
+}
+
+// SetAppResolver configures an optional app-metadata resolver (used when running out-of-process).
+func (c *WindowsController) SetAppResolver(fn func(ctx context.Context, appID, wmClass, wmClassInstance string) ResolvedWindowApp) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.appResolverFn = fn
+}
+
+// SetMonitorSnapshotFunc configures an optional monitor snapshot function (used when running out-of-process).
+func (c *WindowsController) SetMonitorSnapshotFunc(fn func(ctx context.Context) []MonitorDescriptor) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.monitorSnapFn = fn
 }
 
 // GetState queries the local window bridge, enriches desktop_id/icon_id/monitor_name,
@@ -201,12 +217,15 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 	}
 
 	var activeMonitors []MonitorDescriptor
+	hasMonitorResolver := c.displayCtrl != nil || c.monitorSnapFn != nil
 	if len(candidates) > 0 {
 		if c.appsCtrl != nil {
 			c.appsCtrl.ensureCatalogLoaded(callCtx)
 		}
 		if c.displayCtrl != nil {
 			activeMonitors = c.displayCtrl.snapshotActiveMonitors(callCtx)
+		} else if c.monitorSnapFn != nil {
+			activeMonitors = c.monitorSnapFn(callCtx)
 		}
 	}
 
@@ -218,6 +237,8 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 		resolvedApp := ResolvedWindowApp{}
 		if c.appsCtrl != nil {
 			resolvedApp = c.appsCtrl.resolveWindowAppFromCache(raw.AppID, raw.WMClass, raw.WMClassInstance)
+		} else if c.appResolverFn != nil {
+			resolvedApp = c.appResolverFn(callCtx, raw.AppID, raw.WMClass, raw.WMClassInstance)
 		}
 
 		appName := sanitizeWindowText(raw.AppName, 80)
@@ -242,7 +263,7 @@ func (c *WindowsController) refreshLocked(ctx context.Context) transport.Windows
 		}
 
 		monitorName := ""
-		if c.displayCtrl != nil {
+		if hasMonitorResolver {
 			monitorName = resolveMonitorNameFromList(activeMonitors, raw.MonitorIndex, raw.MonitorX, raw.MonitorY, raw.MonitorPrimary)
 		} else if raw.MonitorIndex >= 0 {
 			monitorName = fmt.Sprintf("Monitor %d", raw.MonitorIndex+1)

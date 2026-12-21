@@ -19,7 +19,15 @@ const (
 	TypePowerState        = "power_state"
 	TypeNotificationEvent = "notification_event"
 	TypeWindowsState      = "windows_state"
+	TypeExtensionsState   = "extensions_state"
 	TypeDisconnect        = "disconnect"
+)
+
+const (
+	ExtensionStatusRunning         = "running"
+	ExtensionStatusDisabled        = "disabled"
+	ExtensionStatusPendingApproval = "pending_approval"
+	ExtensionStatusError           = "error"
 )
 
 const (
@@ -397,4 +405,18 @@ type WindowsStatePayload struct {
 	WorkspaceCount  int                    `json:"workspace_count"`
 	FocusedWindowID string                 `json:"focused_window_id,omitempty"`
 	Windows         []DesktopWindowPayload `json:"windows"`
+}
+
+type ExtensionInfoPayload struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Status     string   `json:"status"`
+	Actions    []string `json:"actions,omitempty"`
+	StateTypes []string `json:"state_types,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+type ExtensionsStatePayload struct {
+	Extensions []ExtensionInfoPayload `json:"extensions"`
 }

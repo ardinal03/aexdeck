@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,11 +124,19 @@ fun DashboardScreen(
   var showDiagnosticsSheet by remember { mutableStateOf(false) }
   var showNotificationsSheet by remember { mutableStateOf(false) }
 
-  LaunchedEffect(pendingOpenNotifications) {
+  LaunchedEffect(state.notificationsExtensionEnabled) {
+    if (!state.notificationsExtensionEnabled) {
+      showNotificationsSheet = false
+    }
+  }
+
+  LaunchedEffect(pendingOpenNotifications, state.notificationsExtensionEnabled) {
     if (pendingOpenNotifications) {
       viewModel.consumeOpenNotificationHistoryRequest()
-      showNotificationsSheet = true
-      viewModel.markNotificationsRead()
+      if (state.notificationsExtensionEnabled) {
+        showNotificationsSheet = true
+        viewModel.markNotificationsRead()
+      }
     }
   }
 
@@ -211,6 +220,7 @@ fun DashboardScreen(
           "$endpoint · ${it.host.source.uppercase()}"
         } ?: "Local session",
         lastPingMs = state.lastPingMs,
+        showNotificationsButton = state.notificationsExtensionEnabled,
         notificationsEnabled = state.notificationsEnabled,
         hasUnreadNotifications = state.hasUnreadNotifications,
         onOpenPairingManage = {
@@ -324,6 +334,7 @@ fun DashboardScreen(
         keepScreenAwakeMinBatteryPercent = state.keepScreenAwakeMinBatteryPercent,
         notificationsEnabled = state.notificationsEnabled,
         mutedNotificationAppsCount = state.mutedNotificationApps.size,
+        hostExtensions = state.extensionsState,
         onToggleKeepScreenAwake = viewModel::setKeepScreenAwake,
         onSelectKeepScreenAwakeMinBattery = viewModel::setKeepScreenAwakeMinBatteryPercent,
         onToggleNotificationsEnabled = viewModel::setNotificationsEnabled,
@@ -331,7 +342,7 @@ fun DashboardScreen(
       )
     }
 
-    if (showNotificationsSheet) {
+    if (showNotificationsSheet && state.notificationsExtensionEnabled) {
       NotificationHistorySheet(
         notifications = state.notificationHistory,
         notificationsEnabled = state.notificationsEnabled,
@@ -345,7 +356,7 @@ fun DashboardScreen(
     }
 
     val sheetTile = state.appWindowsSheetTile
-    if (sheetTile != null) {
+    if (sheetTile != null && state.quickFocusEnabled) {
       val matchingWindows = state.matchingWindowsForTile(sheetTile)
       AppWindowsPickerBottomSheet(
         tile = sheetTile,
@@ -365,6 +376,7 @@ private fun DashboardUnifiedTopBar(
   hostName: String,
   hostSubtitle: String,
   lastPingMs: Long?,
+  showNotificationsButton: Boolean,
   notificationsEnabled: Boolean,
   hasUnreadNotifications: Boolean,
   onOpenPairingManage: () -> Unit,
@@ -453,46 +465,48 @@ private fun DashboardUnifiedTopBar(
     }
 
     // Compact Notifications Bell Squircle (with unread dot badge)
-    Box(
-      modifier = Modifier
-        .size(36.dp)
-        .clip(RoundedCornerShape(12.dp))
-        .background(AexDeckColors.SlateSurface)
-        .border(
-          width = 1.dp,
-          color = when {
-            !notificationsEnabled -> AexDeckColors.AmberPending.copy(alpha = 0.35f)
-            hasUnreadNotifications -> AexDeckColors.UbuntuCoral.copy(alpha = 0.5f)
-            else -> Color.White.copy(alpha = 0.07f)
+    if (showNotificationsButton) {
+      Box(
+        modifier = Modifier
+          .size(36.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(AexDeckColors.SlateSurface)
+          .border(
+            width = 1.dp,
+            color = when {
+              !notificationsEnabled -> AexDeckColors.AmberPending.copy(alpha = 0.35f)
+              hasUnreadNotifications -> AexDeckColors.UbuntuCoral.copy(alpha = 0.5f)
+              else -> Color.White.copy(alpha = 0.07f)
+            },
+            shape = RoundedCornerShape(12.dp),
+          )
+          .clickable(onClick = onOpenNotifications),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = if (notificationsEnabled) {
+            Icons.Rounded.Notifications
+          } else {
+            Icons.Rounded.NotificationsOff
           },
-          shape = RoundedCornerShape(12.dp),
+          contentDescription = "Ubuntu notifications",
+          tint = when {
+            !notificationsEnabled -> AexDeckColors.AmberPending
+            hasUnreadNotifications -> AexDeckColors.UbuntuCoral
+            else -> AexDeckColors.TextSecondary
+          },
+          modifier = Modifier.size(17.dp),
         )
-        .clickable(onClick = onOpenNotifications),
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(
-        imageVector = if (notificationsEnabled) {
-          Icons.Rounded.Notifications
-        } else {
-          Icons.Rounded.NotificationsOff
-        },
-        contentDescription = "Ubuntu notifications",
-        tint = when {
-          !notificationsEnabled -> AexDeckColors.AmberPending
-          hasUnreadNotifications -> AexDeckColors.UbuntuCoral
-          else -> AexDeckColors.TextSecondary
-        },
-        modifier = Modifier.size(17.dp),
-      )
-      if (hasUnreadNotifications && notificationsEnabled) {
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(top = 6.dp, end = 6.dp)
-            .size(7.dp)
-            .clip(CircleShape)
-            .background(AexDeckColors.UbuntuCoral),
-        )
+        if (hasUnreadNotifications && notificationsEnabled) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(top = 6.dp, end = 6.dp)
+              .size(7.dp)
+              .clip(CircleShape)
+              .background(AexDeckColors.UbuntuCoral),
+          )
+        }
       }
     }
 
@@ -591,16 +605,21 @@ private fun PortraitDashboardContent(
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
 ) {
-  val headerSlots = remember { PortraitDashboardHeaderSlot.entries }
-  val headerItemCount = headerSlots.size
+  val headerSlots = remember(state.quickFocusEnabled) {
+    PortraitDashboardHeaderSlot.entries.filter { slot ->
+      slot != PortraitDashboardHeaderSlot.QUICK_FOCUS || state.quickFocusEnabled
+    }
+  }
+  val currentHeaderItemCount by rememberUpdatedState(headerSlots.size)
+  val currentPinnedCount by rememberUpdatedState(pinnedApps.size)
   val haptics = LocalHapticFeedback.current
   val lazyGridState = rememberLazyGridState()
   val reorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
     val resolved = resolvePortraitPinnedReorderIndices(
       fromGridIndex = from.index,
       toGridIndex = to.index,
-      headerItemCount = headerItemCount,
-      pinnedCount = pinnedApps.size,
+      headerItemCount = currentHeaderItemCount,
+      pinnedCount = currentPinnedCount,
     )
     if (resolved != null) {
       onReorderPinnedApps(resolved.first, resolved.second)
@@ -846,12 +865,14 @@ private fun LandscapeDashboardContent(
         modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 4.dp),
       )
 
-      QuickFocusDashboardPill(
-        windowsState = state.windowsState,
-        appIconBytesById = state.appIconBytesById,
-        onClick = onOpenQuickFocus,
-        modifier = Modifier.padding(start = 6.dp, end = 18.dp),
-      )
+      if (state.quickFocusEnabled) {
+        QuickFocusDashboardPill(
+          windowsState = state.windowsState,
+          appIconBytesById = state.appIconBytesById,
+          onClick = onOpenQuickFocus,
+          modifier = Modifier.padding(start = 6.dp, end = 18.dp),
+        )
+      }
 
       PinnedAppsHeader(
         pinnedCount = pinnedApps.size,

@@ -341,6 +341,28 @@
       }
     ]
   },
+  "extensions_state": {
+    "type": "extensions_state",
+    "payload": {
+      "extensions": [
+        {
+          "id": "quickfocus",
+          "name": "Quick Focus",
+          "version": "2.2.0",
+          "status": "running",
+          "actions": ["windows_get", "window_focus"],
+          "state_types": ["windows_state"]
+        },
+        {
+          "id": "notifications",
+          "name": "Notification Mirroring",
+          "version": "2.2.0",
+          "status": "disabled",
+          "state_types": ["notification_event"]
+        }
+      ]
+    }
+  },
   "disconnect": {
     "type": "disconnect",
     "payload": {

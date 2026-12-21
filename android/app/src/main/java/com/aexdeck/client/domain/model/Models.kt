@@ -797,3 +797,43 @@ data class WindowsState(
       .distinctBy { it.first }
       .sortedBy { it.first }
 }
+
+data class HostExtensionInfo(
+  val id: String,
+  val name: String,
+  val version: String,
+  val status: String,
+  val actions: List<String> = emptyList(),
+  val stateTypes: List<String> = emptyList(),
+  val error: String = "",
+) {
+  val isRunning: Boolean
+    get() = status == STATUS_RUNNING
+
+  companion object {
+    const val STATUS_RUNNING = "running"
+    const val STATUS_DISABLED = "disabled"
+    const val STATUS_PENDING_APPROVAL = "pending_approval"
+    const val STATUS_ERROR = "error"
+  }
+}
+
+data class HostExtensionsState(
+  val synced: Boolean = false,
+  val extensions: List<HostExtensionInfo> = emptyList(),
+) {
+  /**
+   * Legacy compatibility: when connected to an older host that never sends `extensions_state`
+   * (`synced == false`), all built-in legacy surfaces remain enabled. Once `extensions_state`
+   * is received (`synced == true`), an extension is enabled strictly when reported `running`.
+   */
+  fun isExtensionEnabled(id: String): Boolean {
+    if (!synced) return true
+    return extensions.any { it.id == id && it.isRunning }
+  }
+
+  companion object {
+    const val EXTENSION_QUICK_FOCUS = "quickfocus"
+    const val EXTENSION_NOTIFICATIONS = "notifications"
+  }
+}

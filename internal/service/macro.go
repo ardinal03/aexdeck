@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"aexdeck/internal/extmanager"
 )
 
 func executeMacroWithVolume(action, macroID string, params json.RawMessage, volumeCtrl *VolumeController) (string, error) {
@@ -103,15 +106,16 @@ type windowFocusParams struct {
 }
 
 type macroControllers struct {
-	volume  *VolumeController
-	media   *MediaController
-	display *DisplayController
-	battery *BatteryController
-	apps    *AppsController
-	audio   *AudioController
-	web     *WebController
-	power   *PowerController
-	windows *WindowsController
+	volume      *VolumeController
+	media       *MediaController
+	display     *DisplayController
+	battery     *BatteryController
+	apps        *AppsController
+	audio       *AudioController
+	web         *WebController
+	power       *PowerController
+	windows     *WindowsController
+	extDispatch func(ctx context.Context, action, macroID string, params json.RawMessage) (string, error)
 }
 
 func executeMacroWithControllers(
@@ -796,6 +800,13 @@ func executeMacroWithServices(
 
 	case "windows_get":
 		if windowsCtrl == nil {
+			if ctrls.extDispatch != nil {
+				out, err := ctrls.extDispatch(ctx, "windows_get", macroID, params)
+				if errors.Is(err, extmanager.ErrActionNotFound) {
+					return "", fmt.Errorf("quickfocus extension is not installed")
+				}
+				return out, err
+			}
 			return "", fmt.Errorf("windows controller unavailable")
 		}
 		state := windowsCtrl.GetState(ctx)
@@ -807,6 +818,13 @@ func executeMacroWithServices(
 
 	case "window_focus":
 		if windowsCtrl == nil {
+			if ctrls.extDispatch != nil {
+				out, err := ctrls.extDispatch(ctx, "window_focus", macroID, params)
+				if errors.Is(err, extmanager.ErrActionNotFound) {
+					return "", fmt.Errorf("quickfocus extension is not installed")
+				}
+				return out, err
+			}
 			return "", fmt.Errorf("windows controller unavailable")
 		}
 		var req windowFocusParams
@@ -827,6 +845,12 @@ func executeMacroWithServices(
 		return string(data), nil
 
 	default:
+		if ctrls.extDispatch != nil {
+			out, err := ctrls.extDispatch(ctx, strings.TrimSpace(action), macroID, params)
+			if !errors.Is(err, extmanager.ErrActionNotFound) {
+				return out, err
+			}
+		}
 		return "", fmt.Errorf("macro action %q is not allowlisted", action)
 	}
 }

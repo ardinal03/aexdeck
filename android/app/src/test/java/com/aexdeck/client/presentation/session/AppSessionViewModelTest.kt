@@ -8,6 +8,7 @@ import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DiscoveredHost
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.SavedHost
 import com.aexdeck.client.domain.repository.AppsRepository
@@ -98,6 +99,7 @@ class AppSessionViewModelTest {
     discoveryRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.extensionsState } returns MutableStateFlow(HostExtensionsState())
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { connectionRepo.localNetworkChanges } returns networkChangesFlow
     every { connectionRepo.lastDisconnectReason } returns MutableStateFlow<String?>(null)

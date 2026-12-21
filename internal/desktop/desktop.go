@@ -67,6 +67,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -77,26 +79,32 @@ import (
 	"github.com/gotk3/gotk3/gtk"
 
 	"aexdeck/internal/connmanager"
+	"aexdeck/internal/extmanager"
 	"aexdeck/internal/identity"
+	"aexdeck/internal/transport"
 )
 
 type Desktop struct {
-	window        *gtk.Window
-	statusLabel   *gtk.Label
-	feedbackLabel *gtk.Label
-	connectBtn    *gtk.Button
-	listStore     *gtk.ListStore
-	treeView      *gtk.TreeView
-	trayMenu      *gtk.Menu
-	connMgr       *connmanager.Manager
-	identityStore *identity.Store
-	onQuit        func()
-	once          sync.Once
-	quitting      atomic.Bool
-	ctx           context.Context
-	cancel        context.CancelFunc
-	connectMu     sync.Mutex
-	connectingID  string
+	window           *gtk.Window
+	statusLabel      *gtk.Label
+	feedbackLabel    *gtk.Label
+	connectBtn       *gtk.Button
+	listStore        *gtk.ListStore
+	treeView         *gtk.TreeView
+	extListStore     *gtk.ListStore
+	extTreeView      *gtk.TreeView
+	extFeedbackLabel *gtk.Label
+	trayMenu         *gtk.Menu
+	connMgr          *connmanager.Manager
+	identityStore    *identity.Store
+	extMgr           *extmanager.Manager
+	onQuit           func()
+	once             sync.Once
+	quitting         atomic.Bool
+	ctx              context.Context
+	cancel           context.CancelFunc
+	connectMu        sync.Mutex
+	connectingID     string
 }
 
 var (
@@ -152,7 +160,7 @@ func QuitCurrent() bool {
 	return true
 }
 
-func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func(), openOnStart bool) {
+func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, extMgr *extmanager.Manager, onQuit func(), openOnStart bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -164,6 +172,7 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 	d := &Desktop{
 		connMgr:       connMgr,
 		identityStore: identityStore,
+		extMgr:        extMgr,
 		onQuit:        onQuit,
 		ctx:           ctx,
 		cancel:        cancel,
@@ -180,6 +189,7 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 	}
 	d.createTray(runtimeName)
 	d.RefreshDevices()
+	d.RefreshExtensions()
 
 	d.window.Connect("delete-event", func() bool {
 		if !d.quitting.Load() && d.window != nil {
@@ -253,19 +263,20 @@ func (d *Desktop) createWindow() error {
 	statusFrame.Add(statusBox)
 	mainBox.PackStart(statusFrame, false, false, 0)
 
-	// Known Devices Section
-	devicesFrame, err := gtk.FrameNew("Known & Trusted Devices")
+	notebook, err := gtk.NotebookNew()
 	if err != nil {
-		return fmt.Errorf("devices frame init: %w", err)
+		return fmt.Errorf("notebook init: %w", err)
 	}
+
+	// Tab 1: Known & Trusted Devices
 	devicesBox, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 8)
 	if err != nil {
 		return fmt.Errorf("devices box init: %w", err)
 	}
 	devicesBox.SetMarginStart(10)
 	devicesBox.SetMarginEnd(10)
-	devicesBox.SetMarginTop(8)
-	devicesBox.SetMarginBottom(8)
+	devicesBox.SetMarginTop(10)
+	devicesBox.SetMarginBottom(10)
 
 	// ListStore columns: Name (string), ShortID (string), Status (string), Transport (string), FullID (string)
 	store, err := gtk.ListStoreNew(glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING)
@@ -338,9 +349,115 @@ func (d *Desktop) createWindow() error {
 	d.feedbackLabel.SetLineWrap(true)
 	devicesBox.PackStart(d.feedbackLabel, false, false, 0)
 
-	devicesFrame.Add(devicesBox)
-	mainBox.PackStart(devicesFrame, true, true, 0)
+	devTabLabel, err := gtk.LabelNew("Devices")
+	if err != nil {
+		return fmt.Errorf("devices tab label init: %w", err)
+	}
+	notebook.AppendPage(devicesBox, devTabLabel)
+
+	// Tab 2: Pluggable Extensions
+	extBox, err := d.createExtensionsTab()
+	if err != nil {
+		return err
+	}
+	extTabLabel, err := gtk.LabelNew("Extensions")
+	if err != nil {
+		return fmt.Errorf("extensions tab label init: %w", err)
+	}
+	notebook.AppendPage(extBox, extTabLabel)
+
+	mainBox.PackStart(notebook, true, true, 0)
 	return nil
+}
+
+func (d *Desktop) createExtensionsTab() (*gtk.Box, error) {
+	extBox, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 8)
+	if err != nil {
+		return nil, fmt.Errorf("extensions box init: %w", err)
+	}
+	extBox.SetMarginStart(10)
+	extBox.SetMarginEnd(10)
+	extBox.SetMarginTop(10)
+	extBox.SetMarginBottom(10)
+
+	// ListStore columns: Name, ID, Version, Source, Status, Error
+	store, err := gtk.ListStoreNew(glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING)
+	if err != nil {
+		return nil, fmt.Errorf("ext list store init: %w", err)
+	}
+	d.extListStore = store
+
+	tv, err := gtk.TreeViewNewWithModel(store)
+	if err != nil {
+		return nil, fmt.Errorf("ext tree view init: %w", err)
+	}
+	d.extTreeView = tv
+	titles := []string{"Extension", "ID", "Version", "Source", "Status"}
+	for i, title := range titles {
+		renderer, rErr := gtk.CellRendererTextNew()
+		if rErr != nil {
+			return nil, fmt.Errorf("ext cell renderer init: %w", rErr)
+		}
+		col, cErr := gtk.TreeViewColumnNewWithAttribute(title, renderer, "text", i)
+		if cErr != nil {
+			return nil, fmt.Errorf("ext column %q init: %w", title, cErr)
+		}
+		col.SetResizable(true)
+		tv.AppendColumn(col)
+	}
+
+	scroll, err := gtk.ScrolledWindowNew(nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("ext scroll init: %w", err)
+	}
+	scroll.SetPolicy(gtk.POLICY_AUTOMATIC, gtk.POLICY_AUTOMATIC)
+	scroll.Add(tv)
+	extBox.PackStart(scroll, true, true, 0)
+
+	btnBox, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	if err != nil {
+		return nil, fmt.Errorf("ext button box init: %w", err)
+	}
+	rescanBtn, err := gtk.ButtonNewWithLabel("Rescan")
+	if err != nil {
+		return nil, fmt.Errorf("rescan button init: %w", err)
+	}
+	rescanBtn.Connect("clicked", d.onRescanExtensions)
+
+	openFolderBtn, err := gtk.ButtonNewWithLabel("Open Folder")
+	if err != nil {
+		return nil, fmt.Errorf("open folder button init: %w", err)
+	}
+	openFolderBtn.Connect("clicked", d.onOpenExtensionsFolder)
+
+	enableBtn, err := gtk.ButtonNewWithLabel("Enable")
+	if err != nil {
+		return nil, fmt.Errorf("enable ext button init: %w", err)
+	}
+	enableBtn.Connect("clicked", d.onEnableExtensionSelected)
+
+	disableBtn, err := gtk.ButtonNewWithLabel("Disable")
+	if err != nil {
+		return nil, fmt.Errorf("disable ext button init: %w", err)
+	}
+	disableBtn.Connect("clicked", d.onDisableExtensionSelected)
+
+	btnBox.PackStart(rescanBtn, false, false, 0)
+	btnBox.PackStart(openFolderBtn, false, false, 0)
+	btnBox.PackEnd(disableBtn, false, false, 0)
+	btnBox.PackEnd(enableBtn, false, false, 0)
+	extBox.PackStart(btnBox, false, false, 0)
+
+	fb, err := gtk.LabelNew("")
+	if err != nil {
+		return nil, fmt.Errorf("ext feedback label init: %w", err)
+	}
+	fb.SetXAlign(0)
+	fb.SetLineWrap(true)
+	d.extFeedbackLabel = fb
+	extBox.PackStart(fb, false, false, 0)
+
+	return extBox, nil
 }
 
 func (d *Desktop) setupColumns(tv *gtk.TreeView) error {
@@ -648,4 +765,160 @@ func RefreshCurrent() {
 	if d := getCurrent(); d != nil && !d.quitting.Load() {
 		d.RefreshDevices()
 	}
+}
+
+// RefreshExtensionsCurrent schedules a GTK thread-safe refresh of the Extensions tab.
+func RefreshExtensionsCurrent() {
+	if d := getCurrent(); d != nil && !d.quitting.Load() {
+		d.RefreshExtensions()
+	}
+}
+
+func formatExtStatus(status, errMsg string) string {
+	switch status {
+	case transport.ExtensionStatusRunning:
+		return "Running"
+	case transport.ExtensionStatusDisabled:
+		return "Disabled"
+	case transport.ExtensionStatusPendingApproval:
+		return "Pending Approval"
+	case transport.ExtensionStatusError:
+		if errMsg != "" {
+			return "Error: " + sanitizeDisplayName(errMsg)
+		}
+		return "Error"
+	default:
+		return status
+	}
+}
+
+func (d *Desktop) RefreshExtensions() {
+	if d.quitting.Load() || d.extListStore == nil {
+		return
+	}
+	glib.IdleAdd(func() bool {
+		if d.quitting.Load() || d.extListStore == nil {
+			return false
+		}
+		d.extListStore.Clear()
+		if d.extMgr == nil {
+			return false
+		}
+		for _, ext := range d.extMgr.List() {
+			iter := d.extListStore.Append()
+			_ = d.extListStore.SetValue(iter, 0, sanitizeDisplayName(ext.Name))
+			_ = d.extListStore.SetValue(iter, 1, ext.ID)
+			_ = d.extListStore.SetValue(iter, 2, ext.Version)
+			_ = d.extListStore.SetValue(iter, 3, ext.Source)
+			_ = d.extListStore.SetValue(iter, 4, formatExtStatus(ext.Status, ext.Error))
+			_ = d.extListStore.SetValue(iter, 5, ext.Error)
+		}
+		return false
+	})
+}
+
+func (d *Desktop) getSelectedExtensionID() string {
+	if d.quitting.Load() || d.extTreeView == nil || d.extListStore == nil {
+		return ""
+	}
+	sel, err := d.extTreeView.GetSelection()
+	if err != nil {
+		return ""
+	}
+	_, iter, ok := sel.GetSelected()
+	if !ok {
+		return ""
+	}
+	val, err := d.extListStore.GetValue(iter, 1)
+	if err != nil {
+		return ""
+	}
+	id, err := val.GetString()
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+func (d *Desktop) setExtFeedback(msg string) {
+	if d.quitting.Load() || d.extFeedbackLabel == nil {
+		return
+	}
+	glib.IdleAdd(func() bool {
+		if d.quitting.Load() || d.extFeedbackLabel == nil {
+			return false
+		}
+		d.extFeedbackLabel.SetText(msg)
+		return false
+	})
+}
+
+func (d *Desktop) onRescanExtensions() {
+	if d.quitting.Load() || d.extMgr == nil {
+		return
+	}
+	d.setExtFeedback("Rescanning extensions...")
+	go func() {
+		d.extMgr.Rescan()
+		d.setExtFeedback("Extensions rescanned.")
+		d.RefreshExtensions()
+	}()
+}
+
+func (d *Desktop) onEnableExtensionSelected() {
+	if d.quitting.Load() || d.extMgr == nil {
+		return
+	}
+	id := d.getSelectedExtensionID()
+	if id == "" {
+		d.setExtFeedback("Select an extension to enable.")
+		return
+	}
+	d.setExtFeedback(fmt.Sprintf("Enabling %s...", id))
+	go func() {
+		if err := d.extMgr.Enable(id); err != nil {
+			d.setExtFeedback(fmt.Sprintf("Enable failed: %v", err))
+		} else {
+			d.setExtFeedback(fmt.Sprintf("Enabled %s.", id))
+		}
+		d.RefreshExtensions()
+	}()
+}
+
+func (d *Desktop) onDisableExtensionSelected() {
+	if d.quitting.Load() || d.extMgr == nil {
+		return
+	}
+	id := d.getSelectedExtensionID()
+	if id == "" {
+		d.setExtFeedback("Select an extension to disable.")
+		return
+	}
+	d.setExtFeedback(fmt.Sprintf("Disabling %s...", id))
+	go func() {
+		if err := d.extMgr.Disable(id); err != nil {
+			d.setExtFeedback(fmt.Sprintf("Disable failed: %v", err))
+		} else {
+			d.setExtFeedback(fmt.Sprintf("Disabled %s.", id))
+		}
+		d.RefreshExtensions()
+	}()
+}
+
+func (d *Desktop) onOpenExtensionsFolder() {
+	if d.quitting.Load() || d.extMgr == nil {
+		return
+	}
+	userDir := d.extMgr.UserDir()
+	if userDir == "" {
+		return
+	}
+	_ = os.MkdirAll(userDir, 0700)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(ctx, "gio", "open", "--", userDir).Run(); err != nil { //nolint:gosec // G204: local user extensions directory, discrete argv with --
+			d.setExtFeedback(fmt.Sprintf("Open folder failed: %v", err))
+		}
+	}()
 }

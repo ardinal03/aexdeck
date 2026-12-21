@@ -4,6 +4,8 @@ import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.data.remote.AexDeckTlsClient
 import com.aexdeck.client.domain.model.AppPreferences
 import com.aexdeck.client.domain.model.DesktopNotification
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.repository.PreferencesRepository
 import com.aexdeck.client.presentation.power.formatNetworkSpeed
 import com.aexdeck.client.presentation.power.formatResourceBytes
@@ -12,6 +14,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +27,7 @@ class NotificationMirrorManagerTest {
   private lateinit var tlsClient: AexDeckTlsClient
   private lateinit var prefsRepo: PreferencesRepository
   private lateinit var poster: DesktopNotificationPoster
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var repo: NotificationMirrorRepositoryImpl
 
   @Before
@@ -31,7 +35,9 @@ class NotificationMirrorManagerTest {
     tlsClient = mockk(relaxed = true)
     prefsRepo = mockk(relaxed = true)
     poster = mockk(relaxed = true)
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     every { tlsClient.notificationEvents } returns MutableSharedFlow()
+    every { tlsClient.extensionsState } returns extensionsFlow
     every { prefsRepo.preferences } returns emptyFlow()
     repo = NotificationMirrorRepositoryImpl(tlsClient, prefsRepo, poster)
   }
@@ -177,5 +183,36 @@ class NotificationMirrorManagerTest {
     assertTrue(first != null && first.id.isNotBlank())
     assertTrue(second != null && second.id.isNotBlank())
     assertFalse(first!!.id == second!!.id)
+  }
+
+  @Test
+  fun suppressesNotificationWhenNotificationsExtensionDisabledOnHost() {
+    val prefs = AppPreferences(notificationsEnabled = true)
+    val notif = DesktopNotification(id = "n-ext", appName = "Slack", summary = "Hello")
+
+    val disabledState = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    assertFalse(repo.handleIncoming(notif, prefs, disabledState))
+    assertTrue(repo.history.value.isEmpty())
+    verify(exactly = 0) { poster.post(any()) }
+
+    val absentState = HostExtensionsState(synced = true, extensions = emptyList())
+    assertFalse(repo.handleIncoming(notif, prefs, absentState))
+    assertTrue(repo.history.value.isEmpty())
+    verify(exactly = 0) { poster.post(any()) }
+
+    val runningState = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "running"),
+      ),
+    )
+    assertTrue(repo.handleIncoming(notif, prefs, runningState))
+    assertEquals(1, repo.history.value.size)
+    verify(exactly = 1) { poster.post(notif) }
   }
 }
