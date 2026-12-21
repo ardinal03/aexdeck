@@ -140,24 +140,32 @@ func NewManager(cfg Config) (*Manager, error) {
 }
 
 func createPrivateSocketDir(configDir string, development bool) (string, error) {
+	// Linux sockaddr_un.sun_path is limited to 108 bytes (107 chars + NUL).
+	// Reserve room for "/<subdir>-<10-digits>/<max-32-char-id>-<seq>.sock" (~64 chars),
+	// falling back to os.TempDir() (e.g. /tmp) whenever configDir/XDG_RUNTIME_DIR is too long.
+	const maxSocketBaseDirLen = 36
+
 	uid := os.Getuid()
-	subdir := "aexdeck-ext"
+	subdir := "aex-ext"
 	if development {
-		subdir = "aexdeck-dev-ext"
+		subdir = "aexd-ext"
 	}
 	base := configDir
-	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" && filepath.IsAbs(rt) {
+	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" && filepath.IsAbs(rt) && len(rt) <= maxSocketBaseDirLen {
 		if info, err := os.Lstat(rt); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 { //nolint:gosec // G703: local user session runtime dir verified for uid & 0700
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == uid && info.Mode().Perm()&0o077 == 0 {
 				base = rt
 			}
 		}
 	}
-	dir, err := os.MkdirTemp(base, subdir+"-*") //nolint:gosec // G703: base is validated private runtime/config dir
+	if len(base) > maxSocketBaseDirLen {
+		base = os.TempDir()
+	}
+	dir, err := os.MkdirTemp(base, subdir+"-*") //nolint:gosec // G703: base is validated private runtime/config/temp dir
 	if err != nil {
 		return "", fmt.Errorf("create ext socket dir: %w", err)
 	}
-	_ = os.Chmod(dir, 0700) //nolint:gosec // G703: dir created by os.MkdirTemp inside private runtime/config dir
+	_ = os.Chmod(dir, 0700) //nolint:gosec // G703: dir created by os.MkdirTemp with private 0700 permissions
 	return dir, nil
 }
 

@@ -58,19 +58,35 @@ func (h *testExtHandler) Close() {}
 
 func writeTestExtension(t *testing.T, rootDir string, m extsdk.Manifest, binaryContent string) string {
 	t.Helper()
+	if err := os.MkdirAll(rootDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rootDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	extDir := filepath.Join(rootDir, m.ID)
 	if err := os.MkdirAll(extDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(extDir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(extDir, "manifest.json"), raw, 0644); err != nil {
+	manifestPath := filepath.Join(extDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(manifestPath, 0644); err != nil {
 		t.Fatal(err)
 	}
 	binPath := filepath.Join(extDir, m.Entrypoint)
 	if err := os.WriteFile(binPath, []byte(binaryContent), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(binPath, 0755); err != nil {
 		t.Fatal(err)
 	}
 	return binPath
