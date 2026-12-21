@@ -1,0 +1,19 @@
+{
+  "api_version": 1,
+  "id": "quickfocus",
+  "name": "Quick Focus",
+  "description": "List and focus open GNOME desktop windows from Android",
+  "version": "2.1.0",
+  "entrypoint": "aexdeck-ext-quickfocus",
+  "actions": [
+    "windows_get",
+    "window_focus"
+  ],
+  "state_types": [
+    "windows_state"
+  ],
+  "host_services": [
+    "apps.resolve_window_app"
+  ],
+  "doctor_hint": "Requires GNOME Shell extension aexdeck-bridge@aexdeck.dev"
+}

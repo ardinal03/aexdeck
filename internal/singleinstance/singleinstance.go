@@ -14,6 +14,7 @@ import (
 
 const (
 	messageOpen               = "OPEN"
+	messageReloadExtensions   = "RELOAD_EXTENSIONS"
 	openDialTimeout           = 1 * time.Second
 	openWriteTimeout          = 1 * time.Second
 	openReadTimeout           = 2 * time.Second
@@ -96,20 +97,33 @@ func IsRunning(configDir, runtimeName string) bool {
 	return true
 }
 
-func TryOpen(configDir, runtimeName string) bool {
+func sendCommand(configDir, runtimeName, msg string) bool {
 	conn, err := net.DialTimeout("unix", socketPath(configDir, runtimeName), openDialTimeout)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
 	_ = conn.SetWriteDeadline(time.Now().Add(openWriteTimeout))
-	if err := json.NewEncoder(conn).Encode(messageOpen); err != nil {
+	if err := json.NewEncoder(conn).Encode(msg); err != nil {
 		return false
 	}
 	return true
 }
 
+func TryOpen(configDir, runtimeName string) bool {
+	return sendCommand(configDir, runtimeName, messageOpen)
+}
+
+// TryReloadExtensions signals an already-running daemon to rescan and reconcile extensions.
+func TryReloadExtensions(configDir, runtimeName string) bool {
+	return sendCommand(configDir, runtimeName, messageReloadExtensions)
+}
+
 func (i *Instance) ReceiveOpen(onOpen func()) {
+	i.ReceiveCommands(onOpen, nil)
+}
+
+func (i *Instance) ReceiveCommands(onOpen func(), onReloadExtensions func()) {
 	sem := make(chan struct{}, maxConcurrentOpenHandlers)
 	go func() {
 		for {
@@ -126,8 +140,18 @@ func (i *Instance) ReceiveOpen(onOpen func()) {
 					}()
 					_ = c.SetReadDeadline(time.Now().Add(openReadTimeout))
 					var message string
-					if json.NewDecoder(io.LimitReader(c, maxOpenMessageBytes)).Decode(&message) == nil && message == messageOpen {
-						onOpen()
+					if json.NewDecoder(io.LimitReader(c, maxOpenMessageBytes)).Decode(&message) != nil {
+						return
+					}
+					switch message {
+					case messageOpen:
+						if onOpen != nil {
+							onOpen()
+						}
+					case messageReloadExtensions:
+						if onReloadExtensions != nil {
+							onReloadExtensions()
+						}
 					}
 				}(conn)
 			default:

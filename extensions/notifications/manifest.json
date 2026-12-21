@@ -1,0 +1,11 @@
+{
+  "api_version": 1,
+  "id": "notifications",
+  "name": "Notification Mirroring",
+  "description": "Mirror Ubuntu desktop notifications to Android in real time",
+  "version": "2.1.0",
+  "entrypoint": "aexdeck-ext-notifications",
+  "state_types": [
+    "notification_event"
+  ]
+}

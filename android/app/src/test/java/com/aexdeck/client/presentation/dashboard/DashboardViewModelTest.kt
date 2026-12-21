@@ -17,6 +17,8 @@ import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
 import com.aexdeck.client.domain.model.FanState
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaArtwork
@@ -99,6 +101,7 @@ class DashboardViewModelTest {
   private val testDispatcher = StandardTestDispatcher()
 
   private lateinit var connectionStateFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var networkFlow: MutableStateFlow<Boolean>
   private lateinit var volumeFlow: MutableStateFlow<VolumeState>
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
@@ -130,6 +133,7 @@ class DashboardViewModelTest {
     Dispatchers.setMain(testDispatcher)
     val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
     connectionStateFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     networkFlow = MutableStateFlow(true)
     volumeFlow = MutableStateFlow(VolumeState(volume = 60, muted = false, available = true, lastNonZeroVolume = 60, synced = true))
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
@@ -162,6 +166,7 @@ class DashboardViewModelTest {
     windowsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionStateFlow
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { macroRepo.volumeState } returns volumeFlow
     every { macroRepo.observeMacroTiles() } returns tilesFlow
@@ -1533,5 +1538,85 @@ class DashboardViewModelTest {
     )
     advanceUntilIdle()
     coVerify(exactly = 0) { appsRepo.getAppIcon("icon-code-offline") }
+  }
+
+  @Test
+  fun extensionsStateSkipsWindowsSyncWhenQuickFocusDisabledAndSyncsWhenEnabled() = runTest(testDispatcher) {
+    windowsFlow.value = WindowsState(available = false, synced = false)
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val codeTile = MacroTile(
+      id = "app:code.desktop",
+      title = "VS Code",
+      subtitle = "Pinned",
+      action = "app_launch",
+      iconKey = "app_dev",
+      position = 2,
+      enabled = true,
+      desktopId = "code.desktop",
+    )
+    tilesFlow.value = listOf(codeTile)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.quickFocusEnabled)
+    assertFalse(vm.uiState.value.notificationsExtensionEnabled)
+    coVerify(exactly = 0) { windowsRepo.getWindows() }
+
+    // Even if cached windows exist, pinned app click must treat as standard app_launch when quickfocus disabled.
+    val w1 = DesktopWindow(id = "101", title = "Project A", appName = "VS Code", desktopId = "code.desktop", focused = false)
+    windowsFlow.value = WindowsState(available = true, windows = listOf(w1), synced = false)
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.matchingWindowsForTile(codeTile).isEmpty())
+    vm.onPinnedAppClick(codeTile)
+    advanceUntilIdle()
+    coVerify(exactly = 1) { appsRepo.launchApp("code.desktop") }
+    coVerify(exactly = 0) { windowsRepo.focusWindow(any()) }
+
+    // Enabling quickfocus & notifications dynamically updates flags and triggers windows sync.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "running"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.quickFocusEnabled)
+    assertTrue(vm.uiState.value.notificationsExtensionEnabled)
+    coVerify(exactly = 1) { windowsRepo.getWindows() }
+  }
+
+  @Test
+  fun extensionsStateCancelsInFlightWindowsSyncWhenQuickFocusDisabled() = runTest(testDispatcher) {
+    windowsFlow.value = WindowsState(available = false, synced = false)
+    var completed = false
+    coEvery { windowsRepo.getWindows() } coAnswers {
+      delay(300)
+      completed = true
+      MacroResult(success = false, error = "not allowlisted")
+    }
+
+    val vm = createViewModel()
+    advanceTimeBy(50)
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.quickFocusEnabled)
+    assertFalse(completed)
   }
 }

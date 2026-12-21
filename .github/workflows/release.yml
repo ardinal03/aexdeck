@@ -85,7 +85,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: host-deb
-          path: dist/aexdeck_*.deb
+          path: dist/aexdeck*.deb
 
   build-android:
     name: Build Android Release APK

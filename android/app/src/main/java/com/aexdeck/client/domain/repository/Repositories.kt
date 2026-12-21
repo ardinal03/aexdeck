@@ -11,6 +11,7 @@ import com.aexdeck.client.domain.model.DeviceIdentity
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaArtwork
@@ -35,6 +36,7 @@ interface DiscoveryRepository {
 
 interface ConnectionRepository {
   val connectionState: StateFlow<ConnectionState>
+  val extensionsState: StateFlow<HostExtensionsState>
   val isLocalNetworkAvailable: StateFlow<Boolean>
   val localNetworkChanges: StateFlow<Long>
   val lastDisconnectReason: StateFlow<String?>

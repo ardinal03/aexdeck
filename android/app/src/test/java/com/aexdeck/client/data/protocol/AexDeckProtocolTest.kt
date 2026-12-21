@@ -1,6 +1,8 @@
 package com.aexdeck.client.data.protocol
 
 import com.aexdeck.client.data.crypto.Ed25519Crypto
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -688,5 +690,90 @@ class AexDeckProtocolTest {
     // Still accepted under default post-auth 10 MiB cap.
     val postAuthDecoded = FrameCodec.readFrame(ByteArrayInputStream(wire))
     assertEquals(oversizedPayload.size, postAuthDecoded.size)
+  }
+
+  @Test
+  fun extensionsStateParserNormalizesNullDeduplicatesIdsAndBoundsFields() {
+    val nullPayload = AexDeckProtocol.parseExtensionsState(null)
+    assertTrue(nullPayload.synced)
+    assertTrue(nullPayload.extensions.isEmpty())
+
+    val nullList = AexDeckProtocol.parseExtensionsStateJson("""{"extensions":null}""")
+    assertTrue(nullList.synced)
+    assertTrue(nullList.extensions.isEmpty())
+
+    val longId = "x".repeat(100)
+    val longName = "N".repeat(120)
+    val longVersion = "9".repeat(50)
+    val longError = "E".repeat(300)
+    val extraItems = (1..40).joinToString(",") { idx ->
+      """{"id":"ext-$idx","name":"Ext $idx","version":"1.0.0","status":"running"}"""
+    }
+    val raw = """
+      {
+        "extensions": [
+          {"id":"   ","name":"Blank ID","status":"running"},
+          {"id":"quickfocus","name":"$longName","version":"$longVersion","status":"RUNNING","actions":null,"state_types":null},
+          {"id":" quickfocus ","name":"Duplicate QuickFocus","version":"0.1.0","status":"disabled"},
+          {"id":"$longId","name":"","version":"1.0","status":"pending_approval","error":"$longError"},
+          {"id":"${longId}tail","name":"Collides After 64 Cap","status":"error"},
+          {"id":"broken","name":"Broken","status":"unknown_state","error":"boom"},
+          {"id":"idle","name":"Idle","status":"unknown_state"},
+          $extraItems
+        ]
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseExtensionsStateJson(raw)
+    assertTrue(parsed.synced)
+    assertEquals(32, parsed.extensions.size)
+
+    val first = parsed.extensions[0]
+    assertEquals("quickfocus", first.id)
+    assertEquals(80, first.name.length)
+    assertEquals(32, first.version.length)
+    assertEquals("running", first.status)
+    assertTrue(first.actions.isEmpty())
+    assertTrue(first.stateTypes.isEmpty())
+
+    val second = parsed.extensions[1]
+    assertEquals(64, second.id.length)
+    assertEquals(second.id, second.name)
+    assertEquals("pending_approval", second.status)
+    assertEquals(240, second.error.length)
+
+    val broken = parsed.extensions[2]
+    assertEquals("broken", broken.id)
+    assertEquals("error", broken.status)
+
+    val idle = parsed.extensions[3]
+    assertEquals("idle", idle.id)
+    assertEquals("disabled", idle.status)
+  }
+
+  @Test
+  fun hostExtensionsStateLegacyCompatibilityAndGating() {
+    val legacyUnsynced = HostExtensionsState(synced = false, extensions = emptyList())
+    assertTrue(legacyUnsynced.isExtensionEnabled("quickfocus"))
+    assertTrue(legacyUnsynced.isExtensionEnabled("notifications"))
+
+    val syncedEmpty = HostExtensionsState(synced = true, extensions = emptyList())
+    assertFalse(syncedEmpty.isExtensionEnabled("quickfocus"))
+    assertFalse(syncedEmpty.isExtensionEnabled("notifications"))
+
+    val syncedMixed = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "notifications", name = "Notifications", version = "2.2.0", status = "disabled"),
+        HostExtensionInfo(id = "pending-ext", name = "Pending", version = "1.0.0", status = "pending_approval"),
+        HostExtensionInfo(id = "err-ext", name = "Err", version = "1.0.0", status = "error"),
+      ),
+    )
+    assertTrue(syncedMixed.isExtensionEnabled("quickfocus"))
+    assertFalse(syncedMixed.isExtensionEnabled("notifications"))
+    assertFalse(syncedMixed.isExtensionEnabled("pending-ext"))
+    assertFalse(syncedMixed.isExtensionEnabled("err-ext"))
+    assertFalse(syncedMixed.isExtensionEnabled("missing-ext"))
   }
 }

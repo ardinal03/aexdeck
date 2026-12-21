@@ -27,6 +27,7 @@ import (
 	"aexdeck/internal/connmanager"
 	"aexdeck/internal/desktop"
 	"aexdeck/internal/discovery"
+	"aexdeck/internal/extmanager"
 	"aexdeck/internal/identity"
 	"aexdeck/internal/transport"
 	"aexdeck/internal/transport/ip"
@@ -44,10 +45,9 @@ type Background struct {
 	batteryCtrl  *BatteryController
 	appsCtrl     *AppsController
 	audioCtrl    *AudioController
-	webCtrl      *WebController
+	webCtrl         *WebController
 	powerCtrl       *PowerController
-	windowsCtrl     *WindowsController
-	notifCtrl       *NotificationController
+	extMgr          *extmanager.Manager
 	connectNotifier *HostConnectionNotifier
 	closers         []io.Closer
 	cancelBg        context.CancelFunc
@@ -227,6 +227,10 @@ func localCertIPs() []net.IP {
 }
 
 func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, error) {
+	return StartWithConfigDir(dir, dir, httpsPort, mdnsPort, development)
+}
+
+func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, development bool) (*Background, error) {
 	b := &Background{}
 
 	// 1. Initialize Host Identity & Store
@@ -294,29 +298,47 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		}
 	})
 	b.powerCtrl.SetResourcesBackend(NewProcSystemResourcesBackend())
-	windowsBackend := NewDBusWindowBackend()
-	b.windowsCtrl = NewWindowsController(windowsBackend, b.appsCtrl, b.displayCtrl, development, func(state transport.WindowsStatePayload) {
-		if b.connManager != nil {
-			b.connManager.BroadcastMessage(transport.TypeWindowsState, state)
-		}
-	})
-	b.notifCtrl = NewNotificationController(
-		NewDBusNotificationMonitor(),
-		NewGSettingsDNDChecker(),
-		func(ev transport.NotificationEventPayload) {
-			if b.connManager != nil {
-				log.Printf(
-					"Forwarding desktop notification: app=%q replaces_id=%d urgency=%s",
-					truncateForLog(ev.AppName, 48),
-					ev.ReplacesID,
-					ev.Urgency,
-				)
-				b.connManager.BroadcastMessage(transport.TypeNotificationEvent, ev)
+	b.connectNotifier = NewHostConnectionNotifier()
+	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
+
+	extMgr, err := extmanager.NewManager(extmanager.Config{
+		ConfigDir:   configDir,
+		DataDir:     dir,
+		Development: development,
+		OnStatePush: func(deviceID, stateType string, payload json.RawMessage) {
+			if b.connManager == nil {
+				return
+			}
+			if deviceID != "" {
+				_ = b.connManager.SendMessage(deviceID, stateType, payload)
+			} else {
+				b.connManager.BroadcastMessage(stateType, payload)
 			}
 		},
-	)
-	b.connectNotifier = NewHostConnectionNotifier()
-	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend, windowsBackend}
+		OnExtensionsChange: func(state transport.ExtensionsStatePayload) {
+			if b.connManager != nil {
+				b.connManager.BroadcastMessage(transport.TypeExtensionsState, state)
+			}
+			desktop.RefreshExtensionsCurrent()
+		},
+	})
+	if err != nil {
+		cancelBg()
+		return nil, fmt.Errorf("failed to init extension manager: %w", err)
+	}
+	extMgr.RegisterHostService("apps.resolve_window_app", func(ctx context.Context, params json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			AppID           string `json:"app_id"`
+			WMClass         string `json:"wm_class"`
+			WMClassInstance string `json:"wm_class_instance"`
+		}
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		resolved := b.appsCtrl.ResolveWindowApp(ctx, req.AppID, req.WMClass, req.WMClassInstance)
+		return json.Marshal(resolved)
+	})
+	b.extMgr = extMgr
 
 	// 3. Initialize Connection Manager
 	callbacks := connmanager.Callbacks{
@@ -385,10 +407,10 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 				_ = b.connManager.SendMessage(deviceID, transport.TypePowerState, state)
 			}(sess.DeviceID)
 			go func(deviceID string) {
-				syncCtx, cancel := context.WithTimeout(bgCtx, windowsCmdTimeout)
-				defer cancel()
-				state := b.windowsCtrl.GetState(syncCtx)
-				_ = b.connManager.SendMessage(deviceID, transport.TypeWindowsState, state)
+				if b.extMgr != nil {
+					_ = b.connManager.SendMessage(deviceID, transport.TypeExtensionsState, b.extMgr.StatePayload())
+					b.extMgr.SyncDevice(deviceID)
+				}
 			}(sess.DeviceID)
 		},
 		OnSessionEnd: func(deviceID string) {
@@ -398,15 +420,15 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%q, macroID=%q", shortID(deviceID, 8), truncateForLog(cmd.Action, 64), truncateForLog(cmd.MacroID, 64))
 			output, err := executeMacroWithServices(cmd.Action, cmd.MacroID, cmd.Params, macroControllers{
-				volume:  b.volumeCtrl,
-				media:   b.mediaCtrl,
-				display: b.displayCtrl,
-				battery: b.batteryCtrl,
-				apps:    b.appsCtrl,
-				audio:   b.audioCtrl,
-				web:     b.webCtrl,
-				power:   b.powerCtrl,
-				windows: b.windowsCtrl,
+				volume:      b.volumeCtrl,
+				media:       b.mediaCtrl,
+				display:     b.displayCtrl,
+				battery:     b.batteryCtrl,
+				apps:        b.appsCtrl,
+				audio:       b.audioCtrl,
+				web:         b.webCtrl,
+				power:       b.powerCtrl,
+				extDispatch: b.extMgr.DispatchAction,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil
@@ -423,8 +445,7 @@ func Start(dir string, httpsPort, mdnsPort int, development bool) (*Background, 
 	b.batteryCtrl.StartWatcher(bgCtx)
 	b.audioCtrl.StartWatcher(bgCtx)
 	b.powerCtrl.StartWatcher(bgCtx)
-	b.windowsCtrl.StartWatcher(bgCtx)
-	b.notifCtrl.StartWatcher(bgCtx)
+	b.extMgr.Start()
 
 	// 4. Add Transports
 	// IP Transport (Wi-Fi / LAN)
@@ -515,7 +536,14 @@ func (b *Background) GetStore() *identity.Store {
 	return b.store
 }
 
+func (b *Background) GetExtensionManager() *extmanager.Manager {
+	return b.extMgr
+}
+
 func (b *Background) Shutdown() {
+	if b.extMgr != nil {
+		b.extMgr.Close()
+	}
 	if b.cancelBg != nil {
 		b.cancelBg()
 	}

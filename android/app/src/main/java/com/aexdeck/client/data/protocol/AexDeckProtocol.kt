@@ -1,5 +1,7 @@
 package com.aexdeck.client.data.protocol
 
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import java.net.URI
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.SerialName
@@ -36,6 +38,7 @@ object AexDeckProtocol {
   const val TYPE_POWER_STATE = "power_state"
   const val TYPE_NOTIFICATION_EVENT = "notification_event"
   const val TYPE_WINDOWS_STATE = "windows_state"
+  const val TYPE_EXTENSIONS_STATE = "extensions_state"
   const val TYPE_DISCONNECT = "disconnect"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
@@ -344,6 +347,22 @@ object AexDeckProtocol {
     @SerialName("workspace_count") val workspaceCount: Int = 1,
     @SerialName("focused_window_id") val focusedWindowId: String = "",
     val windows: List<DesktopWindowDto> = emptyList(),
+  )
+
+  @Serializable
+  data class ExtensionInfoDto(
+    val id: String = "",
+    val name: String = "",
+    val version: String = "",
+    val status: String = "",
+    val actions: List<String> = emptyList(),
+    @SerialName("state_types") val stateTypes: List<String> = emptyList(),
+    val error: String = "",
+  )
+
+  @Serializable
+  data class ExtensionsStateDto(
+    val extensions: List<ExtensionInfoDto> = emptyList(),
   )
 
   @Serializable
@@ -983,6 +1002,89 @@ object AexDeckProtocol {
     val el = json.parseToJsonElement(raw)
     parseWindowsState(el)
   }.getOrNull()
+
+  fun parseExtensionsState(payload: JsonElement?): HostExtensionsState {
+    if (payload == null || payload !is JsonObject) {
+      return HostExtensionsState(synced = true, extensions = emptyList())
+    }
+    val normalizedExtensions = when (val rawList = payload["extensions"]) {
+      is JsonNull -> JsonArray(emptyList())
+      is JsonArray -> JsonArray(
+        rawList.map { elem ->
+          if (elem !is JsonObject) {
+            elem
+          } else {
+            val patched = elem.toMutableMap()
+            if (patched["actions"] is JsonNull) {
+              patched["actions"] = JsonArray(emptyList())
+            }
+            if (patched["state_types"] is JsonNull) {
+              patched["state_types"] = JsonArray(emptyList())
+            }
+            JsonObject(patched)
+          }
+        },
+      )
+      else -> rawList
+    }
+    val normalized = if (normalizedExtensions != null) {
+      JsonObject(payload + ("extensions" to normalizedExtensions))
+    } else {
+      payload
+    }
+    val raw = runCatching {
+      json.decodeFromJsonElement(ExtensionsStateDto.serializer(), normalized)
+    }.getOrNull() ?: return HostExtensionsState(synced = true, extensions = emptyList())
+
+    val bounded = raw.extensions
+      .asSequence()
+      .mapNotNull { ext ->
+        val cleanId = ext.id.trim().take(64)
+        if (cleanId.isEmpty()) return@mapNotNull null
+        val cleanError = ext.error.trim().take(240)
+        val normalizedStatus = when (ext.status.trim().lowercase()) {
+          HostExtensionInfo.STATUS_RUNNING -> HostExtensionInfo.STATUS_RUNNING
+          HostExtensionInfo.STATUS_DISABLED -> HostExtensionInfo.STATUS_DISABLED
+          HostExtensionInfo.STATUS_PENDING_APPROVAL -> HostExtensionInfo.STATUS_PENDING_APPROVAL
+          HostExtensionInfo.STATUS_ERROR -> HostExtensionInfo.STATUS_ERROR
+          else -> if (cleanError.isNotEmpty()) HostExtensionInfo.STATUS_ERROR else HostExtensionInfo.STATUS_DISABLED
+        }
+        HostExtensionInfo(
+          id = cleanId,
+          name = ext.name.trim().ifBlank { cleanId }.take(80),
+          version = ext.version.trim().take(32),
+          status = normalizedStatus,
+          actions = ext.actions
+            .asSequence()
+            .map { it.trim().take(64) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(32)
+            .toList(),
+          stateTypes = ext.stateTypes
+            .asSequence()
+            .map { it.trim().take(64) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(16)
+            .toList(),
+          error = cleanError,
+        )
+      }
+      .distinctBy { it.id }
+      .take(32)
+      .toList()
+
+    return HostExtensionsState(
+      synced = true,
+      extensions = bounded,
+    )
+  }
+
+  fun parseExtensionsStateJson(raw: String): HostExtensionsState = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseExtensionsState(el)
+  }.getOrDefault(HostExtensionsState(synced = true, extensions = emptyList()))
 
   fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {
     val el = json.parseToJsonElement(raw)

@@ -168,6 +168,27 @@ class ProtocolContractTest {
     assertTrue(web.chromeAvailable)
     assertEquals("Default", web.profiles.single().profileDir)
 
+    val extEnv = AexDeckProtocol.decodeEnvelope(fixtures.getValue("extensions_state").toString().toByteArray())
+    assertEquals(AexDeckProtocol.TYPE_EXTENSIONS_STATE, extEnv.type)
+    val extState = AexDeckProtocol.parseExtensionsState(extEnv.payload)
+    assertTrue(extState.synced)
+    assertEquals(2, extState.extensions.size)
+    val quickFocus = extState.extensions[0]
+    assertEquals("quickfocus", quickFocus.id)
+    assertEquals("Quick Focus", quickFocus.name)
+    assertEquals("2.2.0", quickFocus.version)
+    assertEquals("running", quickFocus.status)
+    assertTrue(quickFocus.isRunning)
+    assertEquals(listOf("windows_get", "window_focus"), quickFocus.actions)
+    assertEquals(listOf("windows_state"), quickFocus.stateTypes)
+    val notifications = extState.extensions[1]
+    assertEquals("notifications", notifications.id)
+    assertEquals("disabled", notifications.status)
+    assertFalse(notifications.isRunning)
+    assertEquals(listOf("notification_event"), notifications.stateTypes)
+    assertTrue(extState.isExtensionEnabled("quickfocus"))
+    assertFalse(extState.isExtensionEnabled("notifications"))
+
     val discEnv = AexDeckProtocol.decodeEnvelope(fixtures.getValue("disconnect").toString().toByteArray())!!
     assertEquals(AexDeckProtocol.TYPE_DISCONNECT, discEnv.type)
     val disc = AexDeckProtocol.parseDisconnectPayload(discEnv.payload)!!

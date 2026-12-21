@@ -7,6 +7,7 @@ import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopNotification
 import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DisplayState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.KeepScreenAwakePolicy
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaState
@@ -38,6 +39,7 @@ data class DashboardUiState(
   val audioState: AudioState = AudioState(),
   val appsCatalog: AppsCatalogState = AppsCatalogState(),
   val windowsState: WindowsState = WindowsState(),
+  val extensionsState: HostExtensionsState = HostExtensionsState(),
   val appWindowsSheetTile: MacroTile? = null,
   val selectedBatteryDeviceId: String? = null,
   val isRefreshingBattery: Boolean = false,
@@ -63,9 +65,19 @@ data class DashboardUiState(
   val isLockScreenExecuting: Boolean
     get() = executingTileId == DashboardViewModel.LOCK_SCREEN_TILE_ID
 
+  val quickFocusEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+
+  /**
+   * Host-side extension gate for Notification Mirroring (distinct from the local user
+   * preference [notificationsEnabled] toggle in Settings).
+   */
+  val notificationsExtensionEnabled: Boolean
+    get() = extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)
+
   fun matchingWindowsForTile(tile: MacroTile): List<DesktopWindow> {
     val desktopId = tile.desktopId.trim()
-    if (desktopId.isEmpty() || !windowsState.available) return emptyList()
+    if (!quickFocusEnabled || desktopId.isEmpty() || !windowsState.available) return emptyList()
     return windowsState.windows.filter { it.desktopId.equals(desktopId, ignoreCase = true) }
   }
 
@@ -92,6 +104,7 @@ data class DashboardUiState(
       audioState == other.audioState &&
       appsCatalog == other.appsCatalog &&
       windowsState == other.windowsState &&
+      extensionsState == other.extensionsState &&
       appWindowsSheetTile == other.appWindowsSheetTile &&
       selectedBatteryDeviceId == other.selectedBatteryDeviceId &&
       isRefreshingBattery == other.isRefreshingBattery &&
@@ -130,6 +143,7 @@ data class DashboardUiState(
     result = 31 * result + audioState.hashCode()
     result = 31 * result + appsCatalog.hashCode()
     result = 31 * result + windowsState.hashCode()
+    result = 31 * result + extensionsState.hashCode()
     result = 31 * result + (appWindowsSheetTile?.hashCode() ?: 0)
     result = 31 * result + (selectedBatteryDeviceId?.hashCode() ?: 0)
     result = 31 * result + isRefreshingBattery.hashCode()

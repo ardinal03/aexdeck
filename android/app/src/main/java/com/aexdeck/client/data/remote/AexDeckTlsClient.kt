@@ -25,6 +25,7 @@ import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
 import com.aexdeck.client.domain.model.FanReading
 import com.aexdeck.client.domain.model.FanState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MediaPlaybackStatus
 import com.aexdeck.client.domain.model.MediaPlayerSummary
@@ -117,6 +118,9 @@ class AexDeckTlsClient internal constructor(
 
   private val _windowsState = MutableStateFlow(WindowsState())
   val windowsState: StateFlow<WindowsState> = _windowsState.asStateFlow()
+
+  private val _extensionsState = MutableStateFlow(HostExtensionsState())
+  val extensionsState: StateFlow<HostExtensionsState> = _extensionsState.asStateFlow()
 
   private val _notificationEvents = MutableSharedFlow<DesktopNotification>(extraBufferCapacity = 32)
   val notificationEvents: SharedFlow<DesktopNotification> = _notificationEvents.asSharedFlow()
@@ -405,6 +409,7 @@ class AexDeckTlsClient internal constructor(
         _audioState.value = AudioState()
         _powerState.value = PowerState()
         _windowsState.value = WindowsState()
+        _extensionsState.value = HostExtensionsState()
         _state.value = ConnectionState.Connected(
           host = host,
           hostId = resp.hostId,
@@ -476,6 +481,9 @@ class AexDeckTlsClient internal constructor(
             AexDeckProtocol.TYPE_WINDOWS_STATE -> {
               AexDeckProtocol.parseWindowsState(env.payload)?.let(::publishWindowsDto)
             }
+            AexDeckProtocol.TYPE_EXTENSIONS_STATE -> {
+              _extensionsState.value = AexDeckProtocol.parseExtensionsState(env.payload)
+            }
             AexDeckProtocol.TYPE_NOTIFICATION_EVENT -> {
               AexDeckProtocol.parseNotificationEvent(env.payload)?.let(::publishNotificationDto)
             }
@@ -499,6 +507,7 @@ class AexDeckTlsClient internal constructor(
             pendingPong = null
             macroToFail = pendingMacro
             pendingMacro = null
+            _extensionsState.value = HostExtensionsState()
             if (_state.value is ConnectionState.Connected) {
               _state.value = ConnectionState.Disconnected
             }
@@ -1109,6 +1118,7 @@ class AexDeckTlsClient internal constructor(
         pendingMacro = null
         jobToCancel = readerJob
         readerJob = null
+        _extensionsState.value = HostExtensionsState()
         if (updateStateOnClose && _state.value is ConnectionState.Connected) {
           _state.value = ConnectionState.Disconnected
         }
@@ -1126,6 +1136,7 @@ class AexDeckTlsClient internal constructor(
         pendingMacro = null
         jobToCancel = readerJob
         readerJob = null
+        _extensionsState.value = HostExtensionsState()
         if (updateStateOnClose) {
           _state.value = ConnectionState.Disconnected
         }

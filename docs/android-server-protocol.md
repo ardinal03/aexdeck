@@ -18,7 +18,7 @@
 
 `{"type":"<type>","payload":{...}}`
 
-Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `notification_event`, `windows_state`, `disconnect`.
+Types: `handshake_req`, `handshake_resp`, `challenge_req`, `challenge_resp`, `ping`, `pong`, `macro_cmd`, `macro_resp`, `volume_state`, `media_state`, `display_state`, `battery_state`, `audio_state`, `power_state`, `notification_event`, `windows_state`, `extensions_state`, `disconnect`.
 
 **Cross-Stack Contract Verification:** All wire envelope and payload schemas below are locked by shared golden fixtures in `testdata/protocol_golden/fixtures.json`, verified in CI by both Go (`internal/transport/contract_test.go`) and Android (`ProtocolContractTest.kt`).
 
@@ -336,3 +336,27 @@ Unanswered `pending_approval` requests expire after **2m** (host sends `status: 
     ]
   }
   ```
+- **`extensions_state` (Host → Client push):**
+  Sent on session start and whenever an out-of-process host extension is installed, enabled, disabled, rescanned, or enters an error state:
+  ```json
+  {
+    "extensions": [
+      {
+        "id": "quickfocus",
+        "name": "Quick Focus",
+        "version": "2.2.0",
+        "status": "running",
+        "actions": ["windows_get", "window_focus"],
+        "state_types": ["windows_state"]
+      },
+      {
+        "id": "notifications",
+        "name": "Notification Mirroring",
+        "version": "2.2.0",
+        "status": "disabled",
+        "state_types": ["notification_event"]
+      }
+    ]
+  }
+  ```
+  `status` is one of `"running"`, `"disabled"`, `"pending_approval"`, or `"error"` (with optional `error` string). Backward compatibility: Android clients connecting to an older host that never sends `extensions_state` keep all legacy feature surfaces visible; once `extensions_state` is received, Android dynamically shows only Core features plus extensions reporting `status == "running"`.

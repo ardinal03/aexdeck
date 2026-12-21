@@ -1,0 +1,36 @@
+# Pluggable Extensions Architecture Plan (AEXDeck)
+
+> **Status:** `In Progress — Phase A (Foundation + Pilot Extensions)`  
+> **Target:** Ubuntu 24.04–26.04 LTS+ (`Go 1.26 + GTK3`) + Android Client (`com.aexdeck.client`)
+
+---
+
+## 1. Core vs. Pluggable Extensions Split
+
+### Core (`aexdeck` — bundled, zero extra hardware/GNOME setup)
+- **Platform:** Ed25519 Host Identity, mDNS/UDP Discovery, TLS 1.2+ Connection Manager, Pairing & Trust, GTK3 Tray + Window (`Devices` & `Extensions` tabs), Extension Host Supervisor & IPC Router (`internal/extmanager/`), Extension SDK (`internal/extsdk/`), CLI (`aexdeck`, `doctor`, `ext`).
+- **Bundled Core Features:**
+  1. `apps` — App Launcher & Macro Deck Pinning
+  2. `audio` — Master Volume & Audio Studio (Output/Mic routing, Mic control, Per-App Mixer)
+  3. `media` — MPRIS2 Media Player & Artwork
+  4. `lock_screen` — Lock Screen
+
+### 6 Pluggable Out-of-Process Extensions (`aexdeck-ext-<id>`)
+1. **`quickfocus`** *(Phase A pilot)* — Window Switcher + `aexdeck-bridge@aexdeck.dev` GNOME Shell extension + `setup-quick-focus.sh`
+2. **`notifications`** *(Phase A pilot)* — Desktop Notification Mirroring
+3. **`display`** *(Phase B)* — Display Brightness (Mutter / DDC-CI / Gamma) & Night Light + `60-aexdeck-i2c.rules` + `aexdeck-i2c.conf` + `setup-ddcutil.sh`
+4. **`power`** *(Phase B)* — Power Profiles, Thermal/Fan Boost & System Resources + `60-aexdeck-fan.rules` + `setup-fan-control.sh`
+5. **`battery`** *(Phase B)* — Battery & Peripherals (UPower, BlueZ, Galaxy Buds) + `setup-bluez-battery.sh`
+6. **`web`** *(Phase B)* — Web Links & Chrome Profiles
+
+---
+
+## 2. Security & Runtime Contract
+
+- **Directories:**
+  - Production: System `/usr/lib/aexdeck/extensions/<id>/` (root-owned, `mode & 0022 == 0`, auto-enabled unless explicitly disabled) and User `~/.local/share/aexdeck/extensions/<id>/` (user-owned, `mode & 0022 == 0`, disabled / `pending_approval` until explicitly enabled with binary SHA-256 recorded).
+  - Development (`AEXDECK_DEV=1`): System `./build/extensions/<id>/` (override `AEXDECK_EXT_DIR`) and User `~/.local/share/aexdeck-dev/extensions/<id>/`.
+- **Manifest (`manifest.json`):** Regular non-symlink file (`<= 64 KiB`), `api_version: 1`, strict `id`, relative `entrypoint` contained inside extension dir after symlink evaluation, declared `actions[]`, `state_types[]`, and optional `host_services[]`.
+- **Action/State isolation:** Extensions cannot shadow reserved Core actions or another extension's actions/state types. Core routes `macro_cmd` and forwards `state_push` strictly against the extension's validated manifest.
+- **IPC:** Core-supervised child process over a `0600` Unix domain socket inside a `0700` runtime directory, authenticated with a per-spawn 256-bit random hex token (`AEXDECK_EXT_TOKEN`), 4-byte length-prefixed JSON-RPC, bounded crash backoff (`1s -> 2s -> 5s -> 15s`, max 5 crashes in 2m -> `error`), and graceful `shutdown` -> `SIGTERM` -> `SIGKILL`.
+- **Wire Protocol (`aexdeck-1`):** Adds `extensions_state` host push (zero changes to canonical Ed25519 signing strings or existing feature DTOs). Android keeps legacy compatibility when connected to older hosts that do not emit `extensions_state`, and dynamically hides uninstalled/disabled extensions once `extensions_state` is received.

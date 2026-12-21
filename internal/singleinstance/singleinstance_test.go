@@ -197,3 +197,33 @@ func TestSingleInstanceLockSymlinkRejected(t *testing.T) {
 		t.Fatalf("expected Acquire to reject symlink lock path via O_NOFOLLOW")
 	}
 }
+
+func TestSingleInstanceReloadExtensionsCommand(t *testing.T) {
+	tmpDir := t.TempDir()
+	runtimeName := "test-aexdeck-reload"
+
+	inst, err := Acquire(tmpDir, runtimeName)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	defer inst.Close()
+
+	var opened atomic.Int32
+	reloadedCh := make(chan struct{}, 1)
+	inst.ReceiveCommands(
+		func() { opened.Add(1) },
+		func() { reloadedCh <- struct{}{} },
+	)
+
+	if !TryReloadExtensions(tmpDir, runtimeName) {
+		t.Fatalf("expected TryReloadExtensions to succeed")
+	}
+	select {
+	case <-reloadedCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for reload callback")
+	}
+	if opened.Load() != 0 {
+		t.Fatalf("TryReloadExtensions must not trigger onOpen")
+	}
+}
