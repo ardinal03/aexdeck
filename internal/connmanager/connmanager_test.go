@@ -221,10 +221,17 @@ func TestPairingAndTrustedReconnect(t *testing.T) {
 		t.Fatalf("expected status approved on reconnect, got %s", finalResp.Status)
 	}
 
-	// Verify session is active
-	sessions := mgr.ListActiveSessions()
-	if len(sessions) != 1 || sessions[0].DeviceID != clientID {
-		t.Fatalf("expected 1 active session for client %s", clientID)
+	// Verify session is active (server calls registerSession immediately after writing StatusApproved).
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sessions := mgr.ListActiveSessions()
+		if len(sessions) == 1 && sessions[0].DeviceID == clientID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected 1 active session for client %s, got %+v", clientID, sessions)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	_ = clientConn2.Close()
