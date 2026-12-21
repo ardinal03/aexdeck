@@ -2197,7 +2197,9 @@ private fun CompactPinnedAppTile(
     else -> Color.White.copy(alpha = 0.06f)
   }
   val hasLiveBadge = tile.isPinnedExtension && !liveBadgeText.isNullOrBlank()
-  val useCustomExtIcon = tile.isPinnedExtension && tile.iconId.startsWith("ext-")
+  val useCustomExtIcon = tile.isPinnedExtension &&
+    tile.iconId.startsWith("ext-") &&
+    (tile.iconKey.isBlank() || tile.iconKey == "extension")
   val resolvedIcon = if (tile.isPinnedExtension) {
     extensionIconFor(tile.iconKey)
   } else {

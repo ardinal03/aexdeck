@@ -1112,9 +1112,10 @@ func (d *Desktop) onInstallBundleClicked() {
 }
 
 func (d *Desktop) onOpenCatalogClicked() {
-	if d.quitting.Load() || d.extMgr == nil || d.extActionBusy.Load() {
+	if d.quitting.Load() || d.extMgr == nil || !d.extActionBusy.CompareAndSwap(false, true) {
 		return
 	}
+	d.setExtButtonsSensitive(false)
 	d.setExtFeedback("Fetching official extension catalog...")
 	parentCtx := d.ctx
 	if parentCtx == nil {
@@ -1126,10 +1127,14 @@ func (d *Desktop) onOpenCatalogClicked() {
 		defer cancel()
 		idx, err := client.FetchCatalog(ctx)
 		if err != nil {
+			d.extActionBusy.Store(false)
+			d.setExtButtonsSensitive(true)
 			d.setExtFeedback(extsdk.SanitizeText(fmt.Sprintf("Catalog fetch failed: %v", err), 180))
 			return
 		}
 		glib.IdleAdd(func() bool {
+			d.extActionBusy.Store(false)
+			d.setExtButtonsSensitive(true)
 			if d.quitting.Load() {
 				return false
 			}
@@ -1137,6 +1142,7 @@ func (d *Desktop) onOpenCatalogClicked() {
 				d.setExtFeedback("Official catalog has no downloadable bundles yet. Use 'Install .aexext...' for local bundles.")
 				return false
 			}
+			d.setExtFeedback("")
 			d.showCatalogDialogOnGTKThread(client, idx.Extensions)
 			return false
 		})
@@ -1273,7 +1279,7 @@ func (d *Desktop) onRemoveExtensionSelected() {
 		}
 		d.runExtActionAsync(fmt.Sprintf("Removing %s...", id), func() string {
 			if err := d.extMgr.UninstallUser(id); err != nil {
-				return fmt.Sprintf("Remove failed: %v", err)
+				return extsdk.SanitizeText(fmt.Sprintf("Remove failed: %v", err), 180)
 			}
 			return fmt.Sprintf("Removed %s.", id)
 		})

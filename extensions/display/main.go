@@ -104,6 +104,7 @@ func (h *displayHandler) HandleAction(ctx context.Context, action, _ string, par
 		if err != nil {
 			return "", err
 		}
+		h.pushVars("", state)
 		data, err := json.Marshal(state)
 		return string(data), err
 

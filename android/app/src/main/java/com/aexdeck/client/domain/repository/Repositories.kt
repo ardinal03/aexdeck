@@ -75,6 +75,7 @@ interface MacroRepository {
   suspend fun unpinTileById(id: String)
   suspend fun getExtensionIcon(iconId: String): ByteArray?
   fun getCachedExtensionIconSync(iconId: String): ByteArray?
+  fun clearExtensionIconCache() = Unit
   suspend fun syncPinnedAppMetadata(apps: List<DesktopApp>)
   suspend fun sendMacro(macroId: String, action: String, params: JsonElement? = null): MacroResult
   suspend fun refreshVolume(): MacroResult

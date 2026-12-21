@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"aexdeck/internal/extsdk"
 	"aexdeck/internal/transport"
@@ -370,6 +371,31 @@ func (m *Manager) rescanLocked() {
 		m.startExtension(me)
 	}
 	m.notifyExtensionsChanged()
+}
+
+func (m *Manager) stopUserExtensionLocked(id string) {
+	var sh stopHandle
+	m.mu.Lock()
+	if me, ok := m.exts[id]; ok && me.disc.Source == SourceUser {
+		me.generation++
+		me.enabled = false
+		if me.cancel != nil || me.doneCh != nil {
+			sh = stopHandle{cancel: me.cancel, doneCh: me.doneCh}
+		}
+		me.cancel = nil
+		me.doneCh = nil
+		me.fc = nil
+	}
+	m.mu.Unlock()
+	if sh.cancel != nil {
+		sh.cancel()
+	}
+	if sh.doneCh != nil {
+		select {
+		case <-sh.doneCh:
+		case <-time.After(extShutdownGrace + extKillGrace + time.Second):
+		}
+	}
 }
 
 // Enable enables (and approves binary + manifest digest for user-dir) an extension and starts it immediately.
@@ -1307,8 +1333,10 @@ func validateTileActionParams(schema []extsdk.ParamFieldDef, raw json.RawMessage
 			if !ok {
 				return fmt.Errorf("parameter %q must be a string", field.Key)
 			}
-			if strings.ContainsRune(s, '\x00') {
-				return fmt.Errorf("parameter %q contains invalid control character", field.Key)
+			for _, r := range s {
+				if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+					return fmt.Errorf("parameter %q contains invalid control character", field.Key)
+				}
 			}
 			maxLen := field.MaxLength
 			if maxLen <= 0 {

@@ -114,6 +114,7 @@ func (h *powerHandler) HandleAction(ctx context.Context, action, _ string, param
 		if err != nil {
 			return "", err
 		}
+		h.pushVars("", state)
 		data, err := json.Marshal(state)
 		return string(data), err
 
@@ -139,6 +140,7 @@ func (h *powerHandler) HandleAction(ctx context.Context, action, _ string, param
 		if err != nil {
 			return "", err
 		}
+		h.pushVars("", state)
 		data, err := json.Marshal(state)
 		return string(data), err
 

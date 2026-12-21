@@ -41,6 +41,10 @@ type InstallResult struct {
 // InstallBundleFromFile validates and extracts a .aexext (tar.gz) archive into userDir.
 // Installed or upgraded bundles always require explicit user approval (pending_approval).
 func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, development bool) (InstallResult, error) {
+	return installBundleFromFile(userDir, bundlePath, "", prefs, development)
+}
+
+func installBundleFromFile(userDir, bundlePath, expectedID string, prefs *PrefStore, development bool) (InstallResult, error) {
 	if strings.TrimSpace(userDir) == "" {
 		return InstallResult{}, errors.New("user extensions directory is empty")
 	}
@@ -69,7 +73,7 @@ func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, develop
 	}
 
 	hasher := sha256.New()
-	limitedReader := io.LimitReader(bf, maxBundleCompressedBytes+1)
+	limitedReader := &io.LimitedReader{R: bf, N: maxBundleCompressedBytes + 1}
 	tee := io.TeeReader(limitedReader, hasher)
 
 	gzr, err := gzip.NewReader(tee)
@@ -120,7 +124,7 @@ func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, develop
 			if err := os.MkdirAll(dest, 0755); err != nil {
 				return InstallResult{}, fmt.Errorf("mkdir %s: %w", rel, err)
 			}
-			if err := os.Chmod(dest, 0755); err != nil {
+			if err := chmodTreeDirs0755(extractDir, dest); err != nil {
 				return InstallResult{}, err
 			}
 		case tar.TypeReg:
@@ -166,9 +170,12 @@ func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, develop
 			return InstallResult{}, fmt.Errorf("bundle contains forbidden non-regular entry %q (type %d)", rel, hdr.Typeflag)
 		}
 	}
-	// Drain any remaining gzip trailer bytes to finish hashing the full file.
+	// Drain any remaining gzip trailer bytes to finish hashing the full file and verify size cap.
 	if _, err := io.Copy(io.Discard, tee); err != nil {
 		return InstallResult{}, fmt.Errorf("finalize bundle hash: %w", err)
+	}
+	if limitedReader.N <= 0 {
+		return InstallResult{}, fmt.Errorf("bundle size exceeds max %d bytes", maxBundleCompressedBytes)
 	}
 	bundleSHA := hex.EncodeToString(hasher.Sum(nil))
 
@@ -202,6 +209,9 @@ func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, develop
 	if err := checkCollisions(disc.Manifest, map[string]string{}, map[string]string{}); err != nil {
 		return InstallResult{}, fmt.Errorf("bundle validation failed: %w", err)
 	}
+	if expectedID != "" && disc.Manifest.ID != expectedID {
+		return InstallResult{}, fmt.Errorf("bundle manifest id %q does not match expected id %q", disc.Manifest.ID, expectedID)
+	}
 
 	targetDir := filepath.Join(userDir, disc.Manifest.ID)
 	upgraded := false
@@ -231,6 +241,10 @@ func InstallBundleFromFile(userDir, bundlePath string, prefs *PrefStore, develop
 	// Always reset approval on install/upgrade so the user explicitly reviews version, digest, and capabilities.
 	if prefs != nil {
 		if err := prefs.ResetApproval(disc.Manifest.ID); err != nil {
+			_ = os.RemoveAll(targetDir)
+			if backupDir != "" {
+				_ = os.Rename(backupDir, targetDir)
+			}
 			return InstallResult{}, fmt.Errorf("reset approval state: %w", err)
 		}
 	}
@@ -295,7 +309,15 @@ func (m *Manager) UninstallUser(id string) error {
 	m.reconcileMu.Lock()
 	defer m.reconcileMu.Unlock()
 
-	if err := UninstallUserExtension(m.cfg.UserDir, id, m.prefs); err != nil {
+	cleanID := strings.TrimSpace(id)
+	if !safeInstallIDPattern.MatchString(cleanID) {
+		return fmt.Errorf("invalid extension id %q", extsdk.SanitizeText(cleanID, 32))
+	}
+	// Stop any running process owned by this user extension before deleting its directory.
+	m.stopUserExtensionLocked(cleanID)
+
+	if err := UninstallUserExtension(m.cfg.UserDir, cleanID, m.prefs); err != nil {
+		m.rescanLocked()
 		return err
 	}
 	m.rescanLocked()

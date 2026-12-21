@@ -270,6 +270,7 @@ class DashboardViewModel @Inject constructor(
           activeAppIconJobs.clear()
           bannerController.dismiss()
           appsRepository.clearSessionCache()
+          macroRepository.clearExtensionIconCache()
         }
         _uiState.update { current ->
           current.copy(

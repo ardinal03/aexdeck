@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.bouncycastle.util.encoders.Base64
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -306,5 +307,42 @@ class RepositoryImplsTest {
 
     // Invalid icon ID with path traversal is rejected without RPC.
     assertNull(repo.getExtensionIcon("../evil"))
+
+    // Clearing cache on disconnect removes cached extension icons.
+    repo.clearExtensionIconCache()
+    assertNull(repo.getCachedExtensionIconSync("ext-abc123"))
+  }
+
+  @Test
+  fun macroRepositorySanitizesAndValidatesPinnedExtensionTiles() = runTest {
+    val tlsClient = mockk<AexDeckTlsClient>(relaxed = true)
+    val macroDao = mockk<MacroTileDao>(relaxed = true)
+    coEvery { macroDao.maxPosition() } returns 3
+    val repo = MacroRepositoryImpl(tlsClient, macroDao, StandardTestDispatcher(testScheduler))
+
+    val action = com.aexdeck.client.domain.model.HostExtensionTileAction(
+      action = "pomodoro_toggle",
+      label = "Focus\u202ETimer\u0000",
+      description = "Start\nfocus",
+      icon = "timer",
+    )
+    val pinned = repo.pinExtensionTile(
+      extensionId = "pomodoro-sample",
+      action = action,
+      title = "Deep\u0007Work\u202E",
+      paramsJson = """{"minutes":25}""",
+      iconId = "ext-abc123",
+    )
+    assertEquals("DeepWork", pinned.title)
+    assertEquals("Start focus", pinned.subtitle)
+    assertEquals("ext-abc123", pinned.iconId)
+
+    var threw = false
+    try {
+      repo.pinExtensionTile(extensionId = "   ", action = action)
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+    assertTrue("Blank extensionId must throw IllegalArgumentException", threw)
   }
 }

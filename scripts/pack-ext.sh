@@ -19,6 +19,11 @@ if [ ! -f "${EXT_DIR}/manifest.json" ]; then
   exit 1
 fi
 
+if [ -n "$(find "${EXT_DIR}" -type l -print -quit)" ]; then
+  echo "ERROR: symlinks are forbidden inside AEXDeck extension bundles (${EXT_DIR})" >&2
+  exit 1
+fi
+
 ID="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${EXT_DIR}/manifest.json" | head -n1 | tr -d '[:space:]')"
 VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${EXT_DIR}/manifest.json" | head -n1 | tr -d '[:space:]')"
 RUNTIME="$(sed -n 's/.*"runtime"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${EXT_DIR}/manifest.json" | head -n1 | tr -d '[:space:]')"
