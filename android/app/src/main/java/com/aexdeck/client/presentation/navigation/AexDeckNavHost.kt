@@ -63,18 +63,21 @@ fun AexDeckNavHost(
   val backStackEntry by navController.currentBackStackEntryAsState()
 
   // Auto-pop extension sub-screens back to DashboardRoute if their backing extension is disabled on host.
-  LaunchedEffect(extensionsState, backStackEntry) {
+  LaunchedEffect(connectionState, extensionsState, backStackEntry) {
     val destination = backStackEntry?.destination
-    val shouldPopForDisabledExtension = extensionsState.synced && destination != null && (
-      (destination.hasRoute<QuickFocusRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) ||
-        (destination.hasRoute<DisplayRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) ||
-        (
-          destination.hasRoute<PowerRoute>() &&
-            !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
-            !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
-          ) ||
-        (destination.hasRoute<WebLinksRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB))
-      )
+    val shouldPopForDisabledExtension = connectionState is ConnectionState.Connected &&
+      extensionsState.synced &&
+      destination != null &&
+      (
+        (destination.hasRoute<QuickFocusRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) ||
+          (destination.hasRoute<DisplayRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) ||
+          (
+            destination.hasRoute<PowerRoute>() &&
+              !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
+              !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
+            ) ||
+          (destination.hasRoute<WebLinksRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB))
+        )
     if (shouldPopForDisabledExtension) {
       if (!navController.popBackStack(DashboardRoute, inclusive = false)) {
         navController.navigate(DashboardRoute) {

@@ -7,6 +7,7 @@ import (
 
 	"aexdeck/internal/config"
 	"aexdeck/internal/extmanager"
+	"aexdeck/internal/extsdk"
 	"aexdeck/internal/singleinstance"
 	"aexdeck/internal/transport"
 )
@@ -41,7 +42,13 @@ func runExtCommand(w io.Writer, cfg config.Config, args []string) int {
 		fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n", "ID", "NAME", "VERSION", "SOURCE", "STATE")
 		for _, d := range discovered {
 			state := computeStaticExtState(d, prefs)
-			fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n", d.Manifest.ID, d.Manifest.Name, d.Manifest.Version, d.Source, state)
+			fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n",
+				extsdk.SanitizeText(d.Manifest.ID, 64),
+				extsdk.SanitizeText(d.Manifest.Name, 80),
+				extsdk.SanitizeText(d.Manifest.Version, 32),
+				extsdk.SanitizeText(d.Source, 16),
+				extsdk.SanitizeText(state, 200),
+			)
 		}
 		return 0
 
@@ -107,25 +114,25 @@ func runExtCommand(w io.Writer, cfg config.Config, args []string) int {
 			fmt.Fprintf(w, "Extension %q not found.\n", id)
 			return 1
 		}
-		fmt.Fprintf(w, "ID:          %s\n", d.Manifest.ID)
-		fmt.Fprintf(w, "Name:        %s\n", d.Manifest.Name)
-		fmt.Fprintf(w, "Version:     %s\n", d.Manifest.Version)
-		fmt.Fprintf(w, "Source:      %s\n", d.Source)
-		fmt.Fprintf(w, "State:       %s\n", computeStaticExtState(d, prefs))
-		fmt.Fprintf(w, "Directory:   %s\n", d.Dir)
-		fmt.Fprintf(w, "Binary:      %s\n", d.BinaryPath)
-		fmt.Fprintf(w, "SHA-256:     %s\n", d.BinarySHA256)
+		fmt.Fprintf(w, "ID:          %s\n", extsdk.SanitizeText(d.Manifest.ID, 64))
+		fmt.Fprintf(w, "Name:        %s\n", extsdk.SanitizeText(d.Manifest.Name, 80))
+		fmt.Fprintf(w, "Version:     %s\n", extsdk.SanitizeText(d.Manifest.Version, 32))
+		fmt.Fprintf(w, "Source:      %s\n", extsdk.SanitizeText(d.Source, 16))
+		fmt.Fprintf(w, "State:       %s\n", extsdk.SanitizeText(computeStaticExtState(d, prefs), 200))
+		fmt.Fprintf(w, "Directory:   %s\n", extsdk.SanitizeText(d.Dir, 256))
+		fmt.Fprintf(w, "Binary:      %s\n", extsdk.SanitizeText(d.BinaryPath, 256))
+		fmt.Fprintf(w, "SHA-256:     %s\n", extsdk.SanitizeText(d.BinarySHA256, 128))
 		if len(d.Manifest.Actions) > 0 {
-			fmt.Fprintf(w, "Actions:     %s\n", strings.Join(d.Manifest.Actions, ", "))
+			fmt.Fprintf(w, "Actions:     %s\n", extsdk.SanitizeText(strings.Join(d.Manifest.Actions, ", "), 512))
 		}
 		if len(d.Manifest.StateTypes) > 0 {
-			fmt.Fprintf(w, "State Types: %s\n", strings.Join(d.Manifest.StateTypes, ", "))
+			fmt.Fprintf(w, "State Types: %s\n", extsdk.SanitizeText(strings.Join(d.Manifest.StateTypes, ", "), 512))
 		}
 		if d.Manifest.DoctorHint != "" {
-			fmt.Fprintf(w, "Hint:        %s\n", d.Manifest.DoctorHint)
+			fmt.Fprintf(w, "Hint:        %s\n", extsdk.SanitizeText(d.Manifest.DoctorHint, 256))
 		}
 		if d.ValidationErr != "" {
-			fmt.Fprintf(w, "Error:       %s\n", d.ValidationErr)
+			fmt.Fprintf(w, "Error:       %s\n", extsdk.SanitizeText(d.ValidationErr, 200))
 		}
 		return 0
 

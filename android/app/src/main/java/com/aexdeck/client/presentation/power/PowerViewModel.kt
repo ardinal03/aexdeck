@@ -155,11 +155,20 @@ class PowerViewModel @Inject constructor(
           powerActionJob?.cancel()
           powerActionJob = null
         }
+        if (extState.synced && !nextPowerEnabled && !nextBatteryEnabled) {
+          initialSyncJob?.cancel()
+          initialSyncJob = null
+          refreshJob?.cancel()
+          refreshJob = null
+        }
 
         _uiState.update { current ->
           current.copy(
             extensionsState = extState,
+            powerState = if (extState.synced && !nextPowerEnabled) PowerState() else current.powerState,
+            batteryState = if (extState.synced && !nextBatteryEnabled) BatteryState() else current.batteryState,
             focusedBatteryDeviceId = if (nextBatteryEnabled) current.focusedBatteryDeviceId else null,
+            isRefreshing = if (extState.synced && !nextPowerEnabled && !nextBatteryEnabled) false else current.isRefreshing,
             isSettingProfile = if (nextPowerEnabled) current.isSettingProfile else false,
             isTogglingFan = if (nextPowerEnabled) current.isTogglingFan else false,
             executingPowerAction = if (nextPowerEnabled) current.executingPowerAction else null,
@@ -168,10 +177,15 @@ class PowerViewModel @Inject constructor(
         }
 
         if (connectionRepository.connectionState.value is ConnectionState.Connected) {
-          if ((!prevPowerEnabled && nextPowerEnabled) || (!prevBatteryEnabled && nextBatteryEnabled)) {
-            triggerInitialSyncIfNeeded()
+          val powerNewlyEnabled = !prevPowerEnabled && nextPowerEnabled
+          val batteryNewlyEnabled = !prevBatteryEnabled && nextBatteryEnabled
+          if (powerNewlyEnabled || batteryNewlyEnabled) {
+            triggerInitialSyncIfNeeded(
+              forcePower = powerNewlyEnabled,
+              forceBattery = batteryNewlyEnabled,
+            )
           }
-          if (!prevPowerEnabled && nextPowerEnabled && pollingRequested) {
+          if (powerNewlyEnabled && pollingRequested) {
             startPollingLoop()
           }
         }
@@ -212,32 +226,59 @@ class PowerViewModel @Inject constructor(
     return true
   }
 
-  private fun triggerInitialSyncIfNeeded() {
-    val needPower = isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) && !powerRepository.powerState.value.synced
-    val needBattery = isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY) && !batteryRepository.batteryState.value.synced
+  private fun triggerInitialSyncIfNeeded(
+    forcePower: Boolean = false,
+    forceBattery: Boolean = false,
+  ) {
+    val needPower = isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
+      (forcePower || !powerRepository.powerState.value.synced)
+    val needBattery = isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY) &&
+      (forceBattery || !batteryRepository.batteryState.value.synced)
     if (!needPower && !needBattery) return
-    if (initialSyncJob?.isActive == true) return
+    if (initialSyncJob?.isActive == true) {
+      if (!forcePower && !forceBattery) return
+      initialSyncJob?.cancel()
+      initialSyncJob = null
+    }
     if (needPower) {
       skipNextImmediatePoll = true
     }
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
-        if (isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) && !powerRepository.powerState.value.synced) {
+        if (isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
+          (forcePower || !powerRepository.powerState.value.synced)
+        ) {
           val res = getPowerStateUseCase()
           if (!res.success &&
+            isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
             !powerRepository.powerState.value.synced &&
             connectionRepository.connectionState.value is ConnectionState.Connected
           ) {
-            _uiState.update { it.copy(powerState = it.powerState.copy(available = false, synced = true)) }
+            _uiState.update { current ->
+              if (!current.powerEnabled) {
+                current
+              } else {
+                current.copy(powerState = current.powerState.copy(available = false, synced = true))
+              }
+            }
           }
         }
-        if (isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY) && !batteryRepository.batteryState.value.synced) {
+        if (isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY) &&
+          (forceBattery || !batteryRepository.batteryState.value.synced)
+        ) {
           val batRes = getBatteryStateUseCase()
           if (!batRes.success &&
+            isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY) &&
             !batteryRepository.batteryState.value.synced &&
             connectionRepository.connectionState.value is ConnectionState.Connected
           ) {
-            _uiState.update { it.copy(batteryState = it.batteryState.copy(available = false, synced = true)) }
+            _uiState.update { current ->
+              if (!current.batteryEnabled) {
+                current
+              } else {
+                current.copy(batteryState = current.batteryState.copy(available = false, synced = true))
+              }
+            }
           }
         }
       } finally {
@@ -286,7 +327,7 @@ class PowerViewModel @Inject constructor(
   private fun startPollingLoop() {
     if (!isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) return
     if (pollingJob?.isActive == true) return
-    pollingJob = viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       if (skipNextImmediatePoll) {
         skipNextImmediatePoll = false
         delay(TELEMETRY_POLL_INTERVAL_MS)
@@ -303,12 +344,16 @@ class PowerViewModel @Inject constructor(
           try {
             refreshPowerStateUseCase()
           } finally {
-            isPollRefreshInFlight = false
+            if (pollingJob === coroutineContext[Job]) {
+              isPollRefreshInFlight = false
+            }
           }
         }
         delay(TELEMETRY_POLL_INTERVAL_MS)
       }
     }
+    pollingJob = job
+    job.start()
   }
 
   private fun stopPollingLoop() {
@@ -329,10 +374,18 @@ class PowerViewModel @Inject constructor(
       _uiState.update { it.copy(isRefreshing = true) }
       try {
         val powerRes = if (refreshPower) refreshPowerStateUseCase() else null
-        val batteryRes = if (refreshBattery) refreshBatteryStateUseCase() else null
+        val batteryRes = if (refreshBattery && isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+          refreshBatteryStateUseCase()
+        } else {
+          null
+        }
         if (connectionRepository.connectionState.value is ConnectionState.Connected) {
-          val powerFailed = powerRes != null && !powerRes.success
-          val batteryFailed = batteryRes != null && !batteryRes.success
+          val powerFailed = powerRes != null && !powerRes.success &&
+            _uiState.value.powerEnabled &&
+            isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)
+          val batteryFailed = batteryRes != null && !batteryRes.success &&
+            _uiState.value.batteryEnabled &&
+            isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
           when {
             powerFailed && batteryFailed -> bannerController.show(
               message = powerRes.error.ifBlank { batteryRes.error.ifBlank { "Refresh failed" } },

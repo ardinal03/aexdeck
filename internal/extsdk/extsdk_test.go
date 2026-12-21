@@ -192,3 +192,83 @@ func TestServeRoundTrip(t *testing.T) {
 		t.Fatalf("expected handler.Close to be called")
 	}
 }
+
+func TestManifestRejectsControlAndBidiChars(t *testing.T) {
+	m := Manifest{
+		APIVersion: APIVersion,
+		ID:         "demo-ext",
+		Name:       "Demo\u202eSpoof",
+		Version:    "1.0.0",
+		Entrypoint: "bin",
+	}
+	if err := m.Validate(); err == nil {
+		t.Fatalf("expected Validate to reject Bidi override rune in Name")
+	}
+	m.Name = "Demo"
+	m.Version = "1.0.0\x1b[31m"
+	if err := m.Validate(); err == nil {
+		t.Fatalf("expected Validate to reject ANSI control char in Version")
+	}
+	if got := SanitizeText("  Hello\n\t\u202eWorld\x1b!  ", 32); got != "Hello World!" {
+		t.Fatalf("SanitizeText = %q, want %q", got, "Hello World!")
+	}
+}
+
+func TestServeWithConfigEOFUnblocksInFlightCallHost(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "ext-eof.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	handler := &fakeExtHandler{
+		gotSync:   make(chan string, 1),
+		gotClosed: make(chan struct{}),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeWithConfig(ctx, sock, "tok", "quickfocus", "2.2.0", handler)
+	}()
+
+	srvConn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := NewFrameConn(srvConn, PreAuthMaxFrameBytes)
+	if _, err := fc.ReadEnvelope(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.WriteEnvelope(MsgHelloAck, HelloAckPayload{OK: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger call_host which blocks inside HostClient.CallHost waiting for host_resp.
+	if err := fc.WriteEnvelope(MsgCmdReq, CmdReqPayload{ReqID: "r-eof", Action: "call_host", MacroID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fc.ReadEnvelope(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Drop host IPC without replying — ServeWithConfig must cancel & unblock CallHost promptly.
+	_ = fc.Close()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("ServeWithConfig returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("ServeWithConfig hung waiting for blocked CallHost on IPC EOF")
+	}
+	select {
+	case <-handler.gotClosed:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected handler.Close to run after unblocking CallHost")
+	}
+}

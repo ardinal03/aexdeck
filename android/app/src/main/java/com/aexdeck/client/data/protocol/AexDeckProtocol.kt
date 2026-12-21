@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 
 object AexDeckProtocol {
@@ -1003,46 +1004,76 @@ object AexDeckProtocol {
     parseWindowsState(el)
   }.getOrNull()
 
+  internal fun sanitizeExtensionText(raw: String, maxLen: Int): String {
+    if (raw.isEmpty() || maxLen <= 0) return ""
+    val sb = StringBuilder(raw.length.coerceAtMost(maxLen * 2))
+    var pendingSpace = false
+    for (ch in raw) {
+      val code = ch.code
+      when {
+        ch == '\r' || ch == '\n' || ch == '\t' -> {
+          if (sb.isNotEmpty()) pendingSpace = true
+        }
+        code in 0x0000..0x001F || code in 0x007F..0x009F -> Unit
+        Character.getType(ch).toByte() == Character.FORMAT -> Unit
+        ch.isWhitespace() -> {
+          if (sb.isNotEmpty()) pendingSpace = true
+        }
+        else -> {
+          if (pendingSpace) {
+            if (sb.length < maxLen) {
+              sb.append(' ')
+            }
+            pendingSpace = false
+          }
+          if (sb.length < maxLen) {
+            sb.append(ch)
+          } else {
+            break
+          }
+        }
+      }
+    }
+    return sb.toString().trim().take(maxLen)
+  }
+
+  private fun JsonObject.optionalStringField(key: String): String =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+
+  private fun JsonObject.optionalStringListField(
+    key: String,
+    itemMaxLen: Int,
+    maxItems: Int,
+  ): List<String> {
+    val array = this[key] as? JsonArray ?: return emptyList()
+    return array
+      .asSequence()
+      .mapNotNull { el -> (el as? JsonPrimitive)?.takeIf { it.isString }?.content }
+      .map { sanitizeExtensionText(it, itemMaxLen) }
+      .filter { it.isNotEmpty() }
+      .distinct()
+      .take(maxItems)
+      .toList()
+  }
+
   fun parseExtensionsState(payload: JsonElement?): HostExtensionsState {
     if (payload == null || payload !is JsonObject) {
       return HostExtensionsState(synced = true, extensions = emptyList())
     }
-    val normalizedExtensions = when (val rawList = payload["extensions"]) {
-      is JsonNull -> JsonArray(emptyList())
-      is JsonArray -> JsonArray(
-        rawList.map { elem ->
-          if (elem !is JsonObject) {
-            elem
-          } else {
-            val patched = elem.toMutableMap()
-            if (patched["actions"] is JsonNull) {
-              patched["actions"] = JsonArray(emptyList())
-            }
-            if (patched["state_types"] is JsonNull) {
-              patched["state_types"] = JsonArray(emptyList())
-            }
-            JsonObject(patched)
-          }
-        },
-      )
-      else -> rawList
-    }
-    val normalized = if (normalizedExtensions != null) {
-      JsonObject(payload + ("extensions" to normalizedExtensions))
-    } else {
-      payload
-    }
-    val raw = runCatching {
-      json.decodeFromJsonElement(ExtensionsStateDto.serializer(), normalized)
-    }.getOrNull() ?: return HostExtensionsState(synced = true, extensions = emptyList())
+    val rawExtensions = payload["extensions"] as? JsonArray
+      ?: return HostExtensionsState(synced = true, extensions = emptyList())
 
-    val bounded = raw.extensions
+    val bounded = rawExtensions
       .asSequence()
-      .mapNotNull { ext ->
-        val cleanId = ext.id.trim().take(64)
+      .mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        val cleanId = sanitizeExtensionText(obj.optionalStringField("id"), 64)
         if (cleanId.isEmpty()) return@mapNotNull null
-        val cleanError = ext.error.trim().take(240)
-        val normalizedStatus = when (ext.status.trim().lowercase()) {
+        val cleanName = sanitizeExtensionText(obj.optionalStringField("name"), 80).ifBlank { cleanId }
+        val cleanVersion = sanitizeExtensionText(obj.optionalStringField("version"), 32)
+        val cleanError = sanitizeExtensionText(obj.optionalStringField("error"), 200)
+        val rawStatus = sanitizeExtensionText(obj.optionalStringField("status"), 32).lowercase()
+        val normalizedStatus = when (rawStatus) {
           HostExtensionInfo.STATUS_RUNNING -> HostExtensionInfo.STATUS_RUNNING
           HostExtensionInfo.STATUS_DISABLED -> HostExtensionInfo.STATUS_DISABLED
           HostExtensionInfo.STATUS_PENDING_APPROVAL -> HostExtensionInfo.STATUS_PENDING_APPROVAL
@@ -1051,23 +1082,11 @@ object AexDeckProtocol {
         }
         HostExtensionInfo(
           id = cleanId,
-          name = ext.name.trim().ifBlank { cleanId }.take(80),
-          version = ext.version.trim().take(32),
+          name = cleanName,
+          version = cleanVersion,
           status = normalizedStatus,
-          actions = ext.actions
-            .asSequence()
-            .map { it.trim().take(64) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(32)
-            .toList(),
-          stateTypes = ext.stateTypes
-            .asSequence()
-            .map { it.trim().take(64) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(16)
-            .toList(),
+          actions = obj.optionalStringListField("actions", itemMaxLen = 64, maxItems = 32),
+          stateTypes = obj.optionalStringListField("state_types", itemMaxLen = 64, maxItems = 16),
           error = cleanError,
         )
       }

@@ -59,6 +59,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.IOException
 import java.net.ConnectException
@@ -482,7 +484,25 @@ class AexDeckTlsClient internal constructor(
               AexDeckProtocol.parseWindowsState(env.payload)?.let(::publishWindowsDto)
             }
             AexDeckProtocol.TYPE_EXTENSIONS_STATE -> {
-              _extensionsState.value = AexDeckProtocol.parseExtensionsState(env.payload)
+              val payload = env.payload
+              if (payload == null || payload is JsonNull || payload is JsonObject) {
+                val parsed = AexDeckProtocol.parseExtensionsState(payload)
+                _extensionsState.value = parsed
+                if (parsed.synced) {
+                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+                    _displayState.value = DisplayState()
+                  }
+                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+                    _batteryState.value = BatteryState()
+                  }
+                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+                    _powerState.value = PowerState()
+                  }
+                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+                    _windowsState.value = WindowsState()
+                  }
+                }
+              }
             }
             AexDeckProtocol.TYPE_NOTIFICATION_EVENT -> {
               AexDeckProtocol.parseNotificationEvent(env.payload)?.let(::publishNotificationDto)

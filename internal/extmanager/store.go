@@ -59,6 +59,7 @@ func (s *PrefStore) load() error {
 	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			s.data = prefsFile{Version: 1, Extensions: make(map[string]ExtensionPref)}
 			return nil
 		}
 		return fmt.Errorf("open %s: %w", s.path, err)
@@ -82,7 +83,11 @@ func (s *PrefStore) load() error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", s.path, err)
 	}
+	if len(raw) > maxPrefsFileBytes {
+		return fmt.Errorf("extensions config %s exceeds max size", s.path)
+	}
 	if len(raw) == 0 {
+		s.data = prefsFile{Version: 1, Extensions: make(map[string]ExtensionPref)}
 		return nil
 	}
 	var parsed prefsFile
@@ -102,7 +107,7 @@ func (s *PrefStore) load() error {
 func (s *PrefStore) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data = prefsFile{Version: 1, Extensions: make(map[string]ExtensionPref)}
+	// Fail closed: keep existing in-memory preferences if reading/parsing fails.
 	return s.load()
 }
 

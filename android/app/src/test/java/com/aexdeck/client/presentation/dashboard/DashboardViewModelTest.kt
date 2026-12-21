@@ -1818,4 +1818,63 @@ class DashboardViewModelTest {
     val allSlots = visiblePortraitDashboardHeaderSlots(showSystemBento = true, quickFocusEnabled = true)
     assertEquals(6, allSlots.size)
   }
+
+  @Test
+  fun coldConnectDisabledExtensionErrorDoesNotPoisonSyncedAndReEnableResyncsFreshState() = runTest(testDispatcher) {
+    // Cold connect before extensions_state arrives (synced = false) where host returns disabled error.
+    extensionsFlow.value = HostExtensionsState(synced = false)
+    batteryFlow.value = BatteryState(available = false, synced = false)
+    windowsFlow.value = WindowsState(available = false, synced = false)
+
+    var batteryCalls = 0
+    var windowsCalls = 0
+    coEvery { batteryRepo.getBattery() } coAnswers {
+      batteryCalls++
+      delay(100)
+      if (batteryCalls == 1) {
+        MacroResult(success = false, error = "battery extension is not installed")
+      } else {
+        batteryFlow.value = BatteryState(available = true, synced = true)
+        MacroResult(success = true)
+      }
+    }
+    coEvery { windowsRepo.getWindows() } coAnswers {
+      windowsCalls++
+      delay(100)
+      if (windowsCalls == 1) {
+        MacroResult(success = false, error = "quickfocus extension is not installed")
+      } else {
+        windowsFlow.value = WindowsState(available = true, synced = true)
+        MacroResult(success = true)
+      }
+    }
+
+    val vm = createViewModel()
+    advanceTimeBy(50)
+
+    // extensions_state arrives reporting battery & quickfocus disabled before RPCs finish.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = emptyList(),
+    )
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.batteryState.synced)
+    assertFalse(vm.uiState.value.windowsState.synced)
+
+    // Later runtime enable must trigger a fresh sync for both extensions.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "battery", name = "Battery", version = "2.2.0", status = "running"),
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "running"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertEquals(2, batteryCalls)
+    assertEquals(2, windowsCalls)
+    assertTrue(vm.uiState.value.batteryState.available)
+    assertTrue(vm.uiState.value.windowsState.available)
+  }
 }

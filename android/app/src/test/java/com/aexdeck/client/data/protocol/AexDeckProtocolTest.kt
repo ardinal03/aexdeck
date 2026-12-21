@@ -740,7 +740,7 @@ class AexDeckProtocolTest {
     assertEquals(64, second.id.length)
     assertEquals(second.id, second.name)
     assertEquals("pending_approval", second.status)
-    assertEquals(240, second.error.length)
+    assertEquals(200, second.error.length)
 
     val broken = parsed.extensions[2]
     assertEquals("broken", broken.id)
@@ -775,5 +775,52 @@ class AexDeckProtocolTest {
     assertFalse(syncedMixed.isExtensionEnabled("pending-ext"))
     assertFalse(syncedMixed.isExtensionEnabled("err-ext"))
     assertFalse(syncedMixed.isExtensionEnabled("missing-ext"))
+  }
+
+  @Test
+  fun extensionsStateParserIsolatesMalformedEntriesAndSanitizesControlAndBidiChars() {
+    val raw = """
+      {
+        "extensions": [
+          null,
+          "not-an-object",
+          {
+            "id": "quickfocus",
+            "name": "Quick\u202eFocus\n\t\u001b[31m",
+            "version": "2.2.0\r\n",
+            "status": "running",
+            "actions": ["windows_get", null, 42, "window_focus\u200e"],
+            "state_types": ["windows_state", null],
+            "error": null
+          },
+          {
+            "id": "broken-ext",
+            "name": null,
+            "version": null,
+            "status": "error",
+            "error": "line1\nline2\u202e\u0000"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseExtensionsStateJson(raw)
+    assertTrue(parsed.synced)
+    assertEquals(2, parsed.extensions.size)
+
+    val qf = parsed.extensions[0]
+    assertEquals("quickfocus", qf.id)
+    assertEquals("QuickFocus [31m", qf.name)
+    assertEquals("2.2.0", qf.version)
+    assertEquals("running", qf.status)
+    assertEquals(listOf("windows_get", "window_focus"), qf.actions)
+    assertEquals(listOf("windows_state"), qf.stateTypes)
+    assertEquals("", qf.error)
+
+    val broken = parsed.extensions[1]
+    assertEquals("broken-ext", broken.id)
+    assertEquals("broken-ext", broken.name)
+    assertEquals("error", broken.status)
+    assertEquals("line1 line2", broken.error)
   }
 }

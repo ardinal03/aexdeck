@@ -93,8 +93,14 @@ func writeTestExtension(t *testing.T, rootDir string, m extsdk.Manifest, binaryC
 }
 
 func TestScannerSecurityAndCoreCollision(t *testing.T) {
-	sysDir := t.TempDir()
-	userDir := t.TempDir()
+	sysDir := filepath.Join(t.TempDir(), "sys")
+	userDir := filepath.Join(t.TempDir(), "user")
+	if err := os.MkdirAll(sysDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(userDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 
 	// Core-reserved action collision must fail validation.
 	writeTestExtension(t, userDir, extsdk.Manifest{
@@ -281,5 +287,197 @@ func TestManagerUserApprovalLifecycleAndTamperDetection(t *testing.T) {
 	recs = mgr.List()
 	if len(recs) != 1 || recs[0].Status != transport.ExtensionStatusDisabled {
 		t.Fatalf("expected disabled status after Disable, got %+v", recs)
+	}
+}
+
+func TestPrefStoreReloadFailClosedPreservesExistingPrefs(t *testing.T) {
+	cfgDir := t.TempDir()
+	store, err := NewPrefStore(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("quickfocus", false, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt extensions.json on disk; Reload must fail closed and preserve disabled=false in memory.
+	prefsPath := filepath.Join(cfgDir, prefsFileName)
+	if err := os.WriteFile(prefsPath, []byte("{corrupt json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reload(); err == nil {
+		t.Fatalf("expected Reload to fail on corrupt JSON")
+	}
+	pref, ok := store.Get("quickfocus")
+	if !ok || pref.Enabled == nil || *pref.Enabled {
+		t.Fatalf("expected existing disabled preference to be preserved on Reload failure, got ok=%v pref=%+v", ok, pref)
+	}
+}
+
+func TestScannerRejectsSymlinkEntrypointAndSanitizesBadManifest(t *testing.T) {
+	sysDir := filepath.Join(t.TempDir(), "sys")
+	userDir := filepath.Join(t.TempDir(), "user")
+	if err := os.MkdirAll(sysDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(userDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlink entrypoint inside extension directory must be rejected.
+	symExtDir := filepath.Join(userDir, "sym-ext")
+	if err := os.MkdirAll(symExtDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	realBin := filepath.Join(symExtDir, "real-bin")
+	if err := os.WriteFile(realBin, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realBin, filepath.Join(symExtDir, "link-bin")); err != nil {
+		t.Fatal(err)
+	}
+	symManifest, _ := json.Marshal(extsdk.Manifest{
+		APIVersion: extsdk.APIVersion,
+		ID:         "sym-ext",
+		Name:       "Sym Ext",
+		Version:    "1.0.0",
+		Entrypoint: "link-bin",
+	})
+	if err := os.WriteFile(filepath.Join(symExtDir, "manifest.json"), symManifest, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Manifest with control/Bidi chars in Name must fail validation and produce sanitized fallback.
+	writeTestExtension(t, userDir, extsdk.Manifest{
+		APIVersion: extsdk.APIVersion,
+		ID:         "bidi-ext",
+		Name:       "Evil\u202e\x1b[31mName",
+		Version:    "1.0.0",
+		Entrypoint: "bin",
+	}, "binary")
+
+	got := ScanDirs(sysDir, userDir, true)
+	byID := make(map[string]DiscoveredExtension, len(got))
+	for _, d := range got {
+		byID[d.Manifest.ID] = d
+	}
+	if byID["sym-ext"].ValidationErr == "" {
+		t.Fatalf("expected symlink entrypoint to fail validation")
+	}
+	bidi := byID["bidi-ext"]
+	if bidi.ValidationErr == "" {
+		t.Fatalf("expected Bidi/control chars in manifest Name to fail validation")
+	}
+	if bidi.Manifest.Name != "Evil[31mName" {
+		t.Fatalf("expected sanitized Name on failed manifest, got %q", bidi.Manifest.Name)
+	}
+}
+
+func TestManagerPreSpawnTamperDetectionBlocksExecution(t *testing.T) {
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	sysDir := t.TempDir()
+	userDir := filepath.Join(dataDir, "extensions")
+
+	binPath := writeTestExtension(t, userDir, extsdk.Manifest{
+		APIVersion: extsdk.APIVersion,
+		ID:         "tamper-ext",
+		Name:       "Tamper Ext",
+		Version:    "1.0.0",
+		Entrypoint: "bin",
+	}, "original-bytes")
+
+	mgr, err := NewManager(Config{
+		ConfigDir:   cfgDir,
+		DataDir:     dataDir,
+		SystemDir:   sysDir,
+		UserDir:     userDir,
+		Development: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	mgr.Start()
+	recs := mgr.List()
+	if len(recs) != 1 || recs[0].Status != transport.ExtensionStatusPendingApproval {
+		t.Fatalf("unexpected initial state: %+v", recs)
+	}
+
+	// Capture scanned DiscoveredExtension, then tamper the file on disk before openVerifiedExecutable.
+	disc := ScanDirs(sysDir, userDir, true)[0]
+	if err := os.WriteFile(binPath, []byte("tampered-after-scan"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openVerifiedExecutable(disc, true)
+	if err == nil {
+		_ = f.Close()
+		t.Fatalf("expected openVerifiedExecutable to reject tampered binary")
+	}
+	var fatalErr *fatalExtensionError
+	if !errors.As(err, &fatalErr) || fatalErr.status != transport.ExtensionStatusPendingApproval {
+		t.Fatalf("expected fatalExtensionError(pending_approval), got %T: %v", err, err)
+	}
+}
+
+func TestManagerConcurrentRescanEnableDisableNoRace(t *testing.T) {
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	sysDir := t.TempDir()
+	userDir := filepath.Join(dataDir, "extensions")
+
+	writeTestExtension(t, userDir, extsdk.Manifest{
+		APIVersion: extsdk.APIVersion,
+		ID:         "demo-ext",
+		Name:       "Demo Ext",
+		Version:    "1.0.0",
+		Entrypoint: "demo-bin",
+		Actions:    []string{"demo_ping"},
+		StateTypes: []string{"demo_state"},
+	}, "bin-v1")
+
+	mgr, err := NewManager(Config{
+		ConfigDir:   cfgDir,
+		DataDir:     dataDir,
+		SystemDir:   sysDir,
+		UserDir:     userDir,
+		Development: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	mgr.spawnArgsFn = func(_ DiscoveredExtension) (string, []string) {
+		return os.Args[0], []string{"-test.run=^TestHelperExtProcess$"}
+	}
+	mgr.spawnExtraEnv = []string{
+		"AEXDECK_EXT_TEST_HELPER=1",
+		"AEXDECK_EXT_TEST_ID=demo-ext",
+	}
+
+	mgr.Start()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				_ = mgr.Enable("demo-ext")
+			} else {
+				mgr.Rescan()
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if err := mgr.Disable("demo-ext"); err != nil {
+		t.Fatalf("final Disable failed: %v", err)
+	}
+	recs := mgr.List()
+	if len(recs) != 1 || recs[0].Status != transport.ExtensionStatusDisabled {
+		t.Fatalf("expected clean disabled state after concurrent operations, got %+v", recs)
 	}
 }

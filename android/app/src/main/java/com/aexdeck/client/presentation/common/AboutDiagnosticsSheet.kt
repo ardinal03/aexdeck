@@ -277,6 +277,7 @@ fun SettingsDiagnosticsSheet(
         keepScreenAwake = keepScreenAwake,
         minBatteryPercent = keepScreenAwakeMinBatteryPercent,
         notificationsEnabled = notificationsEnabled,
+        notificationsExtensionEnabled = hostExtensions.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS),
         mutedNotificationAppsCount = mutedNotificationAppsCount,
         batterySnapshot = batterySnapshot,
         onToggleKeepScreenAwake = onToggleKeepScreenAwake,
@@ -428,6 +429,7 @@ private fun ClientPreferencesCard(
   keepScreenAwake: Boolean,
   minBatteryPercent: Int,
   notificationsEnabled: Boolean,
+  notificationsExtensionEnabled: Boolean,
   mutedNotificationAppsCount: Int,
   batterySnapshot: DeviceBatterySnapshot,
   onToggleKeepScreenAwake: (Boolean) -> Unit,
@@ -603,8 +605,11 @@ private fun ClientPreferencesCard(
     HorizontalDivider(color = AexDeckColors.SlateBorder.copy(alpha = 0.7f))
 
     // Mirror Desktop Notifications toggle
+    val effectiveNotificationsActive = notificationsExtensionEnabled && notificationsEnabled
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .alpha(if (notificationsExtensionEnabled) 1f else 0.55f),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -613,7 +618,7 @@ private fun ClientPreferencesCard(
           .size(34.dp)
           .clip(RoundedCornerShape(10.dp))
           .background(
-            if (notificationsEnabled) {
+            if (effectiveNotificationsActive) {
               AexDeckColors.AccentSky.copy(alpha = 0.16f)
             } else {
               AexDeckColors.SlateSurface
@@ -622,9 +627,9 @@ private fun ClientPreferencesCard(
         contentAlignment = Alignment.Center,
       ) {
         Icon(
-          imageVector = if (notificationsEnabled) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+          imageVector = if (effectiveNotificationsActive) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
           contentDescription = null,
-          tint = if (notificationsEnabled) AexDeckColors.AccentSky else AexDeckColors.TextMuted,
+          tint = if (effectiveNotificationsActive) AexDeckColors.AccentSky else AexDeckColors.TextMuted,
           modifier = Modifier.size(18.dp),
         )
       }
@@ -639,6 +644,7 @@ private fun ClientPreferencesCard(
           color = AexDeckColors.TextPrimary,
         )
         val notifSubtitle = when {
+          !notificationsExtensionEnabled -> "Install/enable Notification Mirroring extension on Ubuntu"
           !notificationsEnabled -> "Paused · desktop alerts hidden"
           mutedNotificationAppsCount > 0 ->
             "Forward Ubuntu alerts · $mutedNotificationAppsCount app${if (mutedNotificationAppsCount == 1) "" else "s"} muted"
@@ -653,6 +659,7 @@ private fun ClientPreferencesCard(
 
       Switch(
         checked = notificationsEnabled,
+        enabled = notificationsExtensionEnabled,
         onCheckedChange = { enabled ->
           haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
           onToggleNotificationsEnabled(enabled)
