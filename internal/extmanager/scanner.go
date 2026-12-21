@@ -378,9 +378,6 @@ func ComputeDirectoryDigest(extDir, source string, development bool) (string, er
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, ent := range entries {
 			name := ent.Name()
-			if name == "__pycache__" {
-				continue
-			}
 			full := filepath.Join(curDir, name)
 			rel := name
 			if relPrefix != "" {

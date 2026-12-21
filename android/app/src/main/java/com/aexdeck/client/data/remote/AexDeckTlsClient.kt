@@ -582,10 +582,11 @@ class AexDeckTlsClient internal constructor(
           synchronized(socketStateLock) {
             if (socket === tlsSocket && _extensionsState.value.isExtensionEnabled(dto.extensionId)) {
               val current = _extensionVars.value
-              _extensionVars.value = if (dto.variables.isEmpty()) {
-                current - dto.extensionId
-              } else {
-                current + (dto.extensionId to dto.variables)
+              _extensionVars.value = when {
+                dto.variables.isEmpty() -> current - dto.extensionId
+                current.containsKey(dto.extensionId) || current.size < AexDeckProtocol.MAX_EXTENSIONS_COUNT ->
+                  current + (dto.extensionId to dto.variables)
+                else -> current
               }
             }
           }

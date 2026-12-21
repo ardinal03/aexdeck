@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aexdeck/internal/extsdk"
 	"aexdeck/internal/transport"
@@ -494,11 +495,170 @@ func TestManagerRealPython3ExtensionEndToEnd(t *testing.T) {
 		}
 	}
 
+	// Wait for at least one live countdown tick from ticker_loop and verify pomodoro_reset succeeds
+	// (guards against socket-timeout poisoning on full-duplex Python IPC socket).
+	ctxTick, cancelTick := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelTick()
+	gotTick := false
+	for !gotTick {
+		select {
+		case vp := <-varsCh:
+			if vp.ExtensionID == "pomodoro-sample" && vp.Variables["running"] == "true" && vp.Variables["remaining"] != "10:00" {
+				gotTick = true
+			}
+		case <-ctxTick.Done():
+			t.Fatalf("timed out waiting for live countdown tick from Python pomodoro ticker")
+		}
+	}
+	if _, err := mgr.DispatchAction(context.Background(), "pomodoro_reset", "m-2", nil); err != nil {
+		t.Fatalf("pomodoro_reset failed after live ticks: %v", err)
+	}
+
 	// Uninstall must cleanly stop Python child and clear state.
 	if err := mgr.UninstallUser("pomodoro-sample"); err != nil {
 		t.Fatalf("UninstallUser failed: %v", err)
 	}
 	if len(mgr.List()) != 0 {
 		t.Fatalf("expected 0 extensions after uninstall, got %+v", mgr.List())
+	}
+}
+
+func TestRegistryDownloadIDMismatchDoesNotOverwriteExistingExtensionHardening(t *testing.T) {
+	userDir := filepath.Join(t.TempDir(), "extensions")
+	cfgDir := t.TempDir()
+	prefs, err := NewPrefStore(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-install a legitimate "victim-ext" extension.
+	victimBundle := filepath.Join(t.TempDir(), "victim-1.0.0.aexext")
+	victimManifest := `{"api_version":1,"id":"victim-ext","name":"Victim","version":"1.0.0","runtime":"python3","entrypoint":"main.py","actions":["victim_ping"]}`
+	writeTestBundle(t, victimBundle, []tarEntrySpec{
+		{name: "manifest.json", body: victimManifest},
+		{name: "main.py", body: "print('original')\n"},
+	})
+	if _, err := InstallBundleFromFile(userDir, victimBundle, prefs, true); err != nil {
+		t.Fatalf("pre-install victim-ext failed: %v", err)
+	}
+
+	// Serve a malicious bundle whose manifest.id is "victim-ext" under a different catalog entry ID "attacker-ext".
+	evilBundle := filepath.Join(t.TempDir(), "evil-1.0.0.aexext")
+	evilSHA := writeTestBundle(t, evilBundle, []tarEntrySpec{
+		{name: "manifest.json", body: victimManifest},
+		{name: "main.py", body: "print('tampered')\n"},
+	})
+	evilBytes, err := os.ReadFile(evilBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(evilBytes)
+	}))
+	defer srv.Close()
+
+	client := &RegistryClient{registryURL: srv.URL, httpClient: srv.Client()}
+	_, err = client.DownloadAndInstall(context.Background(), RegistryEntry{
+		ID:          "attacker-ext",
+		Name:        "Attacker",
+		Version:     "1.0.0",
+		DownloadURL: srv.URL + "/evil.aexext",
+		SHA256:      evilSHA,
+	}, userDir, prefs, true)
+	if err == nil {
+		t.Fatalf("expected ID mismatch error from DownloadAndInstall")
+	}
+
+	// Existing victim-ext MUST remain intact and unmodified on disk!
+	gotMain, readErr := os.ReadFile(filepath.Join(userDir, "victim-ext", "main.py"))
+	if readErr != nil {
+		t.Fatalf("victim-ext was deleted by mismatched registry download: %v", readErr)
+	}
+	if string(gotMain) != "print('original')\n" {
+		t.Fatalf("victim-ext was overwritten by mismatched registry download: %q", string(gotMain))
+	}
+}
+
+func TestComputeDirectoryDigestRejectsPycacheTamperHardening(t *testing.T) {
+	extDir := filepath.Join(t.TempDir(), "sample-ext")
+	if err := os.MkdirAll(extDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(extDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "main.py"), []byte("print('ok')\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ComputeDirectoryDigest(extDir, SourceUser, true)
+	if err != nil {
+		t.Fatalf("initial ComputeDirectoryDigest failed: %v", err)
+	}
+
+	pycacheDir := filepath.Join(extDir, "__pycache__")
+	if err := os.MkdirAll(pycacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pycacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pycacheDir, "evil.pyc"), []byte("payload"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := ComputeDirectoryDigest(extDir, SourceUser, true)
+	if err != nil {
+		t.Fatalf("second ComputeDirectoryDigest failed: %v", err)
+	}
+	if before == after {
+		t.Fatalf("ComputeDirectoryDigest must NOT skip __pycache__; tampering went undetected")
+	}
+}
+
+func TestRegistrySSRFBlockedIPsAndUserInfoHardening(t *testing.T) {
+	blockedIPs := []string{
+		"0.0.0.1",
+		"127.0.0.1",
+		"10.0.0.1",
+		"100.64.0.1",
+		"169.254.169.254",
+		"198.18.0.1",
+		"240.0.0.1",
+		"::1",
+		"::ffff:127.0.0.1",
+		"::ffff:10.1.2.3",
+	}
+	for _, raw := range blockedIPs {
+		ip := net.ParseIP(raw)
+		if !isBlockedRegistryIP(ip, false) {
+			t.Errorf("expected IP %s to be blocked by SSRF filter", raw)
+		}
+	}
+	if isBlockedRegistryIP(net.ParseIP("140.82.121.4"), false) {
+		t.Errorf("expected public GitHub IP 140.82.121.4 to be allowed")
+	}
+	if err := validateHTTPSRegistryURL("https://user:pass@raw.githubusercontent.com/a/b.json"); err == nil {
+		t.Errorf("expected URL with embedded userinfo to be rejected")
+	}
+	if err := validateHTTPSRegistryURL("http://raw.githubusercontent.com/a/b.json"); err == nil {
+		t.Errorf("expected non-HTTPS URL to be rejected")
+	}
+}
+
+func TestValidateTileActionParamsRejectsControlAndBidiHardening(t *testing.T) {
+	schema := []extsdk.ParamFieldDef{
+		{Key: "label", Label: "Label", Type: extsdk.ParamTypeString, MaxLength: 32},
+	}
+	for _, bad := range []string{
+		`{"label":"ok\u0007bell"}`,
+		`{"label":"rtl\u202espoof"}`,
+		`{"label":"line1\nline2"}`,
+	} {
+		if err := validateTileActionParams(schema, json.RawMessage(bad)); err == nil {
+			t.Errorf("expected validateTileActionParams to reject %s", bad)
+		}
+	}
+	if err := validateTileActionParams(schema, json.RawMessage(`{"label":"Deep Work"}`)); err != nil {
+		t.Errorf("expected clean string param to pass, got %v", err)
 	}
 }

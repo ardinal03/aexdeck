@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 API_VERSION = 1
 MAX_FRAME_BYTES = 10 * 1024 * 1024
+MAX_CONCURRENT_CMDS = 16
+MAX_CONCURRENT_SYNCS = 4
 
 ENV_SOCKET_PATH = "AEXDECK_EXT_SOCKET"
 ENV_AUTH_TOKEN = "AEXDECK_EXT_TOKEN"
@@ -62,8 +64,9 @@ class HostClient:
             raise ValueError(f"IPC frame size out of range: {len(encoded)}")
         frame = struct.pack(">I", len(encoded)) + encoded
         with self._write_lock:
+            if self._closed.is_set():
+                raise ConnectionError("host IPC closed")
             try:
-                self._sock.settimeout(5.0)
                 self._sock.sendall(frame)
             except OSError:
                 self.close()
@@ -165,6 +168,8 @@ class ExtensionApp:
         self._on_start: Optional[Callable[[HostClient, Dict[str, Any]], None]] = None
         self._on_sync: Optional[Callable[[HostClient, str], None]] = None
         self._on_close: Optional[Callable[[], None]] = None
+        self._cmd_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CMDS)
+        self._sync_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SYNCS)
         self.stop_event = threading.Event()
 
     def action(self, name: str) -> Callable:
@@ -239,17 +244,31 @@ class ExtensionApp:
                             host.deliver_host_resp(payload)
                         elif mtype == MSG_SYNC_STATE:
                             device_id = str(payload.get("device_id", ""))
-                            threading.Thread(
-                                target=self._dispatch_sync,
-                                args=(ready, host, device_id),
-                                daemon=True,
-                            ).start()
+                            if self._sync_sem.acquire(blocking=False):
+                                threading.Thread(
+                                    target=self._dispatch_sync,
+                                    args=(ready, host, device_id),
+                                    daemon=True,
+                                ).start()
                         elif mtype == MSG_CMD_REQ:
-                            threading.Thread(
-                                target=self._dispatch_cmd,
-                                args=(ready, host, payload),
-                                daemon=True,
-                            ).start()
+                            if self._cmd_sem.acquire(blocking=False):
+                                threading.Thread(
+                                    target=self._dispatch_cmd,
+                                    args=(ready, host, payload),
+                                    daemon=True,
+                                ).start()
+                            else:
+                                try:
+                                    host.write_envelope(
+                                        MSG_CMD_RESP,
+                                        {
+                                            "req_id": str(payload.get("req_id", "")),
+                                            "success": False,
+                                            "error": "extension command concurrency limit reached",
+                                        },
+                                    )
+                                except OSError:
+                                    pass
                 except BaseException as exc:  # noqa: BLE001
                     if not self.stop_event.is_set():
                         read_err[0] = exc
@@ -274,37 +293,48 @@ class ExtensionApp:
                     pass
 
     def _dispatch_sync(self, ready: threading.Event, host: HostClient, device_id: str) -> None:
-        ready.wait(5.0)
-        if self.stop_event.is_set() or self._on_sync is None:
-            return
         try:
+            ready.wait(5.0)
+            if self.stop_event.is_set() or self._on_sync is None:
+                return
             self._on_sync(host, device_id)
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write(f"[{self.ext_id}] sync error: {exc}\n")
+        finally:
+            self._sync_sem.release()
 
     def _dispatch_cmd(self, ready: threading.Event, host: HostClient, req: Dict[str, Any]) -> None:
-        ready.wait(5.0)
-        req_id = str(req.get("req_id", ""))
-        action = str(req.get("action", "")).strip()
-        params = req.get("params")
-        if not isinstance(params, dict):
-            params = {}
-        handler = self._actions.get(action)
-        if handler is None:
-            host.write_envelope(
-                MSG_CMD_RESP,
-                {"req_id": req_id, "success": False, "error": f"unsupported action {action!r}"},
-            )
-            return
         try:
-            result = handler(params, host)
-            output = "" if result is None else (result if isinstance(result, str) else json.dumps(result))
-            host.write_envelope(
-                MSG_CMD_RESP,
-                {"req_id": req_id, "success": True, "output": output},
-            )
-        except Exception as exc:  # noqa: BLE001
-            host.write_envelope(
-                MSG_CMD_RESP,
-                {"req_id": req_id, "success": False, "error": str(exc)},
-            )
+            ready.wait(5.0)
+            req_id = str(req.get("req_id", ""))
+            action = str(req.get("action", "")).strip()
+            params = req.get("params")
+            if not isinstance(params, dict):
+                params = {}
+            handler = self._actions.get(action)
+            if handler is None:
+                try:
+                    host.write_envelope(
+                        MSG_CMD_RESP,
+                        {"req_id": req_id, "success": False, "error": f"unsupported action {action!r}"},
+                    )
+                except OSError:
+                    pass
+                return
+            try:
+                result = handler(params, host)
+                output = "" if result is None else (result if isinstance(result, str) else json.dumps(result))
+                host.write_envelope(
+                    MSG_CMD_RESP,
+                    {"req_id": req_id, "success": True, "output": output},
+                )
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    host.write_envelope(
+                        MSG_CMD_RESP,
+                        {"req_id": req_id, "success": False, "error": str(exc)},
+                    )
+                except OSError:
+                    pass
+        finally:
+            self._cmd_sem.release()

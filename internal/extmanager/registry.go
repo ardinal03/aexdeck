@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -25,6 +27,7 @@ const (
 	DefaultOfficialRegistryURL = "https://raw.githubusercontent.com/ardinal03/aexdeck/main/registry/extensions.json"
 
 	maxRegistryJSONBytes = 512 * 1024
+	maxRegistryEntries   = 100
 	registryHTTPTimeout  = 20 * time.Second
 	maxRegistryRedirects = 5
 )
@@ -70,6 +73,9 @@ func newSSRFProtectedHTTPClient(allowLoopback bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	transport := &http.Transport{
 		Proxy: nil,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -114,15 +120,29 @@ func isBlockedRegistryIP(ip net.IP, allowLoopback bool) bool {
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
 		return !allowLoopback
 	}
-	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	if addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
 		return true
 	}
-	// Block CGNAT 100.64.0.0/10.
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return true
+	if addr.Is4() {
+		b := addr.As4()
+		switch {
+		case b[0] == 0: // 0.0.0.0/8 ("this network")
+			return true
+		case b[0] == 100 && b[1] >= 64 && b[1] <= 127: // CGNAT 100.64.0.0/10
+			return true
+		case b[0] == 198 && (b[1] == 18 || b[1] == 19): // Benchmarking 198.18.0.0/15
+			return true
+		case b[0] >= 240: // Reserved / broadcast 240.0.0.0/4
+			return true
+		}
 	}
 	return false
 }
@@ -137,6 +157,9 @@ func validateHTTPSRegistryURL(raw string) error {
 	}
 	if u.Host == "" {
 		return errors.New("registry URL missing host")
+	}
+	if u.User != nil {
+		return errors.New("registry URL must not contain user credentials")
 	}
 	return nil
 }
@@ -176,9 +199,12 @@ func (c *RegistryClient) FetchCatalog(ctx context.Context) (RegistryIndex, error
 	if idx.SchemaVersion != 1 {
 		return RegistryIndex{}, fmt.Errorf("unsupported registry schema_version %d", idx.SchemaVersion)
 	}
-	valid := make([]RegistryEntry, 0, len(idx.Extensions))
+	valid := make([]RegistryEntry, 0, min(len(idx.Extensions), maxRegistryEntries))
 	seen := make(map[string]bool)
 	for _, e := range idx.Extensions {
+		if len(valid) >= maxRegistryEntries {
+			break
+		}
 		if !safeInstallIDPattern.MatchString(e.ID) || seen[e.ID] {
 			continue
 		}
@@ -239,6 +265,9 @@ func (c *RegistryClient) DownloadAndInstall(
 	if err := os.MkdirAll(userDir, 0700); err != nil {
 		return InstallResult{}, err
 	}
+	if err := os.Chmod(userDir, 0700); err != nil {
+		return InstallResult{}, err
+	}
 	tmpFile, err := os.CreateTemp(userDir, ".download-*.aexext")
 	if err != nil {
 		return InstallResult{}, err
@@ -264,13 +293,9 @@ func (c *RegistryClient) DownloadAndInstall(
 		return InstallResult{}, fmt.Errorf("downloaded bundle SHA-256 mismatch (got %s, want %s)", gotSHA[:16], wantSHA[:16])
 	}
 
-	res, err := InstallBundleFromFile(userDir, tmpPath, prefs, development)
+	res, err := installBundleFromFile(userDir, tmpPath, entry.ID, prefs, development)
 	if err != nil {
 		return InstallResult{}, err
-	}
-	if res.ID != entry.ID {
-		_ = UninstallUserExtension(userDir, res.ID, prefs)
-		return InstallResult{}, fmt.Errorf("bundle manifest id %q does not match registry id %q", res.ID, entry.ID)
 	}
 	return res, nil
 }

@@ -13,6 +13,8 @@ import net from "node:net";
 
 export const API_VERSION = 1;
 const MAX_FRAME_BYTES = 10 * 1024 * 1024;
+const MAX_CONCURRENT_CMDS = 16;
+const MAX_CONCURRENT_SYNCS = 4;
 
 const ENV_SOCKET_PATH = "AEXDECK_EXT_SOCKET";
 const ENV_AUTH_TOKEN = "AEXDECK_EXT_TOKEN";
@@ -155,9 +157,14 @@ export class ExtensionApp {
     let buffer = Buffer.alloc(0);
     let authenticated = false;
     let started = false;
+    let shuttingDown = false;
+    let activeCmds = 0;
+    let activeSyncs = 0;
     const queued = [];
 
     const shutdown = (code = 0) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       if (this._onClose) {
         try {
           this._onClose();
@@ -204,11 +211,14 @@ export class ExtensionApp {
         return;
       }
       if (type === MSG_SYNC_STATE) {
-        if (this._onSync) {
+        if (this._onSync && activeSyncs < MAX_CONCURRENT_SYNCS) {
+          activeSyncs++;
           try {
             await this._onSync(host, payload.device_id || "");
           } catch (err) {
             process.stderr.write(`[${this.id}] sync error: ${err.message}\n`);
+          } finally {
+            activeSyncs--;
           }
         }
         return;
@@ -217,25 +227,43 @@ export class ExtensionApp {
         const reqId = payload.req_id || "";
         const action = (payload.action || "").trim();
         const params = payload.params && typeof payload.params === "object" ? payload.params : {};
+        const safeReply = (reply) => {
+          try {
+            host.writeEnvelope(MSG_CMD_RESP, reply);
+          } catch {
+            // socket closed concurrently
+          }
+        };
+        if (activeCmds >= MAX_CONCURRENT_CMDS) {
+          safeReply({
+            req_id: reqId,
+            success: false,
+            error: "extension command concurrency limit reached",
+          });
+          return;
+        }
         const handler = this._actions.get(action);
         if (!handler) {
-          host.writeEnvelope(MSG_CMD_RESP, {
+          safeReply({
             req_id: reqId,
             success: false,
             error: `unsupported action "${action}"`,
           });
           return;
         }
+        activeCmds++;
         try {
           const res = await handler(params, host);
           const output = res == null ? "" : typeof res === "string" ? res : JSON.stringify(res);
-          host.writeEnvelope(MSG_CMD_RESP, { req_id: reqId, success: true, output });
+          safeReply({ req_id: reqId, success: true, output });
         } catch (err) {
-          host.writeEnvelope(MSG_CMD_RESP, {
+          safeReply({
             req_id: reqId,
             success: false,
             error: err?.message || String(err),
           });
+        } finally {
+          activeCmds--;
         }
       }
     };

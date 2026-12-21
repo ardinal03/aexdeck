@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -48,7 +49,6 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Window
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -119,7 +119,7 @@ internal fun extensionIconFor(iconKey: String): ImageVector = when (iconKey.trim
   "stop" -> Icons.Rounded.Stop
   "video" -> Icons.Rounded.Videocam
   "mic" -> Icons.Rounded.Mic
-  "volume" -> Icons.Rounded.VolumeUp
+  "volume" -> Icons.AutoMirrored.Rounded.VolumeUp
   "display" -> Icons.Rounded.DisplaySettings
   "nightlight" -> Icons.Rounded.NightsStay
   "power" -> Icons.Rounded.PowerSettingsNew
@@ -183,9 +183,13 @@ internal fun validateExtensionParams(
     when (field.type) {
       HostExtensionParamField.TYPE_STRING -> {
         val trimmed = raw.trim()
+        val hasUnsafeChars = trimmed.any { ch ->
+          Character.isISOControl(ch) || Character.getType(ch) == Character.FORMAT.toInt()
+        }
         when {
           field.required && trimmed.isEmpty() -> errors[field.key] = "${field.label} is required"
-          field.maxLength > 0 && raw.length > field.maxLength ->
+          hasUnsafeChars -> errors[field.key] = "Contains invalid control characters"
+          field.maxLength > 0 && trimmed.length > field.maxLength ->
             errors[field.key] = "Max ${field.maxLength} characters"
         }
       }
@@ -359,11 +363,27 @@ fun ExtensionTilePickerSheet(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                  Text(
-                    text = ext.name.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = AexDeckColors.TextMuted,
-                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    if (ext.iconId.startsWith("ext-")) {
+                      NativeAppIconBox(
+                        iconId = ext.iconId,
+                        iconBytes = iconBytesById[ext.iconId],
+                        fallbackIcon = Icons.Rounded.Extension,
+                        contentDescription = ext.name,
+                        containerSize = 22.dp,
+                        fallbackTint = AexDeckColors.AccentSky,
+                        fallbackContainerColor = AexDeckColors.AccentBlue.copy(alpha = 0.16f),
+                      )
+                    }
+                    Text(
+                      text = ext.name.uppercase(),
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = AexDeckColors.TextMuted,
+                    )
+                  }
                   if (ext.version.isNotBlank()) {
                     Text(
                       text = "v${ext.version}",

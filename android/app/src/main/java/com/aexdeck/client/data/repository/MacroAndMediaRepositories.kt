@@ -128,33 +128,39 @@ class MacroRepositoryImpl @Inject constructor(
     paramsJson: String,
     iconId: String,
   ): MacroTile = withContext(ioDispatcher) {
-    val cleanExtId = extensionId.trim()
-    val cleanAction = action.action.trim()
+    val cleanExtId = sanitizeTileText(extensionId, 64)
+    val cleanAction = sanitizeTileText(action.action, 64)
+    require(cleanExtId.isNotEmpty() && cleanAction.isNotEmpty()) {
+      "Extension ID and action must be non-empty"
+    }
     val tileId = AexDeckDatabase.pinnedExtensionTileId(
       extensionId = cleanExtId,
       action = cleanAction,
       suffix = UUID.randomUUID().toString().take(8),
     )
     val position = macroTileDao.maxPosition() + 1
-    val resolvedTitle = title.trim().ifBlank { action.label.ifBlank { cleanAction } }
+    val resolvedTitle = sanitizeTileText(title, 64)
+      .ifBlank { sanitizeTileText(action.label, 64) }
+      .ifBlank { cleanAction }
+    val boundedParams = paramsJson.trim().take(MAX_EXTENSION_PARAMS_JSON_CHARS)
     val entity = MacroTileEntity(
       id = tileId,
       title = resolvedTitle,
-      subtitle = action.description.trim(),
+      subtitle = sanitizeTileText(action.description, 160),
       action = cleanAction,
-      iconKey = action.icon.trim().ifBlank { "extension" },
+      iconKey = sanitizeTileText(action.icon, 32).ifBlank { "extension" },
       position = position,
       enabled = true,
       desktopId = "",
-      iconId = iconId.trim(),
+      iconId = sanitizeExtIconId(iconId).orEmpty(),
       extensionId = cleanExtId,
-      paramsJson = paramsJson.trim(),
-      stateVar = action.stateVar.trim(),
-      badgeVar = action.badgeVar.trim(),
-      accentKey = action.accent.trim(),
+      paramsJson = boundedParams,
+      stateVar = sanitizeTileText(action.stateVar, 64),
+      badgeVar = sanitizeTileText(action.badgeVar, 64),
+      accentKey = sanitizeTileText(action.accent, 24),
       requireConfirm = action.confirm,
-      confirmTitle = action.confirmTitle.trim(),
-      confirmBody = action.confirmBody.trim(),
+      confirmTitle = sanitizeTileText(action.confirmTitle, 80),
+      confirmBody = sanitizeTileText(action.confirmBody, 200),
     )
     macroTileDao.upsert(entity)
     entity.toDomain()
@@ -166,11 +172,19 @@ class MacroRepositoryImpl @Inject constructor(
     paramsJson: String,
   ) = withContext(ioDispatcher) {
     val existing = macroTileDao.getById(tileId.trim()) ?: return@withContext
+    val cleanTitle = sanitizeTileText(title, 64).ifBlank { existing.title }
     val updated = existing.copy(
-      title = title.trim().ifBlank { existing.title },
-      paramsJson = paramsJson.trim(),
+      title = cleanTitle,
+      paramsJson = paramsJson.trim().take(MAX_EXTENSION_PARAMS_JSON_CHARS),
     )
     macroTileDao.upsert(updated)
+  }
+
+  override fun clearExtensionIconCache() {
+    synchronized(extIconCacheLock) {
+      extIconCache.clear()
+      extIconCacheBytes = 0L
+    }
   }
 
   override suspend fun unpinTileById(id: String) = withContext(ioDispatcher) {
@@ -288,6 +302,28 @@ class MacroRepositoryImpl @Inject constructor(
     const val MAX_EXT_ICON_ENTRIES = 64
     const val MAX_EXT_ICON_ENTRY_BYTES = 128 * 1024
     const val MAX_EXT_ICON_TOTAL_BYTES = 4L * 1024L * 1024L
+    const val MAX_EXTENSION_PARAMS_JSON_CHARS = 4096
+
+    fun sanitizeTileText(raw: String, maxLen: Int): String {
+      if (raw.isEmpty() || maxLen <= 0) return ""
+      val sb = StringBuilder(minOf(raw.length, maxLen))
+      var lastSpace = true
+      for (ch in raw) {
+        if (Character.getType(ch) == Character.FORMAT.toInt()) continue
+        if (ch == '\r' || ch == '\n' || ch == '\t' || ch.isWhitespace()) {
+          if (!lastSpace && sb.length < maxLen) {
+            sb.append(' ')
+            lastSpace = true
+          }
+          continue
+        }
+        if (Character.isISOControl(ch)) continue
+        if (sb.length >= maxLen) break
+        sb.append(ch)
+        lastSpace = false
+      }
+      return sb.toString().trim()
+    }
   }
 }
 

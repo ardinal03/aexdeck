@@ -1101,7 +1101,7 @@ object AexDeckProtocol {
   private fun JsonObject.optionalLongField(key: String): Long? =
     (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
 
-  private const val MAX_EXTENSIONS_COUNT = 32
+  internal const val MAX_EXTENSIONS_COUNT = 32
   private const val MAX_RAW_EXTENSIONS_SCAN = 128
   private const val MAX_EXTENSION_TILE_ACTIONS = 32
   private const val MAX_EXTENSION_PARAM_FIELDS = 16

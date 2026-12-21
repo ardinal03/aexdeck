@@ -55,6 +55,10 @@ jobs:
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
           shellcheck scripts/*.sh .agents/skills/*/scripts/*.sh
+          python3 -B -m py_compile sdk/python/aexdeck_ext.py examples/ext-pomodoro-python/main.py
+          PACK_TMP="$(mktemp -d)"
+          ./scripts/pack-ext.sh examples/ext-pomodoro-python "$PACK_TMP"
+          rm -rf "$PACK_TMP"
           ./.agents/skills/aexdeck-security-review/scripts/audit-invariants.sh
 
       - name: Vet
