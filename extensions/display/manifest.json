@@ -3,7 +3,7 @@
   "id": "display",
   "name": "Display & Night Light",
   "description": "Control built-in and external monitor brightness (DDC/CI, gamma) and GNOME Night Light",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entrypoint": "aexdeck-ext-display",
   "actions": [
     "display_get",

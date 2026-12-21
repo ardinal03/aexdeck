@@ -3,7 +3,7 @@
   "id": "quickfocus",
   "name": "Quick Focus",
   "description": "List and focus open GNOME desktop windows from Android",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entrypoint": "aexdeck-ext-quickfocus",
   "actions": [
     "windows_get",

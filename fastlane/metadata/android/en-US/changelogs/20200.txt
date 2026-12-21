@@ -1,0 +1,5 @@
+AEXDeck v2.2.0:
+- Pluggable Extensions v2: pin live Dynamic Macro Tiles with custom parameters, real-time status/countdown badges, custom icons, and confirmation dialogs directly to your Dashboard.
+- Added Lock Screen confirmation dialog before locking Ubuntu.
+- Multi-language host extensions (Go, Python 3, Node.js) with .aexext bundles and Official Registry support.
+- Non-destructive database upgrade preserving all saved hosts and pinned apps, plus full-stack security hardening.

@@ -3,7 +3,7 @@
   "id": "web",
   "name": "Web Links & Chrome Profiles",
   "description": "Open bookmarked URLs in chosen Google Chrome profiles or default browser",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entrypoint": "aexdeck-ext-web",
   "actions": [
     "web_profiles_get",

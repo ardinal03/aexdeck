@@ -3,7 +3,7 @@
   "id": "battery",
   "name": "Battery & Peripherals",
   "description": "Monitor laptop, Bluetooth (BlueZ), and Samsung Galaxy Buds battery levels",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entrypoint": "aexdeck-ext-battery",
   "actions": [
     "battery_get",

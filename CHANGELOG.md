@@ -5,6 +5,24 @@ All notable changes to **AEXDeck** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-21
+
+### Added
+- **Pluggable Out-of-Process Extensions Platform (v1 & v2):**
+  - Split Ubuntu packaging into `aexdeck` Core (App Launcher, Audio Studio, MPRIS2 Media, Lock Screen, Extension Host) plus 6 optional official extension `.deb` packages (`aexdeck-ext-{quickfocus,notifications,display,power,battery,web}`) and convenience metapackage `aexdeck-extensions`, with `Breaks`/`Replaces: aexdeck (<= 2.1.0)` for clean upgrades.
+  - Added out-of-process extension supervisor over private `0600` Unix domain sockets with `SO_PEERCRED` PID validation, 256-bit per-spawn auth tokens, `O_NOFOLLOW` + `/proc/self/fd/3` verified execution for native binaries, full-directory canonical SHA-256 tree digests, and explicit user approval (`pending_approval`) on install, upgrade, or file tampering.
+  - **Dynamic Macro Tiles & Live Variables (`aexdeck-1`):** Extensions can declare `tile_actions` (`params_schema`, `kind`, `state_var`, `badge_var`, `accent`, `confirm`), `variables`, and custom `.png`/`.svg` icons (`ext_get_icon`) to pin live interactive tiles onto the Android Dashboard without updating the APK.
+  - **Multi-Language Sandboxed Runtimes & SDKs:** Added zero-dependency Python 3 (`/usr/bin/python3 -I -B`, `sdk/python/aexdeck_ext.py`) and Node.js (`/usr/bin/node`, `sdk/node/aexdeck-ext.mjs`) SDKs alongside Go (`internal/extsdk`), plus the reference Python Pomodoro extension (`examples/ext-pomodoro-python/`) and `./scripts/pack-ext.sh`.
+  - **`.aexext` Bundle Installer & Official GitHub Registry:** Added CLI (`aexdeck ext install/uninstall/catalog`) and GTK3 Extensions tab (`Install .aexext...`, `Store Catalog`, `Remove`) backed by an SSRF-hardened HTTPS-only catalog client (`registry/extensions.json`) with mandatory SHA-256 verification.
+- **Android Dynamic Deck UI & Non-Destructive Room `v1 → v2` Migration:**
+  - Added `+ Add` extension tile picker (`ExtensionTilePickerSheet`), typed parameter form (`DynamicParamFormSheet`), confirmation dialogs for `confirm: true` extension tiles and **Lock Screen**, live active/badge rendering from `extension_vars_state`, edit-mode parameter reconfiguration, and auto-hide when an extension is disabled without deleting saved tiles.
+  - Added non-destructive `MIGRATION_1_2` preserving all existing saved hosts and pinned tiles with exported schema `android/app/schemas/.../2.json`.
+- **Manual-First Host Lifecycle & Opt-In Login Autostart:**
+  - Disabled automatic `systemd --user` startup on Ubuntu login by default; launching `aexdeck` manually opens the GTK3 desktop window alongside the system tray icon, while `systemctl --user enable --now aexdeck.service` remains available for opt-in background autostart.
+
+### Security
+- **Multi-Track Full-Stack Hardening:** Hardened extension subprocess environment allowlisting, `O_NOFOLLOW` file reads, atomic `0600` preference locking (`flock`), rollback on approval-reset failure, pre-install manifest ID enforcement in registry downloads, IPv4-mapped/CGNAT/reserved SSRF IP blocking, Unicode control/Bidi sanitization across Go and Android, and bounded IPC concurrency in Go, Python, and Node SDKs.
+
 ## [2.1.0] - 2026-12-16
 
 ### Added
