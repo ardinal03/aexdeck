@@ -68,34 +68,32 @@ jobs:
           ./scripts/package.sh
           ./build/aexdeck --version
           DEB_FILE=$(ls dist/aexdeck_*.deb | head -n1)
-          QF_DEB=$(ls dist/aexdeck-ext-quickfocus_*.deb | head -n1)
-          NT_DEB=$(ls dist/aexdeck-ext-notifications_*.deb | head -n1)
+          META_DEB=$(ls dist/aexdeck-extensions_*_all.deb | head -n1)
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/systemd/user/aexdeck.service"
           ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "graphical-session.target.wants"
           dpkg-deb --fsys-tarfile "$DEB_FILE" | tar -xO ./usr/lib/systemd/user/aexdeck.service | grep -q "^ExecStart=/usr/bin/aexdeck --background$"
           dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/lib/modules-load.d/aexdeck-i2c.conf"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-ddcutil.sh"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-bluez-battery.sh"
-          dpkg-deb --contents "$DEB_FILE" | grep -Fq "./usr/share/aexdeck/scripts/setup-fan-control.sh"
           ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "aexdeck-bridge@aexdeck.dev"
-          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/quickfocus/manifest.json"
-          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/quickfocus/aexdeck-ext-quickfocus"
-          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/aexdeck/scripts/setup-quick-focus.sh"
-          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json"
-          dpkg-deb --contents "$QF_DEB" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
-          dpkg-deb --contents "$NT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/notifications/manifest.json"
-          dpkg-deb --contents "$NT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/notifications/aexdeck-ext-notifications"
+          ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "60-aexdeck-i2c.rules"
+          ! dpkg-deb --contents "$DEB_FILE" | grep -Fq "60-aexdeck-fan.rules"
+          for ext in quickfocus notifications display power battery web; do
+            EXT_DEB=$(ls "dist/aexdeck-ext-${ext}_"*.deb | head -n1)
+            dpkg-deb --contents "$EXT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/${ext}/manifest.json"
+            dpkg-deb --contents "$EXT_DEB" | grep -Fq "./usr/lib/aexdeck/extensions/${ext}/aexdeck-ext-${ext}"
+          done
+          dpkg-deb --contents "$(ls dist/aexdeck-ext-quickfocus_*.deb | head -n1)" | grep -Fq "./usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
+          dpkg-deb --contents "$(ls dist/aexdeck-ext-display_*.deb | head -n1)" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
+          dpkg-deb --contents "$(ls dist/aexdeck-ext-power_*.deb | head -n1)" | grep -Fq "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"
+          dpkg-deb --contents "$(ls dist/aexdeck-ext-battery_*.deb | head -n1)" | grep -Fq "./usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+          dpkg-deb --info "$META_DEB" | grep -Fq "aexdeck-ext-web"
           shellcheck -s sh \
             packaging/root/DEBIAN/postinst \
             packaging/root/DEBIAN/prerm \
             packaging/root/DEBIAN/postrm \
-            packaging/root-ext-quickfocus/DEBIAN/postinst \
-            packaging/root-ext-notifications/DEBIAN/postinst
+            packaging/root-ext-*/DEBIAN/postinst \
+            packaging/root-ext-*/DEBIAN/postrm
 
   android-client:
     name: Android Client (Kotlin + Lint + R8)

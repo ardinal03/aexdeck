@@ -34,19 +34,15 @@ import (
 )
 
 type Background struct {
-	server       *http.Server
-	discovery    *discovery.Manager
-	connManager  *connmanager.Manager
-	hostIdentity *identity.HostIdentity
-	store        *identity.Store
-	volumeCtrl   *VolumeController
-	mediaCtrl    *MediaController
-	displayCtrl  *DisplayController
-	batteryCtrl  *BatteryController
-	appsCtrl     *AppsController
-	audioCtrl    *AudioController
-	webCtrl         *WebController
-	powerCtrl       *PowerController
+	server          *http.Server
+	discovery       *discovery.Manager
+	connManager     *connmanager.Manager
+	hostIdentity    *identity.HostIdentity
+	store           *identity.Store
+	volumeCtrl      *VolumeController
+	mediaCtrl       *MediaController
+	appsCtrl        *AppsController
+	audioCtrl       *AudioController
 	extMgr          *extmanager.Manager
 	connectNotifier *HostConnectionNotifier
 	closers         []io.Closer
@@ -270,36 +266,14 @@ func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, developm
 			b.connManager.BroadcastMessage(transport.TypeMediaState, state)
 		}
 	})
-	displayBackend := NewDBusDisplayBackend()
-	externalBackend := NewHybridExternalDisplayBackend(NewDDCUtilBackend(), displayBackend)
-	b.displayCtrl = NewDisplayController(displayBackend, externalBackend, dir, func(state transport.DisplayStatePayload) {
-		if b.connManager != nil {
-			b.connManager.BroadcastMessage(transport.TypeDisplayState, state)
-		}
-	})
-	batteryBackend := NewDBusBatteryBackend()
-	b.batteryCtrl = NewBatteryController(batteryBackend, func(state transport.BatteryStatePayload) {
-		if b.connManager != nil {
-			b.connManager.BroadcastMessage(transport.TypeBatteryState, state)
-		}
-	})
-	b.batteryCtrl.SetGalaxyBudsProvider(NewGalaxyBudsBatteryMonitor())
 	b.appsCtrl = NewAppsController(NewXDGAppsBackend())
-	b.webCtrl = NewWebController(NewChromeWebBackend())
 	b.audioCtrl = NewAudioController(NewPactlAudioBackend(), func(state transport.AudioStatePayload) {
 		if b.connManager != nil {
 			b.connManager.BroadcastMessage(transport.TypeAudioState, state)
 		}
 	})
-	powerBackend := NewDBusPowerBackend()
-	b.powerCtrl = NewPowerController(powerBackend, NewSysfsHwmonBackend(), func(state transport.PowerStatePayload) {
-		if b.connManager != nil {
-			b.connManager.BroadcastMessage(transport.TypePowerState, state)
-		}
-	})
-	b.powerCtrl.SetResourcesBackend(NewProcSystemResourcesBackend())
 	b.connectNotifier = NewHostConnectionNotifier()
-	b.closers = []io.Closer{mediaBackend, displayBackend, batteryBackend, powerBackend}
+	b.closers = []io.Closer{mediaBackend}
 
 	extMgr, err := extmanager.NewManager(extmanager.Config{
 		ConfigDir:   configDir,
@@ -383,28 +357,10 @@ func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, developm
 				_ = b.connManager.SendMessage(deviceID, transport.TypeMediaState, state)
 			}(sess.DeviceID)
 			go func(deviceID string) {
-				syncCtx, cancel := context.WithTimeout(bgCtx, displayRefreshTimeout)
-				defer cancel()
-				state := b.displayCtrl.GetState(syncCtx)
-				_ = b.connManager.SendMessage(deviceID, transport.TypeDisplayState, state)
-			}(sess.DeviceID)
-			go func(deviceID string) {
-				syncCtx, cancel := context.WithTimeout(bgCtx, batteryCmdTimeout)
-				defer cancel()
-				state := b.batteryCtrl.GetState(syncCtx)
-				_ = b.connManager.SendMessage(deviceID, transport.TypeBatteryState, state)
-			}(sess.DeviceID)
-			go func(deviceID string) {
 				syncCtx, cancel := context.WithTimeout(bgCtx, audioCmdTimeout)
 				defer cancel()
 				state := b.audioCtrl.GetState(syncCtx)
 				_ = b.connManager.SendMessage(deviceID, transport.TypeAudioState, state)
-			}(sess.DeviceID)
-			go func(deviceID string) {
-				syncCtx, cancel := context.WithTimeout(bgCtx, powerCmdTimeout)
-				defer cancel()
-				state := b.powerCtrl.GetState(syncCtx)
-				_ = b.connManager.SendMessage(deviceID, transport.TypePowerState, state)
 			}(sess.DeviceID)
 			go func(deviceID string) {
 				if b.extMgr != nil {
@@ -422,12 +378,8 @@ func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, developm
 			output, err := executeMacroWithServices(cmd.Action, cmd.MacroID, cmd.Params, macroControllers{
 				volume:      b.volumeCtrl,
 				media:       b.mediaCtrl,
-				display:     b.displayCtrl,
-				battery:     b.batteryCtrl,
 				apps:        b.appsCtrl,
 				audio:       b.audioCtrl,
-				web:         b.webCtrl,
-				power:       b.powerCtrl,
 				extDispatch: b.extMgr.DispatchAction,
 			})
 			if err != nil {
@@ -441,10 +393,7 @@ func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, developm
 	b.connManager.SetHostVersion(buildinfo.Version)
 	b.volumeCtrl.StartWatcher(bgCtx)
 	b.mediaCtrl.StartWatcher(bgCtx)
-	b.displayCtrl.StartWatcher(bgCtx)
-	b.batteryCtrl.StartWatcher(bgCtx)
 	b.audioCtrl.StartWatcher(bgCtx)
-	b.powerCtrl.StartWatcher(bgCtx)
 	b.extMgr.Start()
 
 	// 4. Add Transports

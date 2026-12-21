@@ -16,7 +16,7 @@ LDFLAGS="-s -w -X aexdeck/internal/buildinfo.Version=${VERSION} -X aexdeck/inter
 
 CGO_ENABLED=1 go build -trimpath -ldflags "${LDFLAGS}" -o build/aexdeck ./cmd/aexdeck
 
-for ext in quickfocus notifications; do
+for ext in quickfocus notifications display power battery web; do
   EXT_OUT="build/extensions/${ext}"
   mkdir -p "${EXT_OUT}"
   CGO_ENABLED=1 go build -trimpath -ldflags "${LDFLAGS}" -o "${EXT_OUT}/aexdeck-ext-${ext}" "./extensions/${ext}"

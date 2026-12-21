@@ -133,6 +133,7 @@ fun PowerScreen(
       containerColor = Color.Transparent,
       topBar = {
         PowerTopBar(
+          title = state.topBarTitle,
           subtitle = state.topBarSubtitle,
           isRefreshing = state.isRefreshing,
           onNavigateBack = onNavigateBack,
@@ -145,7 +146,13 @@ fun PowerScreen(
           .fillMaxSize()
           .padding(innerPadding),
       ) {
-        val isSideBySide = windowWidthSizeClass != WindowWidthSizeClass.Compact && maxWidth > maxHeight
+        val availableResources = state.powerState.resources?.takeIf { state.powerEnabled && it.available }
+        val hasLeftPane = state.powerEnabled
+        val hasRightPane = availableResources != null || state.batteryEnabled
+        val isSideBySide = windowWidthSizeClass != WindowWidthSizeClass.Compact &&
+          maxWidth > maxHeight &&
+          hasLeftPane &&
+          hasRightPane
 
         if (isSideBySide) {
           val leftScroll = rememberScrollState()
@@ -207,16 +214,17 @@ fun PowerScreen(
                   .padding(start = 8.dp, end = 18.dp, top = 4.dp, bottom = 72.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
               ) {
-                val resources = state.powerState.resources
-                if (resources != null && resources.available) {
-                  SystemResourcesCard(resources = resources)
+                if (availableResources != null) {
+                  SystemResourcesCard(resources = availableResources)
                 }
-                BatteriesSectionCard(
-                  batteryState = state.batteryState,
-                  focusedDeviceId = state.focusedBatteryDeviceId,
-                  isRefreshing = state.isRefreshing,
-                  onRetry = viewModel::refreshAll,
-                )
+                if (state.batteryEnabled) {
+                  BatteriesSectionCard(
+                    batteryState = state.batteryState,
+                    focusedDeviceId = state.focusedBatteryDeviceId,
+                    isRefreshing = state.isRefreshing,
+                    onRetry = viewModel::refreshAll,
+                  )
+                }
               }
               AexDeckScrollbarOverlay(
                 scrollState = rightScroll,
@@ -234,36 +242,39 @@ fun PowerScreen(
                 .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 84.dp),
               verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-              PowerProfileCard(
-                powerState = state.powerState,
-                isUpdating = state.isSettingProfile,
-                onSelectProfile = viewModel::selectPowerProfile,
-              )
-              if (state.powerState.fan.supported || state.powerState.fan.fans.isNotEmpty() || state.powerState.thermal.available) {
-                FanAndThermalCard(
-                  fan = state.powerState.fan,
-                  thermal = state.powerState.thermal,
-                  isTogglingFan = state.isTogglingFan,
-                  onSelectFanMode = viewModel::setFanMode,
+              if (state.powerEnabled) {
+                PowerProfileCard(
+                  powerState = state.powerState,
+                  isUpdating = state.isSettingProfile,
+                  onSelectProfile = viewModel::selectPowerProfile,
+                )
+                if (state.powerState.fan.supported || state.powerState.fan.fans.isNotEmpty() || state.powerState.thermal.available) {
+                  FanAndThermalCard(
+                    fan = state.powerState.fan,
+                    thermal = state.powerState.thermal,
+                    isTogglingFan = state.isTogglingFan,
+                    onSelectFanMode = viewModel::setFanMode,
+                  )
+                }
+                if (availableResources != null) {
+                  SystemResourcesCard(resources = availableResources)
+                }
+                SystemPowerActionsCard(
+                  actions = state.powerState.actions,
+                  isLockExecuting = state.isLockExecuting,
+                  executingAction = state.executingPowerAction,
+                  onLockScreen = viewModel::lockScreen,
+                  onRequestAction = viewModel::requestPowerAction,
                 )
               }
-              val resources = state.powerState.resources
-              if (resources != null && resources.available) {
-                SystemResourcesCard(resources = resources)
+              if (state.batteryEnabled) {
+                BatteriesSectionCard(
+                  batteryState = state.batteryState,
+                  focusedDeviceId = state.focusedBatteryDeviceId,
+                  isRefreshing = state.isRefreshing,
+                  onRetry = viewModel::refreshAll,
+                )
               }
-              SystemPowerActionsCard(
-                actions = state.powerState.actions,
-                isLockExecuting = state.isLockExecuting,
-                executingAction = state.executingPowerAction,
-                onLockScreen = viewModel::lockScreen,
-                onRequestAction = viewModel::requestPowerAction,
-              )
-              BatteriesSectionCard(
-                batteryState = state.batteryState,
-                focusedDeviceId = state.focusedBatteryDeviceId,
-                isRefreshing = state.isRefreshing,
-                onRetry = viewModel::refreshAll,
-              )
             }
 
             AexDeckScrollbarOverlay(
@@ -297,6 +308,7 @@ fun PowerScreen(
 
 @Composable
 private fun PowerTopBar(
+  title: String,
   subtitle: String,
   isRefreshing: Boolean,
   onNavigateBack: () -> Unit,
@@ -330,7 +342,7 @@ private fun PowerTopBar(
 
     Column(modifier = Modifier.weight(1f)) {
       Text(
-        text = "Power & Thermal",
+        text = title,
         style = MaterialTheme.typography.headlineSmall,
         color = AexDeckColors.TextPrimary,
         maxLines = 1,

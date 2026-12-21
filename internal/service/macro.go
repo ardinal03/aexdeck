@@ -144,6 +144,22 @@ func executeMacroWithAllControllers(
 	})
 }
 
+func dispatchExtensionFallback(
+	ctx context.Context,
+	ctrls macroControllers,
+	extName, action, macroID string,
+	params json.RawMessage,
+) (string, error) {
+	if ctrls.extDispatch != nil {
+		out, err := ctrls.extDispatch(ctx, action, macroID, params)
+		if errors.Is(err, extmanager.ErrActionNotFound) {
+			return "", fmt.Errorf("%s extension is not installed", extName)
+		}
+		return out, err
+	}
+	return "", fmt.Errorf("%s controller unavailable", extName)
+}
+
 func executeMacroWithServices(
 	action, macroID string,
 	params json.RawMessage,
@@ -357,7 +373,7 @@ func executeMacroWithServices(
 
 	case "display_get":
 		if displayCtrl == nil {
-			return "", fmt.Errorf("display controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "display", "display_get", macroID, params)
 		}
 		state := displayCtrl.GetState(ctx)
 		data, err := json.Marshal(state)
@@ -368,7 +384,7 @@ func executeMacroWithServices(
 
 	case "display_refresh":
 		if displayCtrl == nil {
-			return "", fmt.Errorf("display controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "display", "display_refresh", macroID, params)
 		}
 		state := displayCtrl.Refresh(ctx)
 		data, err := json.Marshal(state)
@@ -379,7 +395,7 @@ func executeMacroWithServices(
 
 	case "display_set_brightness":
 		if displayCtrl == nil {
-			return "", fmt.Errorf("display controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "display", "display_set_brightness", macroID, params)
 		}
 		var req displaySetBrightnessParams
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -400,7 +416,7 @@ func executeMacroWithServices(
 
 	case "display_set_night_light":
 		if displayCtrl == nil {
-			return "", fmt.Errorf("display controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "display", "display_set_night_light", macroID, params)
 		}
 		var req displaySetNightLightParams
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -418,7 +434,7 @@ func executeMacroWithServices(
 
 	case "battery_get":
 		if batteryCtrl == nil {
-			return "", fmt.Errorf("battery controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "battery", "battery_get", macroID, params)
 		}
 		state := batteryCtrl.GetState(ctx)
 		data, err := json.Marshal(state)
@@ -429,7 +445,7 @@ func executeMacroWithServices(
 
 	case "battery_refresh":
 		if batteryCtrl == nil {
-			return "", fmt.Errorf("battery controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "battery", "battery_refresh", macroID, params)
 		}
 		state := batteryCtrl.Refresh(ctx)
 		data, err := json.Marshal(state)
@@ -692,7 +708,7 @@ func executeMacroWithServices(
 
 	case "web_profiles_get":
 		if webCtrl == nil {
-			return "", fmt.Errorf("web controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "web", "web_profiles_get", macroID, params)
 		}
 		res, err := webCtrl.GetProfiles(ctx)
 		if err != nil {
@@ -706,7 +722,7 @@ func executeMacroWithServices(
 
 	case "web_open_url":
 		if webCtrl == nil {
-			return "", fmt.Errorf("web controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "web", "web_open_url", macroID, params)
 		}
 		var req webOpenURLParams
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -724,7 +740,7 @@ func executeMacroWithServices(
 
 	case "power_get":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_get", macroID, params)
 		}
 		state := powerCtrl.GetState(ctx)
 		data, err := json.Marshal(state)
@@ -735,7 +751,7 @@ func executeMacroWithServices(
 
 	case "power_refresh":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_refresh", macroID, params)
 		}
 		state := powerCtrl.Refresh(ctx)
 		data, err := json.Marshal(state)
@@ -746,7 +762,7 @@ func executeMacroWithServices(
 
 	case "power_set_profile":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_set_profile", macroID, params)
 		}
 		var req powerSetProfileParams
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -764,7 +780,7 @@ func executeMacroWithServices(
 
 	case "fan_set_mode":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "fan_set_mode", macroID, params)
 		}
 		var req fanSetModeParams
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -782,32 +798,25 @@ func executeMacroWithServices(
 
 	case "power_suspend":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_suspend", macroID, params)
 		}
 		return powerCtrl.ExecutePowerAction(ctx, PowerActionSuspend)
 
 	case "power_restart":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_restart", macroID, params)
 		}
 		return powerCtrl.ExecutePowerAction(ctx, PowerActionRestart)
 
 	case "power_shutdown":
 		if powerCtrl == nil {
-			return "", fmt.Errorf("power controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "power", "power_shutdown", macroID, params)
 		}
 		return powerCtrl.ExecutePowerAction(ctx, PowerActionShutdown)
 
 	case "windows_get":
 		if windowsCtrl == nil {
-			if ctrls.extDispatch != nil {
-				out, err := ctrls.extDispatch(ctx, "windows_get", macroID, params)
-				if errors.Is(err, extmanager.ErrActionNotFound) {
-					return "", fmt.Errorf("quickfocus extension is not installed")
-				}
-				return out, err
-			}
-			return "", fmt.Errorf("windows controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "quickfocus", "windows_get", macroID, params)
 		}
 		state := windowsCtrl.GetState(ctx)
 		data, err := json.Marshal(state)
@@ -818,14 +827,7 @@ func executeMacroWithServices(
 
 	case "window_focus":
 		if windowsCtrl == nil {
-			if ctrls.extDispatch != nil {
-				out, err := ctrls.extDispatch(ctx, "window_focus", macroID, params)
-				if errors.Is(err, extmanager.ErrActionNotFound) {
-					return "", fmt.Errorf("quickfocus extension is not installed")
-				}
-				return out, err
-			}
-			return "", fmt.Errorf("windows controller unavailable")
+			return dispatchExtensionFallback(ctx, ctrls, "quickfocus", "window_focus", macroID, params)
 		}
 		var req windowFocusParams
 		if err := json.Unmarshal(params, &req); err != nil {

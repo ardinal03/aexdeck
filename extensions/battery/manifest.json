@@ -1,0 +1,16 @@
+{
+  "api_version": 1,
+  "id": "battery",
+  "name": "Battery & Peripherals",
+  "description": "Monitor laptop, Bluetooth (BlueZ), and Samsung Galaxy Buds battery levels",
+  "version": "2.1.0",
+  "entrypoint": "aexdeck-ext-battery",
+  "actions": [
+    "battery_get",
+    "battery_refresh"
+  ],
+  "state_types": [
+    "battery_state"
+  ],
+  "doctor_hint": "Optional BlueZ Experimental setup: sudo /usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+}

@@ -1,0 +1,21 @@
+{
+  "api_version": 1,
+  "id": "power",
+  "name": "Power, Fan & Resources",
+  "description": "Control GNOME Power Profiles, fan boost (hwmon), thermal telemetry, system resources, and power actions",
+  "version": "2.1.0",
+  "entrypoint": "aexdeck-ext-power",
+  "actions": [
+    "power_get",
+    "power_refresh",
+    "power_set_profile",
+    "fan_set_mode",
+    "power_suspend",
+    "power_restart",
+    "power_shutdown"
+  ],
+  "state_types": [
+    "power_state"
+  ],
+  "doctor_hint": "Optional Fan Boost setup: sudo /usr/share/aexdeck/scripts/setup-fan-control.sh"
+}

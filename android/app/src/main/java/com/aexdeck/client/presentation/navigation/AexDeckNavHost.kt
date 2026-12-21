@@ -62,13 +62,20 @@ fun AexDeckNavHost(
   val reconnectingState by sessionViewModel.reconnectingState.collectAsStateWithLifecycle()
   val backStackEntry by navController.currentBackStackEntryAsState()
 
-  // Auto-pop QuickFocusRoute back to DashboardRoute if the quickfocus extension is disabled on host.
+  // Auto-pop extension sub-screens back to DashboardRoute if their backing extension is disabled on host.
   LaunchedEffect(extensionsState, backStackEntry) {
-    if (
-      extensionsState.synced &&
-      !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS) &&
-      backStackEntry?.destination?.hasRoute<QuickFocusRoute>() == true
-    ) {
+    val destination = backStackEntry?.destination
+    val shouldPopForDisabledExtension = extensionsState.synced && destination != null && (
+      (destination.hasRoute<QuickFocusRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) ||
+        (destination.hasRoute<DisplayRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) ||
+        (
+          destination.hasRoute<PowerRoute>() &&
+            !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER) &&
+            !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)
+          ) ||
+        (destination.hasRoute<WebLinksRoute>() && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB))
+      )
+    if (shouldPopForDisabledExtension) {
       if (!navController.popBackStack(DashboardRoute, inclusive = false)) {
         navController.navigate(DashboardRoute) {
           popUpTo(0) { inclusive = true }

@@ -557,6 +557,18 @@ internal enum class PortraitDashboardHeaderSlot(val key: String) {
   PINNED_HEADER("dashboard-pinned-header"),
 }
 
+internal fun visiblePortraitDashboardHeaderSlots(
+  showSystemBento: Boolean,
+  quickFocusEnabled: Boolean,
+): List<PortraitDashboardHeaderSlot> =
+  PortraitDashboardHeaderSlot.entries.filter { slot ->
+    when (slot) {
+      PortraitDashboardHeaderSlot.BENTO -> showSystemBento
+      PortraitDashboardHeaderSlot.QUICK_FOCUS -> quickFocusEnabled
+      else -> true
+    }
+  }
+
 internal fun resolvePortraitPinnedReorderIndices(
   fromGridIndex: Int,
   toGridIndex: Int,
@@ -605,10 +617,12 @@ private fun PortraitDashboardContent(
   onPinnedAppClick: (MacroTile) -> Unit,
   onReorderPinnedApps: (Int, Int) -> Unit,
 ) {
-  val headerSlots = remember(state.quickFocusEnabled) {
-    PortraitDashboardHeaderSlot.entries.filter { slot ->
-      slot != PortraitDashboardHeaderSlot.QUICK_FOCUS || state.quickFocusEnabled
-    }
+  val showSystemBento = state.batteryEnabled || state.powerEnabled || state.displayEnabled
+  val headerSlots = remember(showSystemBento, state.quickFocusEnabled) {
+    visiblePortraitDashboardHeaderSlots(
+      showSystemBento = showSystemBento,
+      quickFocusEnabled = state.quickFocusEnabled,
+    )
   }
   val currentHeaderItemCount by rememberUpdatedState(headerSlots.size)
   val currentPinnedCount by rememberUpdatedState(pinnedApps.size)
@@ -694,6 +708,7 @@ private fun PortraitDashboardContent(
             PortraitDashboardHeaderSlot.PINNED_HEADER -> PinnedAppsHeader(
               pinnedCount = pinnedApps.size,
               isEditMode = state.isEditDeckMode,
+              showWebLinksButton = state.webEnabled,
               onToggleEditMode = onToggleEditDeckMode,
               onOpenWebLinks = onOpenWebLinks,
               onOpenAllApps = onOpenApps,
@@ -816,12 +831,14 @@ private fun LandscapeDashboardContent(
           onOpenAudioStudio = onOpenAudioStudio,
           onRetryUnavailable = onRetryVolumeUnavailable,
         )
-        SystemBentoBlock(
-          state = state,
-          onOpenPower = onOpenPower,
-          onRefreshBattery = onRefreshBattery,
-          onOpenDisplay = onOpenDisplay,
-        )
+        if (state.batteryEnabled || state.powerEnabled || state.displayEnabled) {
+          SystemBentoBlock(
+            state = state,
+            onOpenPower = onOpenPower,
+            onRefreshBattery = onRefreshBattery,
+            onOpenDisplay = onOpenDisplay,
+          )
+        }
         MediaControlCard(
           mediaState = state.mediaState,
           artworkBytes = state.mediaArtworkBytes,
@@ -877,6 +894,7 @@ private fun LandscapeDashboardContent(
       PinnedAppsHeader(
         pinnedCount = pinnedApps.size,
         isEditMode = state.isEditDeckMode,
+        showWebLinksButton = state.webEnabled,
         onToggleEditMode = onToggleEditDeckMode,
         onOpenWebLinks = onOpenWebLinks,
         onOpenAllApps = onOpenApps,
@@ -956,26 +974,199 @@ private fun SystemBentoBlock(
       .height(IntrinsicSize.Min),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Left Column: Power & Peripherals Card
-    PeripheralBatteryCard(
-      batteryState = state.batteryState,
-      isRefreshing = state.isRefreshingBattery,
-      activeProfileLabel = state.powerState.activeProfile?.shortLabel,
-      onOpenDetails = onOpenPower,
-      onRefresh = onRefreshBattery,
-      modifier = Modifier
-        .weight(1f)
-        .fillMaxHeight(),
-    )
+    // Left Column: Power & Peripherals Card (Battery-backed, or Power-only Bento when battery is disabled)
+    if (state.batteryEnabled) {
+      PeripheralBatteryCard(
+        batteryState = state.batteryState,
+        isRefreshing = state.isRefreshingBattery,
+        activeProfileLabel = if (state.powerEnabled) state.powerState.activeProfile?.shortLabel else null,
+        title = if (state.powerEnabled) "Power" else "Battery",
+        onOpenDetails = onOpenPower,
+        onRefresh = onRefreshBattery,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight(),
+      )
+    } else if (state.powerEnabled) {
+      PowerBentoCard(
+        powerState = state.powerState,
+        onClick = { onOpenPower(null) },
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight(),
+      )
+    }
 
     // Right Column: Symmetrical Enriched Display Card
-    DisplayBentoCard(
-      displayState = state.displayState,
-      onClick = onOpenDisplay,
-      modifier = Modifier
-        .weight(1f)
-        .fillMaxHeight(),
-    )
+    if (state.displayEnabled) {
+      DisplayBentoCard(
+        displayState = state.displayState,
+        onClick = onOpenDisplay,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight(),
+      )
+    }
+  }
+}
+
+@Composable
+private fun PowerBentoCard(
+  powerState: PowerState,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.97f else 1f,
+    animationSpec = spring(),
+    label = "powerBentoScale",
+  )
+
+  val profile = powerState.activeProfile
+  val isMaxBoost = powerState.fan.supported && powerState.fan.isMaxBoost
+  val accentColor = when {
+    isMaxBoost -> AexDeckColors.AmberPending
+    profile == PowerProfile.POWER_SAVER -> AexDeckColors.EmeraldConnected
+    profile == PowerProfile.PERFORMANCE -> AexDeckColors.UbuntuCoral
+    else -> AexDeckColors.AccentSky
+  }
+  val profileIcon = when (profile) {
+    PowerProfile.POWER_SAVER -> Icons.Rounded.EnergySavingsLeaf
+    PowerProfile.PERFORMANCE -> Icons.Rounded.Speed
+    PowerProfile.BALANCED, null -> Icons.Rounded.Bolt
+  }
+  val shape = RoundedCornerShape(22.dp)
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .scale(scale)
+      .aexDeckGlassSurface(
+        shape = shape,
+        accentTint = if (isMaxBoost) AexDeckColors.AmberPending else null,
+        borderColor = if (isMaxBoost) AexDeckColors.AmberPending else null,
+        surfaceAlpha = 0.70f,
+      )
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick,
+      )
+      .padding(horizontal = 14.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(accentColor.copy(alpha = 0.16f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = profileIcon,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        Text(
+          text = "Power",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = AexDeckColors.TextPrimary,
+          maxLines = 1,
+        )
+      }
+
+      if (isMaxBoost) {
+        Text(
+          text = "Max",
+          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = AexDeckColors.AmberPending,
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(AexDeckColors.AmberPending.copy(alpha = 0.16f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
+    }
+
+    Column(
+      modifier = Modifier.weight(1f, fill = true),
+      verticalArrangement = Arrangement.Center,
+    ) {
+      if (!powerState.synced && profile == null) {
+        Text(
+          text = "Syncing power...",
+          style = MaterialTheme.typography.bodySmall,
+          color = AexDeckColors.TextMuted,
+        )
+      } else {
+        Text(
+          text = profile?.label ?: "System Power",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          color = AexDeckColors.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val detailParts = buildList {
+          if (powerState.fan.supported) {
+            add(
+              when (powerState.fan.mode) {
+                FanMode.MAX -> "Fan Max"
+                FanMode.AUTO -> "Fan Auto"
+                FanMode.MANUAL -> "Fan Manual"
+                FanMode.UNKNOWN -> "Fan"
+              },
+            )
+          }
+          powerState.resources?.takeIf { it.available }?.cpuPercent?.let { cpu ->
+            add("CPU ${cpu.toInt()}%")
+          }
+        }
+        if (detailParts.isNotEmpty()) {
+          Text(
+            text = detailParts.joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = UbuntuMonoFontFamily,
+            color = AexDeckColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "Controls",
+        style = MaterialTheme.typography.labelSmall,
+        color = AexDeckColors.TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Icon(
+        imageVector = Icons.Rounded.ChevronRight,
+        contentDescription = "Open Power & Thermal",
+        tint = AexDeckColors.TextMuted,
+        modifier = Modifier.size(14.dp),
+      )
+    }
   }
 }
 
@@ -1412,106 +1603,110 @@ private fun QuickActionsStrip(
       )
     }
 
-    // Slot 3: Fan (fallback -> Power Profile direct cycle)
-    if (powerState.fan.supported) {
-      val fan = powerState.fan
-      val isMax = fan.isMaxBoost
-      val fanAccent = when {
-        isMax -> AexDeckColors.AmberPending
-        fan.setupRequired -> AexDeckColors.TextSecondary
-        else -> AexDeckColors.AccentSky
+    // Slot 3: Fan (fallback -> Power Profile direct cycle), gated by power extension
+    if (state.powerEnabled) {
+      if (powerState.fan.supported) {
+        val fan = powerState.fan
+        val isMax = fan.isMaxBoost
+        val fanAccent = when {
+          isMax -> AexDeckColors.AmberPending
+          fan.setupRequired -> AexDeckColors.TextSecondary
+          else -> AexDeckColors.AccentSky
+        }
+        val fanStatus = when {
+          fan.setupRequired -> "Setup"
+          isMax -> "Max"
+          fan.mode == FanMode.AUTO -> "Auto"
+          fan.mode == FanMode.MANUAL -> "Manual"
+          else -> "--"
+        }
+        QuickActionStripTile(
+          icon = Icons.Rounded.Air,
+          label = "Fan",
+          status = fanStatus,
+          iconTint = fanAccent,
+          iconBgColor = if (isMax) AexDeckColors.AmberPending.copy(alpha = 0.18f) else AexDeckColors.SlateBg.copy(alpha = 0.72f),
+          statusColor = if (isMax || !fan.setupRequired) fanAccent else AexDeckColors.AmberPending,
+          accentTint = if (isMax) AexDeckColors.AmberPending else null,
+          borderColor = if (isMax) AexDeckColors.AmberPending else null,
+          badgeDotColor = if (fan.setupRequired) AexDeckColors.AmberPending else null,
+          isLoading = state.isTogglingFan,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleFanMode()
+          },
+          modifier = Modifier.weight(1f),
+        )
+      } else {
+        val profile = powerState.activeProfile
+        val profileIcon = when (profile) {
+          PowerProfile.POWER_SAVER -> Icons.Rounded.EnergySavingsLeaf
+          PowerProfile.PERFORMANCE -> Icons.Rounded.Speed
+          PowerProfile.BALANCED, null -> Icons.Rounded.Bolt
+        }
+        val profileAccent = when (profile) {
+          PowerProfile.POWER_SAVER -> AexDeckColors.EmeraldConnected
+          PowerProfile.PERFORMANCE -> AexDeckColors.UbuntuCoral
+          PowerProfile.BALANCED -> AexDeckColors.AccentSky
+          null -> AexDeckColors.TextPrimary
+        }
+        QuickActionStripTile(
+          icon = profileIcon,
+          label = "Power",
+          status = profile?.shortLabel ?: "Profile",
+          iconTint = profileAccent,
+          iconBgColor = profileAccent.copy(alpha = 0.16f),
+          statusColor = if (profile != null) profileAccent else AexDeckColors.TextSecondary,
+          accentTint = if (profile == PowerProfile.PERFORMANCE) AexDeckColors.UbuntuCoral else null,
+          borderColor = if (profile == PowerProfile.PERFORMANCE) AexDeckColors.UbuntuCoral else null,
+          isLoading = state.isCyclingPowerProfile,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onCyclePowerProfile()
+          },
+          modifier = Modifier.weight(1f),
+        )
       }
-      val fanStatus = when {
-        fan.setupRequired -> "Setup"
-        isMax -> "Max"
-        fan.mode == FanMode.AUTO -> "Auto"
-        fan.mode == FanMode.MANUAL -> "Manual"
-        else -> "--"
-      }
-      QuickActionStripTile(
-        icon = Icons.Rounded.Air,
-        label = "Fan",
-        status = fanStatus,
-        iconTint = fanAccent,
-        iconBgColor = if (isMax) AexDeckColors.AmberPending.copy(alpha = 0.18f) else AexDeckColors.SlateBg.copy(alpha = 0.72f),
-        statusColor = if (isMax || !fan.setupRequired) fanAccent else AexDeckColors.AmberPending,
-        accentTint = if (isMax) AexDeckColors.AmberPending else null,
-        borderColor = if (isMax) AexDeckColors.AmberPending else null,
-        badgeDotColor = if (fan.setupRequired) AexDeckColors.AmberPending else null,
-        isLoading = state.isTogglingFan,
-        onClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-          onToggleFanMode()
-        },
-        modifier = Modifier.weight(1f),
-      )
-    } else {
-      val profile = powerState.activeProfile
-      val profileIcon = when (profile) {
-        PowerProfile.POWER_SAVER -> Icons.Rounded.EnergySavingsLeaf
-        PowerProfile.PERFORMANCE -> Icons.Rounded.Speed
-        PowerProfile.BALANCED, null -> Icons.Rounded.Bolt
-      }
-      val profileAccent = when (profile) {
-        PowerProfile.POWER_SAVER -> AexDeckColors.EmeraldConnected
-        PowerProfile.PERFORMANCE -> AexDeckColors.UbuntuCoral
-        PowerProfile.BALANCED -> AexDeckColors.AccentSky
-        null -> AexDeckColors.TextPrimary
-      }
-      QuickActionStripTile(
-        icon = profileIcon,
-        label = "Power",
-        status = profile?.shortLabel ?: "Profile",
-        iconTint = profileAccent,
-        iconBgColor = profileAccent.copy(alpha = 0.16f),
-        statusColor = if (profile != null) profileAccent else AexDeckColors.TextSecondary,
-        accentTint = if (profile == PowerProfile.PERFORMANCE) AexDeckColors.UbuntuCoral else null,
-        borderColor = if (profile == PowerProfile.PERFORMANCE) AexDeckColors.UbuntuCoral else null,
-        isLoading = state.isCyclingPowerProfile,
-        onClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-          onCyclePowerProfile()
-        },
-        modifier = Modifier.weight(1f),
-      )
     }
 
-    // Slot 4: Night Light (fallback -> Display screen)
-    if (displayState.nightLight.supported) {
-      val isNightOn = displayState.nightLight.enabled || displayState.nightLight.active
-      val nightAccent = if (isNightOn) AexDeckColors.AmberPending else AexDeckColors.TextPrimary
-      QuickActionStripTile(
-        icon = Icons.Rounded.NightsStay,
-        label = "Night",
-        status = if (isNightOn) "On" else "Off",
-        iconTint = nightAccent,
-        iconBgColor = if (isNightOn) AexDeckColors.AmberPending.copy(alpha = 0.18f) else AexDeckColors.SlateBg.copy(alpha = 0.72f),
-        statusColor = if (isNightOn) AexDeckColors.AmberPending else AexDeckColors.TextMuted,
-        accentTint = if (isNightOn) AexDeckColors.AmberPending else null,
-        borderColor = if (isNightOn) AexDeckColors.AmberPending else null,
-        isLoading = state.isTogglingNightLight,
-        onClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-          onToggleNightLight()
-        },
-        modifier = Modifier.weight(1f),
-      )
-    } else {
-      val brightnessText = if (displayState.controllableDisplays.isNotEmpty()) {
-        "${displayState.masterBrightness}%"
+    // Slot 4: Night Light (fallback -> Display screen), gated by display extension
+    if (state.displayEnabled) {
+      if (displayState.nightLight.supported) {
+        val isNightOn = displayState.nightLight.enabled || displayState.nightLight.active
+        val nightAccent = if (isNightOn) AexDeckColors.AmberPending else AexDeckColors.TextPrimary
+        QuickActionStripTile(
+          icon = Icons.Rounded.NightsStay,
+          label = "Night",
+          status = if (isNightOn) "On" else "Off",
+          iconTint = nightAccent,
+          iconBgColor = if (isNightOn) AexDeckColors.AmberPending.copy(alpha = 0.18f) else AexDeckColors.SlateBg.copy(alpha = 0.72f),
+          statusColor = if (isNightOn) AexDeckColors.AmberPending else AexDeckColors.TextMuted,
+          accentTint = if (isNightOn) AexDeckColors.AmberPending else null,
+          borderColor = if (isNightOn) AexDeckColors.AmberPending else null,
+          isLoading = state.isTogglingNightLight,
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleNightLight()
+          },
+          modifier = Modifier.weight(1f),
+        )
       } else {
-        "Open"
+        val brightnessText = if (displayState.controllableDisplays.isNotEmpty()) {
+          "${displayState.masterBrightness}%"
+        } else {
+          "Open"
+        }
+        QuickActionStripTile(
+          icon = Icons.Rounded.Brightness6,
+          label = "Display",
+          status = brightnessText,
+          iconTint = AexDeckColors.UbuntuCoral,
+          iconBgColor = AexDeckColors.UbuntuOrange.copy(alpha = 0.16f),
+          statusColor = AexDeckColors.TextSecondary,
+          onClick = onOpenDisplay,
+          modifier = Modifier.weight(1f),
+        )
       }
-      QuickActionStripTile(
-        icon = Icons.Rounded.Brightness6,
-        label = "Display",
-        status = brightnessText,
-        iconTint = AexDeckColors.UbuntuCoral,
-        iconBgColor = AexDeckColors.UbuntuOrange.copy(alpha = 0.16f),
-        statusColor = AexDeckColors.TextSecondary,
-        onClick = onOpenDisplay,
-        modifier = Modifier.weight(1f),
-      )
     }
   }
 }
@@ -1622,6 +1817,7 @@ private fun QuickActionStripTile(
 private fun PinnedAppsHeader(
   pinnedCount: Int,
   isEditMode: Boolean,
+  showWebLinksButton: Boolean = true,
   onToggleEditMode: () -> Unit,
   onOpenWebLinks: () -> Unit,
   onOpenAllApps: () -> Unit,
@@ -1689,27 +1885,29 @@ private fun PinnedAppsHeader(
           }
         }
 
-        Row(
-          modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(AexDeckColors.SlateSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onOpenWebLinks)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Language,
-            contentDescription = null,
-            tint = AexDeckColors.UbuntuCoral,
-            modifier = Modifier.size(14.dp),
-          )
-          Text(
-            text = "Web",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = AexDeckColors.TextPrimary,
-          )
+        if (showWebLinksButton) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(AexDeckColors.SlateSurface)
+              .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+              .clickable(onClick = onOpenWebLinks)
+              .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Language,
+              contentDescription = null,
+              tint = AexDeckColors.UbuntuCoral,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = "Web",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = AexDeckColors.TextPrimary,
+            )
+          }
         }
 
         Row(

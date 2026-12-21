@@ -1,0 +1,18 @@
+{
+  "api_version": 1,
+  "id": "display",
+  "name": "Display & Night Light",
+  "description": "Control built-in and external monitor brightness (DDC/CI, gamma) and GNOME Night Light",
+  "version": "2.1.0",
+  "entrypoint": "aexdeck-ext-display",
+  "actions": [
+    "display_get",
+    "display_refresh",
+    "display_set_brightness",
+    "display_set_night_light"
+  ],
+  "state_types": [
+    "display_state"
+  ],
+  "doctor_hint": "Optional DDC/CI setup: sudo /usr/share/aexdeck/scripts/setup-ddcutil.sh"
+}

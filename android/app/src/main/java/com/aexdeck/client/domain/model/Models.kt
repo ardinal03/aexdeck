@@ -835,5 +835,9 @@ data class HostExtensionsState(
   companion object {
     const val EXTENSION_QUICK_FOCUS = "quickfocus"
     const val EXTENSION_NOTIFICATIONS = "notifications"
+    const val EXTENSION_DISPLAY = "display"
+    const val EXTENSION_POWER = "power"
+    const val EXTENSION_BATTERY = "battery"
+    const val EXTENSION_WEB = "web"
   }
 }

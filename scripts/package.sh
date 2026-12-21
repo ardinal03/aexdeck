@@ -12,7 +12,14 @@ export AEXDECK_VERSION="${VERSION}"
 
 ./scripts/build.sh
 
-rm -rf packaging/root packaging/root-ext-quickfocus packaging/root-ext-notifications
+ARCH=$(dpkg --print-architecture)
+mkdir -p dist
+
+rm -rf packaging/root packaging/root-ext-*
+
+# ==============================================================================
+# 1. Core Package: aexdeck (Platform + Apps, Audio, Media, Lock Screen)
+# ==============================================================================
 mkdir -p \
   packaging/root/DEBIAN \
   packaging/root/usr/bin \
@@ -23,10 +30,7 @@ mkdir -p \
   packaging/root/usr/share/icons/hicolor/64x64/apps \
   packaging/root/usr/share/icons/hicolor/128x128/apps \
   packaging/root/usr/share/icons/hicolor/256x256/apps \
-  packaging/root/usr/share/aexdeck/scripts \
-  packaging/root/usr/lib/systemd/user \
-  packaging/root/usr/lib/udev/rules.d \
-  packaging/root/usr/lib/modules-load.d
+  packaging/root/usr/lib/systemd/user
 
 cp build/aexdeck packaging/root/usr/bin/aexdeck
 chmod 0755 packaging/root/usr/bin/aexdeck
@@ -39,14 +43,6 @@ for sz in 48x48 64x64 128x128 256x256; do
 done
 cp packaging/aexdeck.service packaging/root/usr/lib/systemd/user/aexdeck.service
 
-cp packaging/60-aexdeck-i2c.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules
-cp packaging/60-aexdeck-fan.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules
-cp packaging/aexdeck-i2c.conf packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf
-
-cp scripts/setup-ddcutil.sh packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh
-cp scripts/setup-bluez-battery.sh packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh
-cp scripts/setup-fan-control.sh packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
-
 chmod 0644 \
   packaging/root/usr/share/applications/aexdeck.desktop \
   packaging/root/usr/share/icons/hicolor/scalable/apps/aexdeck.svg \
@@ -54,15 +50,7 @@ chmod 0644 \
   packaging/root/usr/share/icons/hicolor/64x64/apps/aexdeck.png \
   packaging/root/usr/share/icons/hicolor/128x128/apps/aexdeck.png \
   packaging/root/usr/share/icons/hicolor/256x256/apps/aexdeck.png \
-  packaging/root/usr/lib/systemd/user/aexdeck.service \
-  packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules \
-  packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules \
-  packaging/root/usr/lib/modules-load.d/aexdeck-i2c.conf
-
-chmod 0755 \
-  packaging/root/usr/share/aexdeck/scripts/setup-ddcutil.sh \
-  packaging/root/usr/share/aexdeck/scripts/setup-bluez-battery.sh \
-  packaging/root/usr/share/aexdeck/scripts/setup-fan-control.sh
+  packaging/root/usr/lib/systemd/user/aexdeck.service
 
 find packaging/root -type d -exec chmod 0755 {} +
 
@@ -78,20 +66,6 @@ case "$1" in
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
       gtk-update-icon-cache -f -t -q /usr/share/icons/hicolor || true
-    fi
-    if ! getent group i2c >/dev/null 2>&1; then
-      groupadd --system i2c || true
-    fi
-    if ! getent group aexdeck-fan >/dev/null 2>&1; then
-      groupadd --system aexdeck-fan || true
-    fi
-    if command -v modprobe >/dev/null 2>&1; then
-      modprobe i2c-dev || true
-    fi
-    if command -v udevadm >/dev/null 2>&1; then
-      udevadm control --reload-rules || true
-      udevadm trigger --subsystem-match=i2c-dev || true
-      udevadm trigger --subsystem-match=hwmon || true
     fi
     # Never launch a GTK user-session daemon as root during dpkg configure.
     rm -f /run/aexdeck.was-running
@@ -127,9 +101,6 @@ cat > packaging/root/DEBIAN/postrm <<'EOF'
 set -e
 case "$1" in
   remove|purge|upgrade|disappear)
-    if command -v udevadm >/dev/null 2>&1; then
-      udevadm control --reload-rules || true
-    fi
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications || true
     fi
@@ -146,56 +117,82 @@ chmod 0755 \
   packaging/root/DEBIAN/prerm \
   packaging/root/DEBIAN/postrm
 
-ARCH=$(dpkg --print-architecture)
 sed \
   -e "s/^Version: .*/Version: ${VERSION}/" \
   -e "s/^Architecture: .*/Architecture: ${ARCH}/" \
   packaging/debian/control > packaging/root/DEBIAN/control
 chmod 0644 packaging/root/DEBIAN/control
 
-mkdir -p dist
 DEB_PATH="dist/aexdeck_${VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group --build packaging/root "${DEB_PATH}"
 echo "Built package: ${DEB_PATH}"
 
-# --- Pilot Extension Package: aexdeck-ext-quickfocus ---
+# ==============================================================================
+# Helper for Pluggable Extension Packages
+# ==============================================================================
+prepare_ext_root() {
+  local id="$1"
+  local root="packaging/root-ext-${id}"
+  mkdir -p "${root}/DEBIAN" "${root}/usr/lib/aexdeck/extensions/${id}"
+  cp "build/extensions/${id}/aexdeck-ext-${id}" "${root}/usr/lib/aexdeck/extensions/${id}/aexdeck-ext-${id}"
+  cp "build/extensions/${id}/manifest.json" "${root}/usr/lib/aexdeck/extensions/${id}/manifest.json"
+  chmod 0755 "${root}/usr/lib/aexdeck/extensions/${id}/aexdeck-ext-${id}"
+  chmod 0644 "${root}/usr/lib/aexdeck/extensions/${id}/manifest.json"
+}
+
+write_ext_control() {
+  local root="$1"
+  local pkg="$2"
+  local recommends="$3"
+  local short_desc="$4"
+  local long_desc="$5"
+  {
+    printf 'Package: %s\n' "${pkg}"
+    printf 'Version: %s\n' "${VERSION}"
+    printf 'Section: utils\n'
+    printf 'Priority: optional\n'
+    printf 'Architecture: %s\n' "${ARCH}"
+    printf 'Depends: aexdeck (= %s)\n' "${VERSION}"
+    if [ -n "${recommends}" ]; then
+      printf 'Recommends: %s\n' "${recommends}"
+    fi
+    printf 'Maintainer: ardinal03 <ardinal.arif.s@gmail.com>\n'
+    printf 'Homepage: https://github.com/ardinal03/aexdeck\n'
+    printf 'Description: %s\n' "${short_desc}"
+    printf ' %s\n' "${long_desc}"
+  } > "${root}/DEBIAN/control"
+  chmod 0644 "${root}/DEBIAN/control"
+}
+
+finalize_ext_deb() {
+  local id="$1"
+  local root="packaging/root-ext-${id}"
+  find "${root}" -type d -exec chmod 0755 {} +
+  local deb="dist/aexdeck-ext-${id}_${VERSION}_${ARCH}.deb"
+  dpkg-deb --root-owner-group --build "${root}" "${deb}"
+  echo "Built package: ${deb}"
+}
+
+# ==============================================================================
+# 2. Extension: aexdeck-ext-quickfocus
+# ==============================================================================
+prepare_ext_root "quickfocus"
 QF_ROOT="packaging/root-ext-quickfocus"
 mkdir -p \
-  "${QF_ROOT}/DEBIAN" \
-  "${QF_ROOT}/usr/lib/aexdeck/extensions/quickfocus" \
   "${QF_ROOT}/usr/share/aexdeck/scripts" \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev"
-
-cp build/extensions/quickfocus/aexdeck-ext-quickfocus "${QF_ROOT}/usr/lib/aexdeck/extensions/quickfocus/aexdeck-ext-quickfocus"
-cp build/extensions/quickfocus/manifest.json "${QF_ROOT}/usr/lib/aexdeck/extensions/quickfocus/manifest.json"
 cp scripts/setup-quick-focus.sh "${QF_ROOT}/usr/share/aexdeck/scripts/setup-quick-focus.sh"
 cp packaging/gnome-shell-extension/aexdeck-bridge@aexdeck.dev/metadata.json \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json"
 cp packaging/gnome-shell-extension/aexdeck-bridge@aexdeck.dev/extension.js \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
-
-chmod 0755 \
-  "${QF_ROOT}/usr/lib/aexdeck/extensions/quickfocus/aexdeck-ext-quickfocus" \
-  "${QF_ROOT}/usr/share/aexdeck/scripts/setup-quick-focus.sh"
+chmod 0755 "${QF_ROOT}/usr/share/aexdeck/scripts/setup-quick-focus.sh"
 chmod 0644 \
-  "${QF_ROOT}/usr/lib/aexdeck/extensions/quickfocus/manifest.json" \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/metadata.json" \
   "${QF_ROOT}/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev/extension.js"
-find "${QF_ROOT}" -type d -exec chmod 0755 {} +
-
-cat > "${QF_ROOT}/DEBIAN/control" <<EOF
-Package: aexdeck-ext-quickfocus
-Version: ${VERSION}
-Section: utils
-Priority: optional
-Architecture: ${ARCH}
-Depends: aexdeck (= ${VERSION})
-Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
-Homepage: https://github.com/ardinal03/aexdeck
-Description: AEXDeck Quick Focus Extension (GNOME Window Switcher)
- Pluggable out-of-process Quick Focus extension for AEXDeck, including the
- aexdeck-bridge@aexdeck.dev GNOME Shell extension and setup helper.
-EOF
+write_ext_control "${QF_ROOT}" "aexdeck-ext-quickfocus" "" \
+  "AEXDeck Quick Focus Extension (GNOME Window Switcher)" \
+  "Pluggable out-of-process Quick Focus extension for AEXDeck, including the aexdeck-bridge@aexdeck.dev GNOME Shell extension and setup helper."
 cat > "${QF_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -208,37 +205,17 @@ case "$1" in
 esac
 exit 0
 EOF
-chmod 0644 "${QF_ROOT}/DEBIAN/control"
 chmod 0755 "${QF_ROOT}/DEBIAN/postinst"
+finalize_ext_deb "quickfocus"
 
-QF_DEB="dist/aexdeck-ext-quickfocus_${VERSION}_${ARCH}.deb"
-dpkg-deb --root-owner-group --build "${QF_ROOT}" "${QF_DEB}"
-echo "Built package: ${QF_DEB}"
-
-# --- Pilot Extension Package: aexdeck-ext-notifications ---
+# ==============================================================================
+# 3. Extension: aexdeck-ext-notifications
+# ==============================================================================
+prepare_ext_root "notifications"
 NT_ROOT="packaging/root-ext-notifications"
-mkdir -p \
-  "${NT_ROOT}/DEBIAN" \
-  "${NT_ROOT}/usr/lib/aexdeck/extensions/notifications"
-
-cp build/extensions/notifications/aexdeck-ext-notifications "${NT_ROOT}/usr/lib/aexdeck/extensions/notifications/aexdeck-ext-notifications"
-cp build/extensions/notifications/manifest.json "${NT_ROOT}/usr/lib/aexdeck/extensions/notifications/manifest.json"
-chmod 0755 "${NT_ROOT}/usr/lib/aexdeck/extensions/notifications/aexdeck-ext-notifications"
-chmod 0644 "${NT_ROOT}/usr/lib/aexdeck/extensions/notifications/manifest.json"
-find "${NT_ROOT}" -type d -exec chmod 0755 {} +
-
-cat > "${NT_ROOT}/DEBIAN/control" <<EOF
-Package: aexdeck-ext-notifications
-Version: ${VERSION}
-Section: utils
-Priority: optional
-Architecture: ${ARCH}
-Depends: aexdeck (= ${VERSION})
-Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
-Homepage: https://github.com/ardinal03/aexdeck
-Description: AEXDeck Notification Mirroring Extension
- Pluggable out-of-process desktop notification mirroring extension for AEXDeck.
-EOF
+write_ext_control "${NT_ROOT}" "aexdeck-ext-notifications" "" \
+  "AEXDeck Notification Mirroring Extension" \
+  "Pluggable out-of-process desktop notification mirroring extension for AEXDeck."
 cat > "${NT_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -250,9 +227,176 @@ case "$1" in
 esac
 exit 0
 EOF
-chmod 0644 "${NT_ROOT}/DEBIAN/control"
 chmod 0755 "${NT_ROOT}/DEBIAN/postinst"
+finalize_ext_deb "notifications"
 
-NT_DEB="dist/aexdeck-ext-notifications_${VERSION}_${ARCH}.deb"
-dpkg-deb --root-owner-group --build "${NT_ROOT}" "${NT_DEB}"
-echo "Built package: ${NT_DEB}"
+# ==============================================================================
+# 4. Extension: aexdeck-ext-display
+# ==============================================================================
+prepare_ext_root "display"
+DP_ROOT="packaging/root-ext-display"
+mkdir -p \
+  "${DP_ROOT}/usr/lib/udev/rules.d" \
+  "${DP_ROOT}/usr/lib/modules-load.d" \
+  "${DP_ROOT}/usr/share/aexdeck/scripts"
+cp packaging/60-aexdeck-i2c.rules "${DP_ROOT}/usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
+cp packaging/aexdeck-i2c.conf "${DP_ROOT}/usr/lib/modules-load.d/aexdeck-i2c.conf"
+cp scripts/setup-ddcutil.sh "${DP_ROOT}/usr/share/aexdeck/scripts/setup-ddcutil.sh"
+chmod 0644 \
+  "${DP_ROOT}/usr/lib/udev/rules.d/60-aexdeck-i2c.rules" \
+  "${DP_ROOT}/usr/lib/modules-load.d/aexdeck-i2c.conf"
+chmod 0755 "${DP_ROOT}/usr/share/aexdeck/scripts/setup-ddcutil.sh"
+write_ext_control "${DP_ROOT}" "aexdeck-ext-display" "ddcutil" \
+  "AEXDeck Display & Night Light Extension" \
+  "Pluggable out-of-process multi-monitor brightness (Mutter, DDC/CI, gamma) and GNOME Night Light extension for AEXDeck."
+cat > "${DP_ROOT}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    if ! getent group i2c >/dev/null 2>&1; then
+      groupadd --system i2c || true
+    fi
+    if command -v modprobe >/dev/null 2>&1; then
+      modprobe i2c-dev || true
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+      udevadm trigger --subsystem-match=i2c-dev || true
+    fi
+    echo "AEXDeck Display extension installed. If AEXDeck is running, click 'Rescan' in the Extensions tab."
+    ;;
+esac
+exit 0
+EOF
+cat > "${DP_ROOT}/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  remove|purge|upgrade|disappear)
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+    fi
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "${DP_ROOT}/DEBIAN/postinst" "${DP_ROOT}/DEBIAN/postrm"
+finalize_ext_deb "display"
+
+# ==============================================================================
+# 5. Extension: aexdeck-ext-power
+# ==============================================================================
+prepare_ext_root "power"
+PW_ROOT="packaging/root-ext-power"
+mkdir -p \
+  "${PW_ROOT}/usr/lib/udev/rules.d" \
+  "${PW_ROOT}/usr/share/aexdeck/scripts"
+cp packaging/60-aexdeck-fan.rules "${PW_ROOT}/usr/lib/udev/rules.d/60-aexdeck-fan.rules"
+cp scripts/setup-fan-control.sh "${PW_ROOT}/usr/share/aexdeck/scripts/setup-fan-control.sh"
+chmod 0644 "${PW_ROOT}/usr/lib/udev/rules.d/60-aexdeck-fan.rules"
+chmod 0755 "${PW_ROOT}/usr/share/aexdeck/scripts/setup-fan-control.sh"
+write_ext_control "${PW_ROOT}" "aexdeck-ext-power" "" \
+  "AEXDeck Power, Fan Boost & System Resources Extension" \
+  "Pluggable out-of-process GNOME Power Profiles, hwmon fan boost, thermal telemetry, system resources, and power actions extension for AEXDeck."
+cat > "${PW_ROOT}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    if ! getent group aexdeck-fan >/dev/null 2>&1; then
+      groupadd --system aexdeck-fan || true
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+      udevadm trigger --subsystem-match=hwmon || true
+    fi
+    echo "AEXDeck Power extension installed. Optional Fan Boost setup: sudo /usr/share/aexdeck/scripts/setup-fan-control.sh"
+    ;;
+esac
+exit 0
+EOF
+cat > "${PW_ROOT}/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  remove|purge|upgrade|disappear)
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+    fi
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "${PW_ROOT}/DEBIAN/postinst" "${PW_ROOT}/DEBIAN/postrm"
+finalize_ext_deb "power"
+
+# ==============================================================================
+# 6. Extension: aexdeck-ext-battery
+# ==============================================================================
+prepare_ext_root "battery"
+BT_ROOT="packaging/root-ext-battery"
+mkdir -p "${BT_ROOT}/usr/share/aexdeck/scripts"
+cp scripts/setup-bluez-battery.sh "${BT_ROOT}/usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+chmod 0755 "${BT_ROOT}/usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+write_ext_control "${BT_ROOT}" "aexdeck-ext-battery" "bluez" \
+  "AEXDeck Battery & Peripherals Extension" \
+  "Pluggable out-of-process UPower, BlueZ, and Samsung Galaxy Buds battery monitoring extension for AEXDeck."
+cat > "${BT_ROOT}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    echo "AEXDeck Battery extension installed. Optional BlueZ Experimental setup: sudo /usr/share/aexdeck/scripts/setup-bluez-battery.sh"
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "${BT_ROOT}/DEBIAN/postinst"
+finalize_ext_deb "battery"
+
+# ==============================================================================
+# 7. Extension: aexdeck-ext-web
+# ==============================================================================
+prepare_ext_root "web"
+WB_ROOT="packaging/root-ext-web"
+write_ext_control "${WB_ROOT}" "aexdeck-ext-web" "" \
+  "AEXDeck Web Links & Chrome Profiles Extension" \
+  "Pluggable out-of-process bookmarked web links and Google Chrome profile launcher extension for AEXDeck."
+cat > "${WB_ROOT}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    echo "AEXDeck Web Links extension installed. If AEXDeck is running, click 'Rescan' in the Extensions tab."
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "${WB_ROOT}/DEBIAN/postinst"
+finalize_ext_deb "web"
+
+# ==============================================================================
+# 8. Meta-Package: aexdeck-extensions (Installs Core + all 6 official extensions)
+# ==============================================================================
+META_ROOT="packaging/root-ext-meta"
+mkdir -p "${META_ROOT}/DEBIAN"
+cat > "${META_ROOT}/DEBIAN/control" <<EOF
+Package: aexdeck-extensions
+Version: ${VERSION}
+Section: metapackages
+Priority: optional
+Architecture: all
+Depends: aexdeck (= ${VERSION}), aexdeck-ext-quickfocus (= ${VERSION}), aexdeck-ext-notifications (= ${VERSION}), aexdeck-ext-display (= ${VERSION}), aexdeck-ext-power (= ${VERSION}), aexdeck-ext-battery (= ${VERSION}), aexdeck-ext-web (= ${VERSION})
+Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
+Homepage: https://github.com/ardinal03/aexdeck
+Description: AEXDeck Official Extensions Bundle (Metapackage)
+ Installs AEXDeck Core together with all six official pluggable extensions:
+ Quick Focus, Notification Mirroring, Display & Night Light, Power/Fan/Resources,
+ Battery & Peripherals, and Web Links & Chrome Profiles.
+EOF
+chmod 0644 "${META_ROOT}/DEBIAN/control"
+find "${META_ROOT}" -type d -exec chmod 0755 {} +
+META_DEB="dist/aexdeck-extensions_${VERSION}_all.deb"
+dpkg-deb --root-owner-group --build "${META_ROOT}" "${META_DEB}"
+echo "Built package: ${META_DEB}"

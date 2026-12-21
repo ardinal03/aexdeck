@@ -1,6 +1,6 @@
 # Pluggable Extensions Architecture Plan (AEXDeck)
 
-> **Status:** `In Progress — Phase A (Foundation + Pilot Extensions)`  
+> **Status:** `Implemented — Core + All 6 Pluggable Extensions`  
 > **Target:** Ubuntu 24.04–26.04 LTS+ (`Go 1.26 + GTK3`) + Android Client (`com.aexdeck.client`)
 
 ---
@@ -16,12 +16,14 @@
   4. `lock_screen` — Lock Screen
 
 ### 6 Pluggable Out-of-Process Extensions (`aexdeck-ext-<id>`)
-1. **`quickfocus`** *(Phase A pilot)* — Window Switcher + `aexdeck-bridge@aexdeck.dev` GNOME Shell extension + `setup-quick-focus.sh`
-2. **`notifications`** *(Phase A pilot)* — Desktop Notification Mirroring
-3. **`display`** *(Phase B)* — Display Brightness (Mutter / DDC-CI / Gamma) & Night Light + `60-aexdeck-i2c.rules` + `aexdeck-i2c.conf` + `setup-ddcutil.sh`
-4. **`power`** *(Phase B)* — Power Profiles, Thermal/Fan Boost & System Resources + `60-aexdeck-fan.rules` + `setup-fan-control.sh`
-5. **`battery`** *(Phase B)* — Battery & Peripherals (UPower, BlueZ, Galaxy Buds) + `setup-bluez-battery.sh`
-6. **`web`** *(Phase B)* — Web Links & Chrome Profiles
+1. **`quickfocus`** — Window Switcher + `aexdeck-bridge@aexdeck.dev` GNOME Shell extension + `setup-quick-focus.sh`
+2. **`notifications`** — Desktop Notification Mirroring
+3. **`display`** — Display Brightness (Mutter / DDC-CI / Gamma) & Night Light + `60-aexdeck-i2c.rules` + `aexdeck-i2c.conf` + `setup-ddcutil.sh`
+4. **`power`** — Power Profiles, Thermal/Fan Boost & System Resources + `60-aexdeck-fan.rules` + `setup-fan-control.sh`
+5. **`battery`** — Battery & Peripherals (UPower, BlueZ, Galaxy Buds) + `setup-bluez-battery.sh`
+6. **`web`** — Web Links & Chrome Profiles
+
+Plus optional metapackage `aexdeck-extensions_<ver>_all.deb` to install all 6 official extensions together.
 
 ---
 
