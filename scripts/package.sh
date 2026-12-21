@@ -24,7 +24,7 @@ mkdir -p \
   packaging/root/usr/share/icons/hicolor/256x256/apps \
   packaging/root/usr/share/aexdeck/scripts \
   packaging/root/usr/share/gnome-shell/extensions/aexdeck-bridge@aexdeck.dev \
-  packaging/root/usr/lib/systemd/user/graphical-session.target.wants \
+  packaging/root/usr/lib/systemd/user \
   packaging/root/usr/lib/udev/rules.d \
   packaging/root/usr/lib/modules-load.d
 
@@ -38,7 +38,6 @@ for sz in 48x48 64x64 128x128 256x256; do
     "packaging/root/usr/share/icons/hicolor/${sz}/apps/aexdeck.png"
 done
 cp packaging/aexdeck.service packaging/root/usr/lib/systemd/user/aexdeck.service
-ln -sf ../aexdeck.service packaging/root/usr/lib/systemd/user/graphical-session.target.wants/aexdeck.service
 
 cp packaging/60-aexdeck-i2c.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-i2c.rules
 cp packaging/60-aexdeck-fan.rules packaging/root/usr/lib/udev/rules.d/60-aexdeck-fan.rules
@@ -104,7 +103,7 @@ case "$1" in
     fi
     # Never launch a GTK user-session daemon as root during dpkg configure.
     rm -f /run/aexdeck.was-running
-    echo "AEXDeck installed. Start now with: systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service"
+    echo "AEXDeck installed. Launch from your Applications menu or run 'aexdeck'. Optional login auto-start: systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service"
     ;;
 esac
 exit 0

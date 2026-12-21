@@ -69,6 +69,8 @@ jobs:
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/systemd/user/aexdeck.service"
+          ! dpkg-deb --contents "$DEB_FILE" | grep -q "graphical-session.target.wants"
+          dpkg-deb --fsys-tarfile "$DEB_FILE" | tar -xO ./usr/lib/systemd/user/aexdeck.service | grep -q "^ExecStart=/usr/bin/aexdeck --background$"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/share/icons/hicolor/scalable/apps/aexdeck.svg"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-i2c.rules"
           dpkg-deb --contents "$DEB_FILE" | grep -q "./usr/lib/udev/rules.d/60-aexdeck-fan.rules"

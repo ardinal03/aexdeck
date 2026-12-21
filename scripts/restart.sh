@@ -26,5 +26,5 @@ LOG_FILE="${LOG_DIR}/aexdeck-dev.log"
 (
   umask 077
   rm -f -- "$LOG_FILE"
-  AEXDECK_DEV=1 nohup "$BIN_PATH" </dev/null >"$LOG_FILE" 2>&1 &
+  AEXDECK_DEV=1 nohup "$BIN_PATH" --background </dev/null >"$LOG_FILE" 2>&1 &
 )

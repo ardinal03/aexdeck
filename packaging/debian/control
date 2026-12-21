@@ -8,8 +8,8 @@ Recommends: ddcutil, bluez
 Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
 Homepage: https://github.com/ardinal03/aexdeck
 Description: AEXDeck — Local-First Control Deck for Ubuntu & Debian-Based Linux
- A local-first Ubuntu 24.04+ GNOME background daemon with a GTK3 AppIndicator
- tray, systemd user service autostart, mutual Ed25519 TLS transport (aexdeck-1),
+ A local-first Ubuntu 24.04+ GNOME desktop control daemon with a GTK3 AppIndicator
+ tray, optional systemd user service, mutual Ed25519 TLS transport (aexdeck-1),
  mDNS/UDP discovery, and real-time audio, media, multi-monitor display,
  power/thermal/fan, battery, web links, Quick Focus window switching, and
  application launcher controls.

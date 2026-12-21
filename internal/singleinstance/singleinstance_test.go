@@ -2,6 +2,8 @@ package singleinstance
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,5 +147,53 @@ func TestSingleInstanceStaleSocketTakeoverAndOversizedPayload(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if opened.Load() != 0 {
 		t.Fatalf("oversized OPEN payload should not trigger callback")
+	}
+}
+
+func TestSingleInstanceIsRunningDoesNotOpen(t *testing.T) {
+	tmpDir := t.TempDir()
+	runtimeName := "test-aexdeck-running"
+
+	if IsRunning(tmpDir, runtimeName) {
+		t.Fatalf("expected IsRunning to be false before Acquire")
+	}
+
+	inst, err := Acquire(tmpDir, runtimeName)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	defer inst.Close()
+
+	var opened atomic.Int32
+	inst.ReceiveOpen(func() {
+		opened.Add(1)
+	})
+
+	if !IsRunning(tmpDir, runtimeName) {
+		t.Fatalf("expected IsRunning to be true after Acquire")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if opened.Load() != 0 {
+		t.Fatalf("IsRunning must not trigger ReceiveOpen callback")
+	}
+}
+
+func TestSingleInstanceLockSymlinkRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	runtimeName := "test-aexdeck-symlink"
+
+	target := filepath.Join(tmpDir, "outside.lock")
+	if err := os.WriteFile(target, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, lockPath(tmpDir, runtimeName)); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := Acquire(tmpDir, runtimeName)
+	if err == nil {
+		_ = inst.Close()
+		t.Fatalf("expected Acquire to reject symlink lock path via O_NOFOLLOW")
 	}
 }

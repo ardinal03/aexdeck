@@ -174,7 +174,10 @@ Pre-built **Ubuntu 24.04 LTS+ (`.deb`, `amd64`)** packages and **Android (`.apk`
 # Download the latest .deb from GitHub Releases, then install:
 sudo apt install ./aexdeck_<version>_amd64.deb
 
-# Start & enable automatic startup with your GNOME session (systemd --user)
+# Launch manually (opens GTK3 window + system tray) from your Applications menu or CLI:
+aexdeck
+
+# Optional: enable automatic background startup with your GNOME session (systemd --user)
 systemctl --user daemon-reload
 systemctl --user enable --now aexdeck.service
 

@@ -7,13 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"aexdeck/internal/config"
+	"aexdeck/internal/singleinstance"
 )
 
 func TestParseCLIArgs(t *testing.T) {
-	if got := parseCLIArgs(nil); got.action != actionRun || got.debug {
+	if got := parseCLIArgs(nil); got.action != actionRun || got.debug || got.background {
 		t.Fatalf("unexpected default opts: %+v", got)
 	}
 	if got := parseCLIArgs([]string{"--version"}); got.action != actionVersion {
@@ -25,8 +28,62 @@ func TestParseCLIArgs(t *testing.T) {
 	if got := parseCLIArgs([]string{"--help"}); got.action != actionHelp {
 		t.Fatalf("expected actionHelp, got %+v", got)
 	}
-	if got := parseCLIArgs([]string{"--debug"}); got.action != actionRun || !got.debug {
+	if got := parseCLIArgs([]string{"--debug"}); got.action != actionRun || !got.debug || got.background {
 		t.Fatalf("expected debug run opts, got %+v", got)
+	}
+	if got := parseCLIArgs([]string{"--background"}); got.action != actionRun || !got.background || got.debug {
+		t.Fatalf("expected background run opts, got %+v", got)
+	}
+	if got := parseCLIArgs([]string{"-background", "--debug"}); got.action != actionRun || !got.background || !got.debug {
+		t.Fatalf("expected background+debug run opts, got %+v", got)
+	}
+
+	var usage bytes.Buffer
+	printUsage(&usage)
+	if !strings.Contains(usage.String(), "--background") {
+		t.Fatalf("expected usage to document --background:\n%s", usage.String())
+	}
+}
+
+func TestHandleExistingInstanceBackgroundVsManual(t *testing.T) {
+	dir := t.TempDir()
+	runtimeName := "test-aexdeck-main"
+
+	if handleExistingInstance(dir, runtimeName, true) {
+		t.Fatalf("expected background check to return false when no instance is running")
+	}
+	if handleExistingInstance(dir, runtimeName, false) {
+		t.Fatalf("expected manual check to return false when no instance is running")
+	}
+
+	inst, err := singleinstance.Acquire(dir, runtimeName)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	defer func() { _ = inst.Close() }()
+
+	var opened atomic.Int32
+	openCh := make(chan struct{}, 2)
+	inst.ReceiveOpen(func() {
+		opened.Add(1)
+		openCh <- struct{}{}
+	})
+
+	if !handleExistingInstance(dir, runtimeName, true) {
+		t.Fatalf("expected background check to detect running instance")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if opened.Load() != 0 {
+		t.Fatalf("background launch must not trigger ReceiveOpen")
+	}
+
+	if !handleExistingInstance(dir, runtimeName, false) {
+		t.Fatalf("expected manual launch to notify running instance")
+	}
+	select {
+	case <-openCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected manual launch to trigger ReceiveOpen")
 	}
 }
 

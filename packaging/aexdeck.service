@@ -8,7 +8,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/aexdeck
+ExecStart=/usr/bin/aexdeck --background
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

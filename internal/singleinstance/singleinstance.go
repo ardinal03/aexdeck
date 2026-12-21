@@ -42,9 +42,18 @@ func Acquire(configDir, runtimeName string) (*Instance, error) {
 	}
 	_ = os.Chmod(configDir, 0700)
 
-	lf, err := os.OpenFile(lockPath(configDir, runtimeName), os.O_CREATE|os.O_RDWR, 0600)
+	lf, err := os.OpenFile(lockPath(configDir, runtimeName), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
+	}
+	info, err := lf.Stat()
+	if err != nil {
+		_ = lf.Close()
+		return nil, fmt.Errorf("stat lock file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = lf.Close()
+		return nil, fmt.Errorf("lock path is not a regular file")
 	}
 	_ = lf.Chmod(0600)
 
@@ -76,6 +85,15 @@ func Acquire(configDir, runtimeName string) (*Instance, error) {
 	}
 	_ = os.Chmod(path, 0600)
 	return &Instance{listener: listener, lockFile: lf, path: path}, nil
+}
+
+func IsRunning(configDir, runtimeName string) bool {
+	conn, err := net.DialTimeout("unix", socketPath(configDir, runtimeName), openDialTimeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 func TryOpen(configDir, runtimeName string) bool {

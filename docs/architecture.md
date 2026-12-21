@@ -11,7 +11,7 @@ AEXDeck runs a single self-contained Go daemon (`aexdeck`, Ubuntu 24.04 LTS+ GNO
 ### Process & GTK3 Tray Model
 - **Single binary (`cmd/aexdeck/`):** Hosts TLS listener, loopback HTTPS status server, mDNS/UDP discovery, D-Bus/PipeWire/hwmon watchers, GTK3 AppIndicator tray, and Known Devices window in one Go process. Production never invokes shell scripts at runtime.
 - **CLI surface (`main.go`, `doctor.go`, `internal/buildinfo/`):**
-  - `aexdeck [--debug]` — starts silent background daemon & registers AppIndicator tray (no auto-opened window).
+  - `aexdeck [--background] [--debug]` — starts the desktop daemon, registers the AppIndicator tray, and opens the GTK3 window on manual launch (pass `--background` to start silently in the tray without opening the window).
   - `aexdeck --version` — prints SemVer, git commit, and build timestamp injected via `-ldflags` (`scripts/build.sh`).
   - `aexdeck doctor` — verifies Desktop Session D-Bus, PipeWire (`pactl`), Avahi, `ddcutil`/`/dev/i2c-*`, `hwmon` `pwm1_enable`, BlueZ `Experimental=true`, and UFW firewall rules.
 - **Structured logging (`log/slog`):** Writes to `<dataDir>/application.log` (`0600`, rotates to `.1` at `5 MiB` on startup); mirrors to `stderr` when `--debug`, `AEXDECK_DEV=1`, `AEXDECK_DEBUG=1`, or `JOURNAL_STREAM` (`systemd --user`) is active.
@@ -33,7 +33,7 @@ AEXDeck runs a single self-contained Go daemon (`aexdeck`, Ubuntu 24.04 LTS+ GNO
 
 ### Debian Packaging (`packaging/`, `scripts/package.sh`)
 - **Official target:** Ubuntu 24.04 LTS+ (`noble` & `26.04+`, `libc6 (>= 2.38)`, `libgtk-3-0t64 | libgtk-3-0`, `libayatana-appindicator3-1`, `libgdk-pixbuf-2.0-0`, `librsvg2-common`, `libglib2.0-bin`, `pulseaudio-utils`, `avahi-daemon`; `Recommends: ddcutil, bluez`).
-- **Autostart (`systemd --user`):** Installs `/usr/lib/systemd/user/aexdeck.service` (`PartOf=graphical-session.target`, `Restart=on-failure`, `RestartSec=3`) with `graphical-session.target.wants` symlink. `postinst` removes legacy pre-1.0.0 `/etc/xdg/autostart/aexdeck.desktop` and never spawns a GTK daemon as root. `prerm` gracefully stops running instances (`SIGTERM`).
+- **Opt-in autostart (`systemd --user`):** Installs `/usr/lib/systemd/user/aexdeck.service` (`ExecStart=/usr/bin/aexdeck --background`, `PartOf=graphical-session.target`, `Restart=on-failure`, `RestartSec=3`) **without** a `graphical-session.target.wants` symlink, so auto-start on Ubuntu login is disabled by default (users may opt in via `systemctl --user enable --now aexdeck.service`). `postinst` removes legacy pre-1.0.0 `/etc/xdg/autostart/aexdeck.desktop` and never spawns a GTK daemon as root. `prerm` gracefully stops running instances (`SIGTERM`).
 - **Hardware rules & optional helper scripts:** Installs udev rules (`60-aexdeck-i2c.rules` with `uaccess`, `60-aexdeck-fan.rules` with `aexdeck-fan`), `i2c-dev` module load conf, and bundles optional one-time setup scripts under `/usr/share/aexdeck/scripts/`.
 
 ---
