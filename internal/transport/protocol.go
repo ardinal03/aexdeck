@@ -18,9 +18,10 @@ const (
 	TypeAudioState        = "audio_state"
 	TypePowerState        = "power_state"
 	TypeNotificationEvent = "notification_event"
-	TypeWindowsState      = "windows_state"
-	TypeExtensionsState   = "extensions_state"
-	TypeDisconnect        = "disconnect"
+	TypeWindowsState       = "windows_state"
+	TypeExtensionsState    = "extensions_state"
+	TypeExtensionVarsState = "extension_vars_state"
+	TypeDisconnect         = "disconnect"
 )
 
 const (
@@ -407,16 +408,60 @@ type WindowsStatePayload struct {
 	Windows         []DesktopWindowPayload `json:"windows"`
 }
 
+type ExtensionParamFieldPayload struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`
+	Required    bool     `json:"required,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	Min         *int     `json:"min,omitempty"`
+	Max         *int     `json:"max,omitempty"`
+	MaxLength   int      `json:"max_length,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+
+type ExtensionTileActionPayload struct {
+	Action       string                       `json:"action"`
+	Label        string                       `json:"label"`
+	Description  string                       `json:"description,omitempty"`
+	Icon         string                       `json:"icon,omitempty"`
+	Kind         string                       `json:"kind,omitempty"`
+	StateVar     string                       `json:"state_var,omitempty"`
+	BadgeVar     string                       `json:"badge_var,omitempty"`
+	Accent       string                       `json:"accent,omitempty"`
+	Confirm      bool                         `json:"confirm,omitempty"`
+	ConfirmTitle string                       `json:"confirm_title,omitempty"`
+	ConfirmBody  string                       `json:"confirm_body,omitempty"`
+	ParamsSchema []ExtensionParamFieldPayload `json:"params_schema,omitempty"`
+}
+
+type ExtensionVariablePayload struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Type  string `json:"type"`
+	Unit  string `json:"unit,omitempty"`
+}
+
 type ExtensionInfoPayload struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Version    string   `json:"version"`
-	Status     string   `json:"status"`
-	Actions    []string `json:"actions,omitempty"`
-	StateTypes []string `json:"state_types,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	ID          string                       `json:"id"`
+	Name        string                       `json:"name"`
+	Version     string                       `json:"version"`
+	Status      string                       `json:"status"`
+	IconID      string                       `json:"icon_id,omitempty"`
+	Actions     []string                     `json:"actions,omitempty"`
+	StateTypes  []string                     `json:"state_types,omitempty"`
+	TileActions []ExtensionTileActionPayload `json:"tile_actions,omitempty"`
+	Variables   []ExtensionVariablePayload   `json:"variables,omitempty"`
+	Error       string                       `json:"error,omitempty"`
 }
 
 type ExtensionsStatePayload struct {
 	Extensions []ExtensionInfoPayload `json:"extensions"`
+}
+
+type ExtensionVarsStatePayload struct {
+	ExtensionID string            `json:"extension_id"`
+	Variables   map[string]string `json:"variables"`
+	UpdatedAt   int64             `json:"updated_at"`
 }

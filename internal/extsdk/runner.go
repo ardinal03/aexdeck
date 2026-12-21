@@ -62,6 +62,15 @@ func (c *HostClient) PushState(stateType, deviceID string, payload any) error {
 	})
 }
 
+// SetVariables pushes declared live variable values to Core for Android Dynamic Macro Tiles.
+func (c *HostClient) SetVariables(deviceID string, vars map[string]any, clearKeys ...string) error {
+	return c.fc.WriteEnvelope(MsgVarUpdate, VarUpdatePayload{
+		DeviceID:  deviceID,
+		Variables: vars,
+		Clear:     clearKeys,
+	})
+}
+
 // CallHost invokes an allowlisted read-only Core host service (declared in manifest.host_services).
 func (c *HostClient) CallHost(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	var rawParams json.RawMessage

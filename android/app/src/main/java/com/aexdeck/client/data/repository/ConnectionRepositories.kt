@@ -61,6 +61,7 @@ class ConnectionRepositoryImpl @Inject constructor(
 ) : ConnectionRepository {
   override val connectionState: StateFlow<ConnectionState> = tlsClient.state
   override val extensionsState: StateFlow<HostExtensionsState> = tlsClient.extensionsState
+  override val extensionVars: StateFlow<Map<String, Map<String, String>>> = tlsClient.extensionVars
   override val isLocalNetworkAvailable: StateFlow<Boolean> = networkMonitor.isLocalNetworkAvailable
   override val localNetworkChanges: StateFlow<Long> = networkMonitor.networkEpoch
   override val lastDisconnectReason: StateFlow<String?> = tlsClient.lastDisconnectReason

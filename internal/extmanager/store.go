@@ -182,6 +182,33 @@ func (s *PrefStore) Set(id string, enabled bool, approvedSHA256 string) error {
 	return nil
 }
 
+// ResetApproval clears any persisted user approval/enablement for id so an upgraded or
+// reinstalled user extension always re-enters pending_approval until explicitly approved.
+func (s *PrefStore) ResetApproval(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	unlock, err := s.acquireFileLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if err := s.load(); err != nil {
+		return err
+	}
+	prev, hadPrev := s.data.Extensions[id]
+	if !hadPrev {
+		return nil
+	}
+	delete(s.data.Extensions, id)
+	if err := s.saveLocked(); err != nil {
+		s.data.Extensions[id] = prev
+		return err
+	}
+	return nil
+}
+
 func (s *PrefStore) saveLocked() error {
 	payload, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {

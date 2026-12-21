@@ -11,6 +11,7 @@ import com.aexdeck.client.domain.model.DeviceIdentity
 import com.aexdeck.client.domain.model.DiscoveredHost
 import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MacroTile
@@ -37,6 +38,7 @@ interface DiscoveryRepository {
 interface ConnectionRepository {
   val connectionState: StateFlow<ConnectionState>
   val extensionsState: StateFlow<HostExtensionsState>
+  val extensionVars: StateFlow<Map<String, Map<String, String>>>
   val isLocalNetworkAvailable: StateFlow<Boolean>
   val localNetworkChanges: StateFlow<Long>
   val lastDisconnectReason: StateFlow<String?>
@@ -58,6 +60,21 @@ interface MacroRepository {
   suspend fun reorderMacroTiles(orderedIds: List<String>)
   suspend fun pinAppTile(app: DesktopApp)
   suspend fun unpinAppTile(desktopId: String)
+  suspend fun pinExtensionTile(
+    extensionId: String,
+    action: HostExtensionTileAction,
+    title: String = action.label,
+    paramsJson: String = "",
+    iconId: String = "",
+  ): MacroTile
+  suspend fun updateExtensionTile(
+    tileId: String,
+    title: String,
+    paramsJson: String,
+  )
+  suspend fun unpinTileById(id: String)
+  suspend fun getExtensionIcon(iconId: String): ByteArray?
+  fun getCachedExtensionIconSync(iconId: String): ByteArray?
   suspend fun syncPinnedAppMetadata(apps: List<DesktopApp>)
   suspend fun sendMacro(macroId: String, action: String, params: JsonElement? = null): MacroResult
   suspend fun refreshVolume(): MacroResult

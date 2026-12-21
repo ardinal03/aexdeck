@@ -1,0 +1,83 @@
+{
+  "api_version": 1,
+  "id": "pomodoro-sample",
+  "name": "Pomodoro Timer",
+  "description": "Reference Python 3 extension demonstrating Dynamic Macro Tiles, params_schema, live variables, custom icon, and confirm dialogs",
+  "version": "1.0.0",
+  "runtime": "python3",
+  "entrypoint": "main.py",
+  "icon": "icon.svg",
+  "actions": [
+    "pomodoro_toggle",
+    "pomodoro_reset"
+  ],
+  "tile_actions": [
+    {
+      "action": "pomodoro_toggle",
+      "label": "Focus Timer",
+      "description": "Start or pause a focus countdown timer with configurable duration",
+      "icon": "timer",
+      "kind": "toggle",
+      "state_var": "running",
+      "badge_var": "remaining",
+      "accent": "emerald",
+      "params_schema": [
+        {
+          "key": "minutes",
+          "label": "Duration (minutes)",
+          "type": "int",
+          "required": false,
+          "default": 25,
+          "min": 1,
+          "max": 120
+        },
+        {
+          "key": "label",
+          "label": "Session Label",
+          "type": "string",
+          "required": false,
+          "default": "Focus",
+          "placeholder": "Deep Work",
+          "max_length": 32
+        },
+        {
+          "key": "mode",
+          "label": "Mode",
+          "type": "enum",
+          "required": false,
+          "default": "focus",
+          "options": ["focus", "short_break", "long_break"]
+        }
+      ]
+    },
+    {
+      "action": "pomodoro_reset",
+      "label": "Reset Timer",
+      "description": "Stop and reset the active Pomodoro timer",
+      "icon": "refresh",
+      "kind": "trigger",
+      "badge_var": "phase",
+      "accent": "rose",
+      "confirm": true,
+      "confirm_title": "Reset Pomodoro Timer?",
+      "confirm_body": "This will clear the remaining focus countdown."
+    }
+  ],
+  "variables": [
+    {
+      "key": "running",
+      "label": "Timer Running",
+      "type": "bool"
+    },
+    {
+      "key": "remaining",
+      "label": "Remaining Time",
+      "type": "string"
+    },
+    {
+      "key": "phase",
+      "label": "Current Phase",
+      "type": "string"
+    }
+  ]
+}

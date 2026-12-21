@@ -376,11 +376,12 @@ func StartWithConfigDir(configDir, dir string, httpsPort, mdnsPort int, developm
 		OnMacroCommand: func(deviceID string, cmd transport.MacroCommandRequest) (*transport.MacroCommandResponse, error) {
 			log.Printf("Received macro command from device %s: action=%q, macroID=%q", shortID(deviceID, 8), truncateForLog(cmd.Action, 64), truncateForLog(cmd.MacroID, 64))
 			output, err := executeMacroWithServices(cmd.Action, cmd.MacroID, cmd.Params, macroControllers{
-				volume:      b.volumeCtrl,
-				media:       b.mediaCtrl,
-				apps:        b.appsCtrl,
-				audio:       b.audioCtrl,
-				extDispatch: b.extMgr.DispatchAction,
+				volume:         b.volumeCtrl,
+				media:          b.mediaCtrl,
+				apps:           b.appsCtrl,
+				audio:          b.audioCtrl,
+				extDispatch:    b.extMgr.DispatchAction,
+				extResolveIcon: b.extMgr.ResolveIconPath,
 			})
 			if err != nil {
 				return &transport.MacroCommandResponse{Success: false, Error: err.Error()}, nil

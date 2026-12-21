@@ -558,9 +558,23 @@ data class MacroTile(
   val enabled: Boolean,
   val desktopId: String = "",
   val iconId: String = "",
+  val extensionId: String = "",
+  val paramsJson: String = "",
+  val stateVar: String = "",
+  val badgeVar: String = "",
+  val accentKey: String = "",
+  val requireConfirm: Boolean = false,
+  val confirmTitle: String = "",
+  val confirmBody: String = "",
 ) {
   val isPinnedApp: Boolean
     get() = action == "app_launch" && desktopId.isNotBlank()
+
+  val isPinnedExtension: Boolean
+    get() = extensionId.isNotBlank()
+
+  val isDeckTile: Boolean
+    get() = isPinnedApp || isPinnedExtension
 }
 
 data class AudioSink(
@@ -798,6 +812,56 @@ data class WindowsState(
       .sortedBy { it.first }
 }
 
+data class HostExtensionParamField(
+  val key: String,
+  val label: String,
+  val type: String = TYPE_STRING,
+  val required: Boolean = false,
+  val defaultValue: String = "",
+  val placeholder: String = "",
+  val min: Int? = null,
+  val max: Int? = null,
+  val maxLength: Int = 0,
+  val options: List<String> = emptyList(),
+) {
+  companion object {
+    const val TYPE_STRING = "string"
+    const val TYPE_INT = "int"
+    const val TYPE_BOOL = "bool"
+    const val TYPE_ENUM = "enum"
+  }
+}
+
+data class HostExtensionTileAction(
+  val action: String,
+  val label: String,
+  val description: String = "",
+  val icon: String = "",
+  val kind: String = KIND_TRIGGER,
+  val stateVar: String = "",
+  val badgeVar: String = "",
+  val accent: String = "",
+  val confirm: Boolean = false,
+  val confirmTitle: String = "",
+  val confirmBody: String = "",
+  val paramsSchema: List<HostExtensionParamField> = emptyList(),
+) {
+  val isToggle: Boolean
+    get() = kind == KIND_TOGGLE
+
+  companion object {
+    const val KIND_TRIGGER = "trigger"
+    const val KIND_TOGGLE = "toggle"
+  }
+}
+
+data class HostExtensionVariable(
+  val key: String,
+  val label: String,
+  val type: String = "string",
+  val unit: String = "",
+)
+
 data class HostExtensionInfo(
   val id: String,
   val name: String,
@@ -806,6 +870,9 @@ data class HostExtensionInfo(
   val actions: List<String> = emptyList(),
   val stateTypes: List<String> = emptyList(),
   val error: String = "",
+  val iconId: String = "",
+  val tileActions: List<HostExtensionTileAction> = emptyList(),
+  val variables: List<HostExtensionVariable> = emptyList(),
 ) {
   val isRunning: Boolean
     get() = status == STATUS_RUNNING

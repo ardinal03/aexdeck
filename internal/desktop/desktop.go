@@ -97,6 +97,9 @@ type Desktop struct {
 	extTreeView      *gtk.TreeView
 	extFeedbackLabel *gtk.Label
 	extRescanBtn     *gtk.Button
+	extInstallBtn    *gtk.Button
+	extCatalogBtn    *gtk.Button
+	extRemoveBtn     *gtk.Button
 	extEnableBtn     *gtk.Button
 	extDisableBtn    *gtk.Button
 	extActionBusy    atomic.Bool
@@ -437,6 +440,27 @@ func (d *Desktop) createExtensionsTab() (*gtk.Box, error) {
 	}
 	openFolderBtn.Connect("clicked", d.onOpenExtensionsFolder)
 
+	installBtn, err := gtk.ButtonNewWithLabel("Install .aexext...")
+	if err != nil {
+		return nil, fmt.Errorf("install ext button init: %w", err)
+	}
+	installBtn.Connect("clicked", d.onInstallBundleClicked)
+	d.extInstallBtn = installBtn
+
+	catalogBtn, err := gtk.ButtonNewWithLabel("Store Catalog")
+	if err != nil {
+		return nil, fmt.Errorf("catalog ext button init: %w", err)
+	}
+	catalogBtn.Connect("clicked", d.onOpenCatalogClicked)
+	d.extCatalogBtn = catalogBtn
+
+	removeBtn, err := gtk.ButtonNewWithLabel("Remove")
+	if err != nil {
+		return nil, fmt.Errorf("remove ext button init: %w", err)
+	}
+	removeBtn.Connect("clicked", d.onRemoveExtensionSelected)
+	d.extRemoveBtn = removeBtn
+
 	enableBtn, err := gtk.ButtonNewWithLabel("Enable")
 	if err != nil {
 		return nil, fmt.Errorf("enable ext button init: %w", err)
@@ -452,9 +476,12 @@ func (d *Desktop) createExtensionsTab() (*gtk.Box, error) {
 	d.extDisableBtn = disableBtn
 
 	btnBox.PackStart(rescanBtn, false, false, 0)
+	btnBox.PackStart(installBtn, false, false, 0)
+	btnBox.PackStart(catalogBtn, false, false, 0)
 	btnBox.PackStart(openFolderBtn, false, false, 0)
 	btnBox.PackEnd(disableBtn, false, false, 0)
 	btnBox.PackEnd(enableBtn, false, false, 0)
+	btnBox.PackEnd(removeBtn, false, false, 0)
 	extBox.PackStart(btnBox, false, false, 0)
 
 	fb, err := gtk.LabelNew("")
@@ -853,6 +880,15 @@ func (d *Desktop) setExtButtonsSensitive(sensitive bool) {
 		if d.extRescanBtn != nil {
 			d.extRescanBtn.SetSensitive(sensitive)
 		}
+		if d.extInstallBtn != nil {
+			d.extInstallBtn.SetSensitive(sensitive)
+		}
+		if d.extCatalogBtn != nil {
+			d.extCatalogBtn.SetSensitive(sensitive)
+		}
+		if d.extRemoveBtn != nil {
+			d.extRemoveBtn.SetSensitive(sensitive)
+		}
 		if d.extEnableBtn != nil {
 			d.extEnableBtn.SetSensitive(sensitive)
 		}
@@ -982,14 +1018,19 @@ func (d *Desktop) onEnableExtensionSelected() {
 		if len(target.HostServices) > 0 {
 			servicesSummary = extsdk.SanitizeText(strings.Join(target.HostServices, ", "), 200)
 		}
-		shaShort := extsdk.SanitizeText(target.BinarySHA256, 64)
+		shaShort := extsdk.SanitizeText(target.DirSHA256, 64)
+		if shaShort == "" {
+			shaShort = extsdk.SanitizeText(target.BinarySHA256, 64)
+		}
 		if len(shaShort) > 16 {
 			shaShort = shaShort[:16] + "..."
 		}
 		dialog.FormatSecondaryText(
-			"Extension: %s (%s)\nBinary: %s\nSHA-256: %s\nActions: %s\nHost Services: %s\n\nOnly approve user extensions you trust.",
+			"Extension: %s (%s) v%s\nRuntime: %s\nEntrypoint: %s\nTree SHA-256: %s\nActions: %s\nHost Services: %s\n\nOnly approve user extensions you trust.",
 			extsdk.SanitizeText(target.Name, 80),
 			extsdk.SanitizeText(target.ID, 64),
+			extsdk.SanitizeText(target.Version, 32),
+			extsdk.SanitizeText(target.Runtime, 16),
 			extsdk.SanitizeText(target.BinaryPath, 200),
 			shaShort,
 			actionsSummary,
@@ -1025,6 +1066,219 @@ func (d *Desktop) onDisableExtensionSelected() {
 		}
 		return fmt.Sprintf("Disabled %s.", id)
 	})
+}
+
+func (d *Desktop) onInstallBundleClicked() {
+	if d.quitting.Load() || d.extMgr == nil || d.extActionBusy.Load() {
+		return
+	}
+	dlg, err := gtk.FileChooserDialogNewWith2Buttons(
+		"Install AEXDeck Extension Bundle (.aexext)",
+		d.window,
+		gtk.FILE_CHOOSER_ACTION_OPEN,
+		"Cancel", gtk.RESPONSE_CANCEL,
+		"Install", gtk.RESPONSE_ACCEPT,
+	)
+	if err != nil {
+		d.setExtFeedback(fmt.Sprintf("File picker failed: %v", err))
+		return
+	}
+	if filter, fErr := gtk.FileFilterNew(); fErr == nil {
+		filter.SetName("AEXDeck Extension Bundles (*.aexext)")
+		filter.AddPattern("*.aexext")
+		dlg.AddFilter(filter)
+	}
+	dlg.Connect("response", func(_ *gtk.FileChooserDialog, resp gtk.ResponseType) {
+		path := ""
+		if resp == gtk.RESPONSE_ACCEPT {
+			path = dlg.GetFilename()
+		}
+		dlg.Destroy()
+		if path == "" {
+			return
+		}
+		d.runExtActionAsync("Installing extension bundle...", func() string {
+			res, err := d.extMgr.InstallBundle(path)
+			if err != nil {
+				return extsdk.SanitizeText(fmt.Sprintf("Install failed: %v", err), 180)
+			}
+			if res.Upgraded {
+				return fmt.Sprintf("Upgraded %s to v%s (Pending Approval — select & click Enable).", res.ID, res.Version)
+			}
+			return fmt.Sprintf("Installed %s v%s (Pending Approval — select & click Enable).", res.ID, res.Version)
+		})
+	})
+	dlg.ShowAll()
+}
+
+func (d *Desktop) onOpenCatalogClicked() {
+	if d.quitting.Load() || d.extMgr == nil || d.extActionBusy.Load() {
+		return
+	}
+	d.setExtFeedback("Fetching official extension catalog...")
+	parentCtx := d.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	go func() {
+		client := extmanager.NewOfficialRegistryClient()
+		ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+		defer cancel()
+		idx, err := client.FetchCatalog(ctx)
+		if err != nil {
+			d.setExtFeedback(extsdk.SanitizeText(fmt.Sprintf("Catalog fetch failed: %v", err), 180))
+			return
+		}
+		glib.IdleAdd(func() bool {
+			if d.quitting.Load() {
+				return false
+			}
+			if len(idx.Extensions) == 0 {
+				d.setExtFeedback("Official catalog has no downloadable bundles yet. Use 'Install .aexext...' for local bundles.")
+				return false
+			}
+			d.showCatalogDialogOnGTKThread(client, idx.Extensions)
+			return false
+		})
+	}()
+}
+
+func (d *Desktop) showCatalogDialogOnGTKThread(client *extmanager.RegistryClient, entries []extmanager.RegistryEntry) {
+	dlg, err := gtk.DialogNew()
+	if err != nil {
+		return
+	}
+	dlg.SetTitle("Official AEXDeck Extension Catalog")
+	if d.window != nil && d.window.IsVisible() {
+		dlg.SetTransientFor(d.window)
+		dlg.SetModal(true)
+	}
+	dlg.SetDefaultSize(580, 320)
+	_, _ = dlg.AddButton("Close", gtk.RESPONSE_CANCEL)
+	_, _ = dlg.AddButton("Install Selected", gtk.RESPONSE_ACCEPT)
+
+	content, err := dlg.GetContentArea()
+	if err != nil {
+		dlg.Destroy()
+		return
+	}
+	store, err := gtk.ListStoreNew(glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING, glib.TYPE_STRING)
+	if err != nil {
+		dlg.Destroy()
+		return
+	}
+	for _, e := range entries {
+		iter := store.Append()
+		_ = store.SetValue(iter, 0, e.Name)
+		_ = store.SetValue(iter, 1, e.ID)
+		_ = store.SetValue(iter, 2, e.Version)
+		_ = store.SetValue(iter, 3, e.Description)
+	}
+	tv, err := gtk.TreeViewNewWithModel(store)
+	if err != nil {
+		dlg.Destroy()
+		return
+	}
+	for i, title := range []string{"Name", "ID", "Version", "Description"} {
+		r, rErr := gtk.CellRendererTextNew()
+		if rErr != nil {
+			continue
+		}
+		if col, cErr := gtk.TreeViewColumnNewWithAttribute(title, r, "text", i); cErr == nil {
+			col.SetResizable(true)
+			tv.AppendColumn(col)
+		}
+	}
+	sw, err := gtk.ScrolledWindowNew(nil, nil)
+	if err == nil {
+		sw.SetPolicy(gtk.POLICY_AUTOMATIC, gtk.POLICY_AUTOMATIC)
+		sw.Add(tv)
+		content.PackStart(sw, true, true, 6)
+	}
+	dlg.Connect("response", func(_ *gtk.Dialog, resp gtk.ResponseType) {
+		var selected *extmanager.RegistryEntry
+		if resp == gtk.RESPONSE_ACCEPT {
+			if sel, sErr := tv.GetSelection(); sErr == nil && sel != nil {
+				if _, iter, ok := sel.GetSelected(); ok {
+					if val, vErr := store.GetValue(iter, 1); vErr == nil {
+						if id, gErr := val.GetString(); gErr == nil {
+							for i := range entries {
+								if entries[i].ID == id {
+									e := entries[i]
+									selected = &e
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		dlg.Destroy()
+		if selected == nil {
+			return
+		}
+		parentCtx := d.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		d.runExtActionAsync(fmt.Sprintf("Downloading %s v%s...", selected.ID, selected.Version), func() string {
+			ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
+			defer cancel()
+			res, err := d.extMgr.InstallFromRegistry(ctx, client, *selected)
+			if err != nil {
+				return extsdk.SanitizeText(fmt.Sprintf("Install failed: %v", err), 180)
+			}
+			return fmt.Sprintf("Installed %s v%s (Pending Approval — select & click Enable).", res.ID, res.Version)
+		})
+	})
+	dlg.ShowAll()
+}
+
+func (d *Desktop) onRemoveExtensionSelected() {
+	if d.quitting.Load() || d.extMgr == nil || d.extActionBusy.Load() {
+		return
+	}
+	id := d.getSelectedExtensionID()
+	if id == "" {
+		d.setExtFeedback("Select a user extension to remove.")
+		return
+	}
+	var isUser bool
+	for _, rec := range d.extMgr.List() {
+		if rec.ID == id {
+			isUser = rec.Source == extmanager.SourceUser
+			break
+		}
+	}
+	if !isUser {
+		d.setExtFeedback("System extensions are managed via apt (sudo apt remove aexdeck-ext-" + id + ").")
+		return
+	}
+	var flags gtk.DialogFlags
+	if d.window != nil && d.window.IsVisible() {
+		flags = gtk.DIALOG_MODAL | gtk.DIALOG_DESTROY_WITH_PARENT
+	}
+	dlg := gtk.MessageDialogNew(d.window, flags, gtk.MESSAGE_QUESTION, gtk.BUTTONS_NONE, "Remove User Extension?")
+	if dlg == nil {
+		return
+	}
+	dlg.FormatSecondaryText("Stop and remove user extension %q from your local extensions folder?", extsdk.SanitizeText(id, 64))
+	_, _ = dlg.AddButton("Cancel", gtk.RESPONSE_CANCEL)
+	_, _ = dlg.AddButton("Remove", gtk.RESPONSE_ACCEPT)
+	dlg.Connect("response", func(_ *gtk.MessageDialog, resp gtk.ResponseType) {
+		dlg.Destroy()
+		if resp != gtk.RESPONSE_ACCEPT {
+			return
+		}
+		d.runExtActionAsync(fmt.Sprintf("Removing %s...", id), func() string {
+			if err := d.extMgr.UninstallUser(id); err != nil {
+				return fmt.Sprintf("Remove failed: %v", err)
+			}
+			return fmt.Sprintf("Removed %s.", id)
+		})
+	})
+	dlg.ShowAll()
 }
 
 func (d *Desktop) onOpenExtensionsFolder() {

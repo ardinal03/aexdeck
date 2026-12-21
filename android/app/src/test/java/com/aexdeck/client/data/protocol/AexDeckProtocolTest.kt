@@ -866,4 +866,141 @@ class AexDeckProtocolTest {
     assertEquals("ext-7", parsed.extensions.last().id)
     assertFalse(parsed.extensions.any { it.id == "ext-8" })
   }
+
+  @Test
+  fun extensionsStateV2ParsesIconTileActionsParamsSchemaAndVariablesSafely() {
+    val raw = """
+      {
+        "extensions": [
+          {
+            "id": "pomodoro",
+            "name": "Pomodoro",
+            "version": "1.0.0",
+            "status": "running",
+            "icon_id": "ext-abcdef0123456789\u202e",
+            "tile_actions": [
+              null,
+              {"action": "   ", "label": "Blank"},
+              {
+                "action": "pomo_toggle",
+                "label": "Start\nTimer\u200e",
+                "description": "Toggle focus timer",
+                "icon": "TIMER",
+                "kind": "TOGGLE",
+                "state_var": "running",
+                "badge_var": "remaining",
+                "accent": "EMERALD",
+                "confirm": true,
+                "confirm_title": "Reset?",
+                "confirm_body": "Confirm reset",
+                "params_schema": [
+                  null,
+                  {
+                    "key": "minutes",
+                    "label": "Minutes",
+                    "type": "int",
+                    "required": true,
+                    "default": "25",
+                    "min": 1,
+                    "max": 120
+                  },
+                  {
+                    "key": "mode",
+                    "label": "Mode",
+                    "type": "enum",
+                    "options": ["work", "break", "work", null]
+                  },
+                  {
+                    "key": "unknown_type",
+                    "label": "Fallback",
+                    "type": "unsupported"
+                  }
+                ]
+              },
+              {
+                "action": "pomo_toggle",
+                "label": "Duplicate action ignored"
+              }
+            ],
+            "variables": [
+              null,
+              {"key": "remaining", "label": "Remaining", "type": "string", "unit": "mm:ss"},
+              {"key": "remaining", "label": "Duplicate var ignored", "type": "int"}
+            ]
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseExtensionsStateJson(raw)
+    assertEquals(1, parsed.extensions.size)
+    val ext = parsed.extensions.single()
+    assertEquals("ext-abcdef0123456789", ext.iconId)
+    assertEquals(1, ext.tileActions.size)
+    val action = ext.tileActions.single()
+    assertEquals("pomo_toggle", action.action)
+    assertEquals("Start Timer", action.label)
+    assertEquals("timer", action.icon)
+    assertEquals("toggle", action.kind)
+    assertTrue(action.isToggle)
+    assertEquals("running", action.stateVar)
+    assertEquals("remaining", action.badgeVar)
+    assertEquals("emerald", action.accent)
+    assertTrue(action.confirm)
+    assertEquals("Reset?", action.confirmTitle)
+    assertEquals("Confirm reset", action.confirmBody)
+    assertEquals(3, action.paramsSchema.size)
+    assertEquals("int", action.paramsSchema[0].type)
+    assertEquals(1, action.paramsSchema[0].min)
+    assertEquals(120, action.paramsSchema[0].max)
+    assertEquals(listOf("work", "break"), action.paramsSchema[1].options)
+    assertEquals("string", action.paramsSchema[2].type)
+    assertEquals(1, ext.variables.size)
+    assertEquals("remaining", ext.variables.single().key)
+    assertEquals("mm:ss", ext.variables.single().unit)
+  }
+
+  @Test
+  fun extensionVarsStateParserEnforcesBoundsAndSanitizesKeysAndValues() {
+    assertNull(AexDeckProtocol.parseExtensionVarsState(null))
+    assertNull(AexDeckProtocol.parseExtensionVarsStateJson("""{"extension_id":"   ","variables":{"a":"1"}}"""))
+    assertNull(AexDeckProtocol.parseExtensionVarsStateJson("""{"extension_id":"ext1","variables":["bad"]}"""))
+
+    val longKey = "k".repeat(150)
+    val longVal = "v".repeat(150)
+    val extraVars = (1..40).joinToString(",") { idx -> """"var_$idx":"val_$idx"""" }
+    val raw = """
+      {
+        "extension_id": "pomodoro\u202e",
+        "variables": {
+          "   ": "blank-key-ignored",
+          "non_string": 123,
+          "null_val": null,
+          "active\u200e": "true\n\t\u0007",
+          "$longKey": "$longVal",
+          $extraVars
+        },
+        "updated_at": -10
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseExtensionVarsStateJson(raw)
+    assertNotNull(parsed)
+    assertEquals("pomodoro", parsed!!.extensionId)
+    assertEquals(0L, parsed.updatedAt)
+    assertEquals(32, parsed.variables.size)
+    assertEquals("true", parsed.variables["active"])
+    val truncatedKey = "k".repeat(120)
+    assertEquals("v".repeat(120), parsed.variables[truncatedKey])
+    assertFalse(parsed.variables.containsKey("non_string"))
+    assertFalse(parsed.variables.containsKey("null_val"))
+
+    // Empty / null variables map is allowed so hosts can clear cached variables.
+    val cleared = AexDeckProtocol.parseExtensionVarsStateJson(
+      """{"extension_id":"pomodoro","variables":{},"updated_at":1765000040}""",
+    )
+    assertNotNull(cleared)
+    assertTrue(cleared!!.variables.isEmpty())
+    assertEquals(1765000040L, cleared.updatedAt)
+  }
 }

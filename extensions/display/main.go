@@ -31,12 +31,27 @@ type displayHandler struct {
 	ctrl    *service.DisplayController
 }
 
+func (h *displayHandler) pushVars(deviceID string, state transport.DisplayStatePayload) {
+	if h.host == nil {
+		return
+	}
+	label := "Off"
+	if state.NightLight.Enabled {
+		label = fmt.Sprintf("On · %dK", state.NightLight.Temperature)
+	}
+	_ = h.host.SetVariables(deviceID, map[string]any{
+		"night_light_enabled": state.NightLight.Enabled,
+		"night_light_label":   label,
+	})
+}
+
 func (h *displayHandler) Start(ctx context.Context, host *extsdk.HostClient, info extsdk.RuntimeInfo) error {
 	h.host = host
 	h.backend = service.NewDBusDisplayBackend()
 	extBackend := service.NewHybridExternalDisplayBackend(service.NewDDCUtilBackend(), h.backend)
 	h.ctrl = service.NewDisplayController(h.backend, extBackend, info.DataDir, func(state transport.DisplayStatePayload) {
 		_ = host.PushState(transport.TypeDisplayState, "", state)
+		h.pushVars("", state)
 	})
 	h.ctrl.StartWatcher(ctx)
 	return nil
@@ -82,6 +97,16 @@ func (h *displayHandler) HandleAction(ctx context.Context, action, _ string, par
 		data, err := json.Marshal(state)
 		return string(data), err
 
+	case "display_toggle_night_light":
+		cur := h.ctrl.GetState(ctx)
+		next := !cur.NightLight.Enabled
+		state, err := h.ctrl.SetNightLight(ctx, &next, nil)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(state)
+		return string(data), err
+
 	default:
 		return "", fmt.Errorf("unsupported display action %q", action)
 	}
@@ -96,6 +121,7 @@ func (h *displayHandler) SyncState(ctx context.Context, deviceID string) {
 		return
 	}
 	_ = h.host.PushState(transport.TypeDisplayState, deviceID, state)
+	h.pushVars(deviceID, state)
 }
 
 func (h *displayHandler) Close() {

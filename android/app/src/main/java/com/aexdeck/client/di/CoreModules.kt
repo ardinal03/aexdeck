@@ -48,6 +48,7 @@ object StorageModule {
   @Singleton
   fun provideAexDeckDatabase(@ApplicationContext context: Context): AexDeckDatabase =
     Room.databaseBuilder(context, AexDeckDatabase::class.java, AexDeckDatabase.DB_NAME)
+      .addMigrations(AexDeckDatabase.MIGRATION_1_2)
       .fallbackToDestructiveMigrationOnDowngrade()
       .build()
 

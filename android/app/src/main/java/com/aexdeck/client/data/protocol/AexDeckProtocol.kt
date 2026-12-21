@@ -1,6 +1,9 @@
 package com.aexdeck.client.data.protocol
 
 import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionParamField
+import com.aexdeck.client.domain.model.HostExtensionTileAction
+import com.aexdeck.client.domain.model.HostExtensionVariable
 import com.aexdeck.client.domain.model.HostExtensionsState
 import java.net.URI
 import java.util.concurrent.atomic.AtomicLong
@@ -40,6 +43,7 @@ object AexDeckProtocol {
   const val TYPE_NOTIFICATION_EVENT = "notification_event"
   const val TYPE_WINDOWS_STATE = "windows_state"
   const val TYPE_EXTENSIONS_STATE = "extensions_state"
+  const val TYPE_EXTENSION_VARS_STATE = "extension_vars_state"
   const val TYPE_DISCONNECT = "disconnect"
   const val TYPE_CONNECT_REQ = "connect_req"
   const val TYPE_DISCOVER_REQ = "discover_req"
@@ -351,19 +355,67 @@ object AexDeckProtocol {
   )
 
   @Serializable
+  data class ExtensionParamFieldDto(
+    val key: String = "",
+    val label: String = "",
+    val type: String = "",
+    val required: Boolean = false,
+    @SerialName("default") val defaultValue: String = "",
+    val placeholder: String = "",
+    val min: Int? = null,
+    val max: Int? = null,
+    @SerialName("max_length") val maxLength: Int = 0,
+    val options: List<String> = emptyList(),
+  )
+
+  @Serializable
+  data class ExtensionTileActionDto(
+    val action: String = "",
+    val label: String = "",
+    val description: String = "",
+    val icon: String = "",
+    val kind: String = "",
+    @SerialName("state_var") val stateVar: String = "",
+    @SerialName("badge_var") val badgeVar: String = "",
+    val accent: String = "",
+    val confirm: Boolean = false,
+    @SerialName("confirm_title") val confirmTitle: String = "",
+    @SerialName("confirm_body") val confirmBody: String = "",
+    @SerialName("params_schema") val paramsSchema: List<ExtensionParamFieldDto> = emptyList(),
+  )
+
+  @Serializable
+  data class ExtensionVariableDto(
+    val key: String = "",
+    val label: String = "",
+    val type: String = "",
+    val unit: String = "",
+  )
+
+  @Serializable
   data class ExtensionInfoDto(
     val id: String = "",
     val name: String = "",
     val version: String = "",
     val status: String = "",
+    @SerialName("icon_id") val iconId: String = "",
     val actions: List<String> = emptyList(),
     @SerialName("state_types") val stateTypes: List<String> = emptyList(),
+    @SerialName("tile_actions") val tileActions: List<ExtensionTileActionDto> = emptyList(),
+    val variables: List<ExtensionVariableDto> = emptyList(),
     val error: String = "",
   )
 
   @Serializable
   data class ExtensionsStateDto(
     val extensions: List<ExtensionInfoDto> = emptyList(),
+  )
+
+  @Serializable
+  data class ExtensionVarsStateDto(
+    @SerialName("extension_id") val extensionId: String = "",
+    val variables: Map<String, String> = emptyMap(),
+    @SerialName("updated_at") val updatedAt: Long = 0L,
   )
 
   @Serializable
@@ -1040,8 +1092,22 @@ object AexDeckProtocol {
   private fun JsonObject.optionalStringField(key: String): String =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
 
+  private fun JsonObject.optionalBooleanField(key: String): Boolean =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull() ?: false
+
+  private fun JsonObject.optionalIntField(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+
+  private fun JsonObject.optionalLongField(key: String): Long? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+
   private const val MAX_EXTENSIONS_COUNT = 32
   private const val MAX_RAW_EXTENSIONS_SCAN = 128
+  private const val MAX_EXTENSION_TILE_ACTIONS = 32
+  private const val MAX_EXTENSION_PARAM_FIELDS = 16
+  private const val MAX_EXTENSION_VARS_COUNT = 32
+  private const val MAX_EXTENSION_VARS_SCAN = 128
+  private const val MAX_EXTENSION_VAR_TEXT_LEN = 120
 
   private fun JsonObject.optionalStringListField(
     key: String,
@@ -1059,6 +1125,107 @@ object AexDeckProtocol {
       .filter { it.isNotEmpty() }
       .distinct()
       .take(maxItems)
+      .toList()
+  }
+
+  private fun parseExtensionParamFields(rawArray: JsonElement?): List<HostExtensionParamField> {
+    val array = rawArray as? JsonArray ?: return emptyList()
+    val seenKeys = HashSet<String>(MAX_EXTENSION_PARAM_FIELDS)
+    return array
+      .asSequence()
+      .take(MAX_EXTENSION_PARAM_FIELDS * 4)
+      .mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        val key = sanitizeExtensionText(obj.optionalStringField("key"), 64)
+        if (key.isEmpty() || !seenKeys.add(key)) return@mapNotNull null
+        val label = sanitizeExtensionText(obj.optionalStringField("label"), 80).ifBlank { key }
+        val rawType = sanitizeExtensionText(obj.optionalStringField("type"), 16).lowercase()
+        val type = when (rawType) {
+          HostExtensionParamField.TYPE_STRING,
+          HostExtensionParamField.TYPE_INT,
+          HostExtensionParamField.TYPE_BOOL,
+          HostExtensionParamField.TYPE_ENUM,
+          -> rawType
+          else -> HostExtensionParamField.TYPE_STRING
+        }
+        val min = obj.optionalIntField("min")
+        val max = obj.optionalIntField("max")
+        val maxLength = (obj.optionalIntField("max_length") ?: 0).coerceIn(0, 1024)
+        val options = obj.optionalStringListField("options", itemMaxLen = 64, maxItems = 32)
+        HostExtensionParamField(
+          key = key,
+          label = label,
+          type = type,
+          required = obj.optionalBooleanField("required"),
+          defaultValue = sanitizeExtensionText(obj.optionalStringField("default"), 120),
+          placeholder = sanitizeExtensionText(obj.optionalStringField("placeholder"), 80),
+          min = min,
+          max = if (min != null && max != null && max < min) min else max,
+          maxLength = maxLength,
+          options = options,
+        )
+      }
+      .take(MAX_EXTENSION_PARAM_FIELDS)
+      .toList()
+  }
+
+  private fun parseExtensionTileActions(rawArray: JsonElement?): List<HostExtensionTileAction> {
+    val array = rawArray as? JsonArray ?: return emptyList()
+    val seenActions = HashSet<String>(MAX_EXTENSION_TILE_ACTIONS)
+    return array
+      .asSequence()
+      .take(MAX_EXTENSION_TILE_ACTIONS * 4)
+      .mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        val action = sanitizeExtensionText(obj.optionalStringField("action"), 64)
+        if (action.isEmpty() || !seenActions.add(action)) return@mapNotNull null
+        val label = sanitizeExtensionText(obj.optionalStringField("label"), 80).ifBlank { action }
+        val rawKind = sanitizeExtensionText(obj.optionalStringField("kind"), 16).lowercase()
+        val kind = if (rawKind == HostExtensionTileAction.KIND_TOGGLE) {
+          HostExtensionTileAction.KIND_TOGGLE
+        } else {
+          HostExtensionTileAction.KIND_TRIGGER
+        }
+        HostExtensionTileAction(
+          action = action,
+          label = label,
+          description = sanitizeExtensionText(obj.optionalStringField("description"), 160),
+          icon = sanitizeExtensionText(obj.optionalStringField("icon"), 32).lowercase(),
+          kind = kind,
+          stateVar = sanitizeExtensionText(obj.optionalStringField("state_var"), 64),
+          badgeVar = sanitizeExtensionText(obj.optionalStringField("badge_var"), 64),
+          accent = sanitizeExtensionText(obj.optionalStringField("accent"), 24).lowercase(),
+          confirm = obj.optionalBooleanField("confirm"),
+          confirmTitle = sanitizeExtensionText(obj.optionalStringField("confirm_title"), 80),
+          confirmBody = sanitizeExtensionText(obj.optionalStringField("confirm_body"), 200),
+          paramsSchema = parseExtensionParamFields(obj["params_schema"]),
+        )
+      }
+      .take(MAX_EXTENSION_TILE_ACTIONS)
+      .toList()
+  }
+
+  private fun parseExtensionVariables(rawArray: JsonElement?): List<HostExtensionVariable> {
+    val array = rawArray as? JsonArray ?: return emptyList()
+    val seenKeys = HashSet<String>(MAX_EXTENSION_VARS_COUNT)
+    return array
+      .asSequence()
+      .take(MAX_EXTENSION_VARS_COUNT * 4)
+      .mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        val key = sanitizeExtensionText(obj.optionalStringField("key"), 64)
+        if (key.isEmpty() || !seenKeys.add(key)) return@mapNotNull null
+        val label = sanitizeExtensionText(obj.optionalStringField("label"), 80).ifBlank { key }
+        val type = sanitizeExtensionText(obj.optionalStringField("type"), 32).lowercase().ifBlank { "string" }
+        val unit = sanitizeExtensionText(obj.optionalStringField("unit"), 16)
+        HostExtensionVariable(
+          key = key,
+          label = label,
+          type = type,
+          unit = unit,
+        )
+      }
+      .take(MAX_EXTENSION_VARS_COUNT)
       .toList()
   }
 
@@ -1080,6 +1247,7 @@ object AexDeckProtocol {
         val cleanName = sanitizeExtensionText(obj.optionalStringField("name"), 80).ifBlank { cleanId }
         val cleanVersion = sanitizeExtensionText(obj.optionalStringField("version"), 32)
         val cleanError = sanitizeExtensionText(obj.optionalStringField("error"), 200)
+        val cleanIconId = sanitizeExtensionText(obj.optionalStringField("icon_id"), 64)
         val rawStatus = sanitizeExtensionText(obj.optionalStringField("status"), 32).lowercase()
         val normalizedStatus = when (rawStatus) {
           HostExtensionInfo.STATUS_RUNNING -> HostExtensionInfo.STATUS_RUNNING
@@ -1096,6 +1264,9 @@ object AexDeckProtocol {
           actions = obj.optionalStringListField("actions", itemMaxLen = 64, maxItems = 32),
           stateTypes = obj.optionalStringListField("state_types", itemMaxLen = 64, maxItems = 16),
           error = cleanError,
+          iconId = cleanIconId,
+          tileActions = parseExtensionTileActions(obj["tile_actions"]),
+          variables = parseExtensionVariables(obj["variables"]),
         )
       }
       .take(MAX_EXTENSIONS_COUNT)
@@ -1111,6 +1282,43 @@ object AexDeckProtocol {
     val el = json.parseToJsonElement(raw)
     parseExtensionsState(el)
   }.getOrDefault(HostExtensionsState(synced = true, extensions = emptyList()))
+
+  fun parseExtensionVarsState(payload: JsonElement?): ExtensionVarsStateDto? {
+    if (payload == null || payload !is JsonObject) return null
+    val extensionId = sanitizeExtensionText(payload.optionalStringField("extension_id"), 64)
+    if (extensionId.isEmpty()) return null
+    val rawVars = payload["variables"]
+    val varsObj = when (rawVars) {
+      null, is JsonNull -> null
+      is JsonObject -> rawVars
+      else -> return null
+    }
+    val cleanedVars = LinkedHashMap<String, String>()
+    if (varsObj != null) {
+      var scanned = 0
+      for ((rawKey, rawVal) in varsObj) {
+        if (scanned >= MAX_EXTENSION_VARS_SCAN || cleanedVars.size >= MAX_EXTENSION_VARS_COUNT) break
+        scanned++
+        val key = sanitizeExtensionText(rawKey, MAX_EXTENSION_VAR_TEXT_LEN)
+        if (key.isEmpty() || cleanedVars.containsKey(key)) continue
+        val prim = rawVal as? JsonPrimitive ?: continue
+        if (!prim.isString) continue
+        val value = sanitizeExtensionText(prim.content, MAX_EXTENSION_VAR_TEXT_LEN)
+        cleanedVars[key] = value
+      }
+    }
+    val updatedAt = (payload.optionalLongField("updated_at") ?: 0L).coerceAtLeast(0L)
+    return ExtensionVarsStateDto(
+      extensionId = extensionId,
+      variables = cleanedVars,
+      updatedAt = updatedAt,
+    )
+  }
+
+  fun parseExtensionVarsStateJson(raw: String): ExtensionVarsStateDto? = runCatching {
+    val el = json.parseToJsonElement(raw)
+    parseExtensionVarsState(el)
+  }.getOrNull()
 
   fun parseWebProfilesJson(raw: String): WebProfilesDto? = runCatching {
     val el = json.parseToJsonElement(raw)

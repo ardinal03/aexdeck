@@ -7,6 +7,7 @@ import com.aexdeck.client.data.protocol.AexDeckProtocol
 import com.aexdeck.client.data.remote.AexDeckTlsClient
 import com.aexdeck.client.di.IoDispatcher
 import com.aexdeck.client.domain.model.DesktopApp
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MacroTile
 import com.aexdeck.client.domain.model.MediaArtwork
@@ -14,6 +15,7 @@ import com.aexdeck.client.domain.model.MediaState
 import com.aexdeck.client.domain.model.VolumeState
 import com.aexdeck.client.domain.repository.MacroRepository
 import com.aexdeck.client.domain.repository.MediaRepository
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
@@ -32,6 +34,10 @@ class MacroRepositoryImpl @Inject constructor(
   @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : MacroRepository {
   override val volumeState: StateFlow<VolumeState> = tlsClient.volumeState
+
+  private val extIconCacheLock = Any()
+  private val extIconCache = LinkedHashMap<String, ByteArray>(MAX_EXT_ICON_ENTRIES, 0.75f, true)
+  private var extIconCacheBytes: Long = 0L
 
   override fun observeMacroTiles(): Flow<List<MacroTile>> =
     macroTileDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -115,6 +121,121 @@ class MacroRepositoryImpl @Inject constructor(
     macroTileDao.deletePinnedByDesktopId(cleanId)
   }
 
+  override suspend fun pinExtensionTile(
+    extensionId: String,
+    action: HostExtensionTileAction,
+    title: String,
+    paramsJson: String,
+    iconId: String,
+  ): MacroTile = withContext(ioDispatcher) {
+    val cleanExtId = extensionId.trim()
+    val cleanAction = action.action.trim()
+    val tileId = AexDeckDatabase.pinnedExtensionTileId(
+      extensionId = cleanExtId,
+      action = cleanAction,
+      suffix = UUID.randomUUID().toString().take(8),
+    )
+    val position = macroTileDao.maxPosition() + 1
+    val resolvedTitle = title.trim().ifBlank { action.label.ifBlank { cleanAction } }
+    val entity = MacroTileEntity(
+      id = tileId,
+      title = resolvedTitle,
+      subtitle = action.description.trim(),
+      action = cleanAction,
+      iconKey = action.icon.trim().ifBlank { "extension" },
+      position = position,
+      enabled = true,
+      desktopId = "",
+      iconId = iconId.trim(),
+      extensionId = cleanExtId,
+      paramsJson = paramsJson.trim(),
+      stateVar = action.stateVar.trim(),
+      badgeVar = action.badgeVar.trim(),
+      accentKey = action.accent.trim(),
+      requireConfirm = action.confirm,
+      confirmTitle = action.confirmTitle.trim(),
+      confirmBody = action.confirmBody.trim(),
+    )
+    macroTileDao.upsert(entity)
+    entity.toDomain()
+  }
+
+  override suspend fun updateExtensionTile(
+    tileId: String,
+    title: String,
+    paramsJson: String,
+  ) = withContext(ioDispatcher) {
+    val existing = macroTileDao.getById(tileId.trim()) ?: return@withContext
+    val updated = existing.copy(
+      title = title.trim().ifBlank { existing.title },
+      paramsJson = paramsJson.trim(),
+    )
+    macroTileDao.upsert(updated)
+  }
+
+  override suspend fun unpinTileById(id: String) = withContext(ioDispatcher) {
+    val cleanId = id.trim()
+    if (cleanId.isEmpty()) return@withContext
+    macroTileDao.deleteById(cleanId)
+  }
+
+  override fun getCachedExtensionIconSync(iconId: String): ByteArray? {
+    val cleanId = sanitizeExtIconId(iconId) ?: return null
+    synchronized(extIconCacheLock) {
+      return extIconCache[cleanId]
+    }
+  }
+
+  override suspend fun getExtensionIcon(iconId: String): ByteArray? {
+    val cleanId = sanitizeExtIconId(iconId) ?: return null
+    synchronized(extIconCacheLock) {
+      extIconCache[cleanId]?.let { return it }
+    }
+
+    val res = tlsClient.sendMacro(
+      macroId = "ext-icon-$cleanId",
+      action = "ext_get_icon",
+      params = AexDeckProtocol.json.encodeToJsonElement(
+        AexDeckProtocol.AppGetIconParamsDto(iconId = cleanId),
+      ),
+    )
+    if (!res.success || res.output.isBlank()) return null
+
+    val dto = AexDeckProtocol.parseAppIconJson(res.output) ?: return null
+    if (dto.dataBase64.isBlank() || dto.dataBase64.length > MAX_EXT_ICON_ENTRY_BYTES * 2) return null
+    val bytes = runCatching { Base64.decode(dto.dataBase64) }.getOrNull() ?: return null
+    if (bytes.isEmpty() || bytes.size > MAX_EXT_ICON_ENTRY_BYTES) return null
+
+    synchronized(extIconCacheLock) {
+      val previous = extIconCache.put(cleanId, bytes)
+      if (previous != null) {
+        extIconCacheBytes -= previous.size.toLong()
+      }
+      extIconCacheBytes += bytes.size.toLong()
+      while (
+        extIconCache.size > MAX_EXT_ICON_ENTRIES ||
+        extIconCacheBytes > MAX_EXT_ICON_TOTAL_BYTES
+      ) {
+        val eldestKey = extIconCache.entries.firstOrNull()?.key ?: break
+        val removed = extIconCache.remove(eldestKey)
+        if (removed != null) {
+          extIconCacheBytes -= removed.size.toLong()
+        }
+      }
+      if (extIconCacheBytes < 0L) {
+        extIconCacheBytes = 0L
+      }
+    }
+    return bytes
+  }
+
+  private fun sanitizeExtIconId(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 64) return null
+    if (!trimmed.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return null
+    return trimmed
+  }
+
   override suspend fun syncPinnedAppMetadata(apps: List<DesktopApp>) = withContext(ioDispatcher) {
     if (apps.isEmpty()) return@withContext
     val byId = apps.associateBy { it.desktopId }
@@ -162,6 +283,12 @@ class MacroRepositoryImpl @Inject constructor(
 
   override suspend fun toggleMute(): MacroResult =
     tlsClient.sendMacro(macroId = "volume-toggle-mute", action = "volume_toggle_mute")
+
+  private companion object {
+    const val MAX_EXT_ICON_ENTRIES = 64
+    const val MAX_EXT_ICON_ENTRY_BYTES = 128 * 1024
+    const val MAX_EXT_ICON_TOTAL_BYTES = 4L * 1024L * 1024L
+  }
 }
 
 @Singleton
@@ -271,4 +398,12 @@ private fun MacroTileEntity.toDomain(): MacroTile = MacroTile(
   enabled = enabled,
   desktopId = desktopId,
   iconId = iconId,
+  extensionId = extensionId,
+  paramsJson = paramsJson,
+  stateVar = stateVar,
+  badgeVar = badgeVar,
+  accentKey = accentKey,
+  requireConfirm = requireConfirm,
+  confirmTitle = confirmTitle,
+  confirmBody = confirmBody,
 )

@@ -20,7 +20,10 @@ const (
 	SourceSystem = "system"
 	SourceUser   = "user"
 
-	maxBinaryHashBytes = 128 * 1024 * 1024 // 128 MiB
+	maxBinaryHashBytes  = 128 * 1024 * 1024 // 128 MiB
+	maxExtIconBytes     = 256 * 1024        // 256 KiB
+	maxExtTreeFiles     = 256
+	maxExtTreeTotalSize = 160 * 1024 * 1024 // 160 MiB (accommodates Go/CGO binaries + assets)
 )
 
 // DefaultSystemDir returns the default system extensions directory for prod or dev mode.
@@ -54,7 +57,7 @@ func IsCoreReservedAction(action string) bool {
 	if action == "lock_screen" {
 		return true
 	}
-	for _, prefix := range []string{"volume_", "audio_", "media_", "apps_", "app_"} {
+	for _, prefix := range []string{"volume_", "audio_", "media_", "apps_", "app_", "ext_"} {
 		if strings.HasPrefix(action, prefix) {
 			return true
 		}
@@ -65,7 +68,7 @@ func IsCoreReservedAction(action string) bool {
 // IsCoreReservedStateType reports whether stateType is owned by AEXDeck Core.
 func IsCoreReservedStateType(stateType string) bool {
 	switch stateType {
-	case "volume_state", "audio_state", "media_state", "extensions_state",
+	case "volume_state", "audio_state", "media_state", "extensions_state", "extension_vars_state",
 		"handshake_req", "handshake_resp", "challenge_req", "challenge_resp",
 		"ping", "pong", "macro_cmd", "macro_resp", "disconnect":
 		return true
@@ -82,17 +85,20 @@ type DiscoveredExtension struct {
 	BinaryPath     string
 	BinarySHA256   string
 	ManifestSHA256 string
+	DirSHA256      string
 	ApprovalDigest string
+	IconPath       string
+	IconID         string
 	ValidationErr  string
 }
 
-// ComputeApprovalDigest binds both the extension binary digest and manifest digest so modifying
-// manifest.json capabilities (actions, state_types, host_services) always requires re-approval.
-func ComputeApprovalDigest(binarySHA256, manifestSHA256 string) string {
-	if binarySHA256 == "" || manifestSHA256 == "" {
+// ComputeApprovalDigest binds both the entrypoint digest and full directory tree digest so modifying
+// manifest.json, helper scripts/modules, custom icons, or the binary always requires re-approval.
+func ComputeApprovalDigest(binarySHA256, dirOrManifestSHA256 string) string {
+	if binarySHA256 == "" || dirOrManifestSHA256 == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("v1:" + binarySHA256 + ":" + manifestSHA256))
+	sum := sha256.Sum256([]byte("v2:" + binarySHA256 + ":" + dirOrManifestSHA256))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -219,6 +225,15 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		disc.ValidationErr = extsdk.SanitizeText(fmt.Sprintf("invalid manifest.json: %v", err), 200)
 		return disc
 	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(rawManifest, &rawObj); err == nil {
+		if _, forbidden := rawObj["runtime_args"]; forbidden {
+			disc.Manifest.ID = fallbackID
+			disc.Manifest.Name = fallbackID
+			disc.ValidationErr = "manifest.json must not declare custom runtime_args"
+			return disc
+		}
+	}
 	if err := m.Validate(); err != nil {
 		disc.Manifest = extsdk.Manifest{
 			ID:      fallbackID,
@@ -263,12 +278,34 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		disc.ValidationErr = err.Error()
 		return disc
 	}
-	if err := validateOwnershipAndMode(binInfo, source, development, "extension binary"); err != nil {
+	if err := validateOwnershipAndMode(binInfo, source, development, "extension entrypoint"); err != nil {
 		disc.ValidationErr = err.Error()
 		return disc
 	}
-	if binInfo.Mode().Perm()&0o111 == 0 {
+	if m.EffectiveRuntime() == extsdk.RuntimeBinary && binInfo.Mode().Perm()&0o111 == 0 {
 		disc.ValidationErr = "extension binary is not executable"
+		return disc
+	}
+
+	if m.Icon != "" {
+		iconPath, err := validateRelativeAssetOnDisk(extDir, m.Icon, source, development, "extension icon")
+		if err != nil {
+			disc.ValidationErr = err.Error()
+			return disc
+		}
+		iconData, _, err := readRegularFileStrict(iconPath, maxExtIconBytes)
+		if err != nil {
+			disc.ValidationErr = fmt.Sprintf("invalid extension icon: %v", err)
+			return disc
+		}
+		iconSum := sha256.Sum256(append([]byte(m.ID+":"), iconData...))
+		disc.IconPath = iconPath
+		disc.IconID = "ext-" + hex.EncodeToString(iconSum[:8])
+	}
+
+	dirHash, err := ComputeDirectoryDigest(extDir, source, development)
+	if err != nil {
+		disc.ValidationErr = err.Error()
 		return disc
 	}
 
@@ -276,47 +313,151 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 	disc.ManifestSHA256 = hex.EncodeToString(manifestSum[:])
 	disc.BinaryPath = binPath
 	disc.BinarySHA256 = binHash
-	disc.ApprovalDigest = ComputeApprovalDigest(binHash, disc.ManifestSHA256)
+	disc.DirSHA256 = dirHash
+	disc.ApprovalDigest = ComputeApprovalDigest(binHash, dirHash)
 	return disc
 }
 
 func validateEntrypointPath(extDir, entrypoint, source string, development bool) (string, error) {
-	cleaned := filepath.Clean(entrypoint)
+	return validateRelativeAssetOnDisk(extDir, entrypoint, source, development, "extension entrypoint")
+}
+
+func validateRelativeAssetOnDisk(extDir, relPath, source string, development bool, label string) (string, error) {
+	cleaned := filepath.Clean(relPath)
 	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("entrypoint %q escapes extension directory", entrypoint)
+		return "", fmt.Errorf("%s %q escapes extension directory", label, relPath)
 	}
 	parts := strings.Split(cleaned, string(filepath.Separator))
 	cur := extDir
 	for i, part := range parts {
 		if part == "" || part == "." || part == ".." {
-			return "", fmt.Errorf("invalid entrypoint path segment %q", part)
+			return "", fmt.Errorf("invalid %s path segment %q", label, part)
 		}
 		cur = filepath.Join(cur, part)
 		info, err := os.Lstat(cur)
 		if err != nil {
-			return "", fmt.Errorf("stat entrypoint path %q: %w", part, err)
+			return "", fmt.Errorf("stat %s path %q: %w", label, part, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("entrypoint path %q must not be a symlink", part)
+			return "", fmt.Errorf("%s path %q must not be a symlink", label, part)
 		}
 		isFinal := i == len(parts)-1
 		if !isFinal {
 			if !info.IsDir() {
-				return "", fmt.Errorf("entrypoint parent %q is not a directory", part)
+				return "", fmt.Errorf("%s parent %q is not a directory", label, part)
 			}
-			if err := validateOwnershipAndMode(info, source, development, "entrypoint directory"); err != nil {
+			if err := validateOwnershipAndMode(info, source, development, label+" directory"); err != nil {
 				return "", err
 			}
 		} else {
 			if !info.Mode().IsRegular() {
-				return "", fmt.Errorf("entrypoint is not a regular file")
+				return "", fmt.Errorf("%s is not a regular file", label)
 			}
-			if err := validateOwnershipAndMode(info, source, development, "extension binary"); err != nil {
+			if err := validateOwnershipAndMode(info, source, development, label); err != nil {
 				return "", err
 			}
 		}
 	}
 	return cur, nil
+}
+
+// ComputeDirectoryDigest hashes every regular file inside extDir in canonical sorted path order,
+// rejecting symlinks, special files, unsafe ownership/modes, and excessive file counts/sizes.
+func ComputeDirectoryDigest(extDir, source string, development bool) (string, error) {
+	type fileEntry struct {
+		rel  string
+		full string
+	}
+	var files []fileEntry
+	var walk func(curDir, relPrefix string) error
+	walk = func(curDir, relPrefix string) error {
+		entries, err := os.ReadDir(curDir)
+		if err != nil {
+			return fmt.Errorf("read extension dir: %w", err)
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, ent := range entries {
+			name := ent.Name()
+			if name == "__pycache__" {
+				continue
+			}
+			full := filepath.Join(curDir, name)
+			rel := name
+			if relPrefix != "" {
+				rel = relPrefix + "/" + name
+			}
+			info, err := os.Lstat(full)
+			if err != nil {
+				return fmt.Errorf("stat %s: %w", rel, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("extension file %q must not be a symlink", rel)
+			}
+			if info.IsDir() {
+				if err := validateOwnershipAndMode(info, source, development, "extension subdirectory "+rel); err != nil {
+					return err
+				}
+				if err := walk(full, rel); err != nil {
+					return err
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("extension file %q is not a regular file", rel)
+			}
+			if err := validateOwnershipAndMode(info, source, development, "extension file "+rel); err != nil {
+				return err
+			}
+			if len(files) >= maxExtTreeFiles {
+				return fmt.Errorf("extension directory exceeds max file count (%d)", maxExtTreeFiles)
+			}
+			files = append(files, fileEntry{rel: rel, full: full})
+		}
+		return nil
+	}
+	if err := walk(extDir, ""); err != nil {
+		return "", err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+
+	treeHash := sha256.New()
+	var totalBytes int64
+	for _, fe := range files {
+		f, err := os.OpenFile(fe.full, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: verified regular file inside extension dir
+		if err != nil {
+			return "", fmt.Errorf("open %s: %w", fe.rel, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return "", fmt.Errorf("stat %s: %w", fe.rel, err)
+		}
+		if !info.Mode().IsRegular() {
+			_ = f.Close()
+			return "", fmt.Errorf("extension file %q is not a regular file", fe.rel)
+		}
+		if err := validateOwnershipAndMode(info, source, development, "extension file "+fe.rel); err != nil {
+			_ = f.Close()
+			return "", err
+		}
+		rem := maxExtTreeTotalSize - totalBytes
+		if info.Size() > rem {
+			_ = f.Close()
+			return "", fmt.Errorf("extension directory exceeds max total size")
+		}
+		fh := sha256.New()
+		n, err := io.Copy(fh, io.LimitReader(f, rem+1))
+		_ = f.Close()
+		if err != nil {
+			return "", fmt.Errorf("hash %s: %w", fe.rel, err)
+		}
+		totalBytes += n
+		if totalBytes > maxExtTreeTotalSize {
+			return "", fmt.Errorf("extension directory exceeds max total size")
+		}
+		fmt.Fprintf(treeHash, "%s\x00%d\x00%s\n", fe.rel, n, hex.EncodeToString(fh.Sum(nil)))
+	}
+	return hex.EncodeToString(treeHash.Sum(nil)), nil
 }
 
 func validateOwnershipAndMode(info os.FileInfo, source string, development bool, label string) error {

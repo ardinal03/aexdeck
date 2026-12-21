@@ -18,6 +18,8 @@ import com.aexdeck.client.domain.model.DisplayState
 import com.aexdeck.client.domain.model.FanMode
 import com.aexdeck.client.domain.model.FanState
 import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionParamField
+import com.aexdeck.client.domain.model.HostExtensionTileAction
 import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.MacroTile
@@ -86,6 +88,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,6 +106,7 @@ class DashboardViewModelTest {
 
   private lateinit var connectionStateFlow: MutableStateFlow<ConnectionState>
   private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
+  private lateinit var extensionVarsFlow: MutableStateFlow<Map<String, Map<String, String>>>
   private lateinit var networkFlow: MutableStateFlow<Boolean>
   private lateinit var volumeFlow: MutableStateFlow<VolumeState>
   private lateinit var mediaFlow: MutableStateFlow<MediaState>
@@ -134,6 +139,7 @@ class DashboardViewModelTest {
     val host = DiscoveredHost(hostId = "h1", address = "192.168.1.5", tcpPort = 18443, source = "mdns")
     connectionStateFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
     extensionsFlow = MutableStateFlow(HostExtensionsState())
+    extensionVarsFlow = MutableStateFlow(emptyMap())
     networkFlow = MutableStateFlow(true)
     volumeFlow = MutableStateFlow(VolumeState(volume = 60, muted = false, available = true, lastNonZeroVolume = 60, synced = true))
     mediaFlow = MutableStateFlow(MediaState(available = true, hasActivePlayer = false, synced = true))
@@ -167,6 +173,7 @@ class DashboardViewModelTest {
 
     every { connectionRepo.connectionState } returns connectionStateFlow
     every { connectionRepo.extensionsState } returns extensionsFlow
+    every { connectionRepo.extensionVars } returns extensionVarsFlow
     every { connectionRepo.isLocalNetworkAvailable } returns networkFlow
     every { macroRepo.volumeState } returns volumeFlow
     every { macroRepo.observeMacroTiles() } returns tilesFlow
@@ -182,6 +189,8 @@ class DashboardViewModelTest {
     every { preferencesRepo.preferences } returns preferencesFlow
     every { windowsRepo.windowsState } returns windowsFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
+    every { macroRepo.getCachedExtensionIconSync(any()) } returns null
+    coEvery { macroRepo.getExtensionIcon(any()) } returns null
     coEvery { windowsRepo.getWindows() } returns MacroResult(success = true)
     coEvery { windowsRepo.focusWindow(any()) } returns MacroResult(success = true)
     coEvery { audioRepo.getAudio() } returns MacroResult(success = true)
@@ -1939,5 +1948,208 @@ class DashboardViewModelTest {
     }
     assertFalse(vm.uiState.value.pendingLockScreenConfirm)
     assertFalse(vm.uiState.value.isLockScreenExecuting)
+  }
+
+  @Test
+  fun dynamicExtensionTilePinExecuteConfirmLiveVarsAndAutoHideWithoutRoomDeletion() = runTest(testDispatcher) {
+    val pomoAction = HostExtensionTileAction(
+      action = "pomo_start",
+      label = "Start Focus",
+      description = "Start a Pomodoro timer",
+      icon = "timer",
+      kind = HostExtensionTileAction.KIND_TOGGLE,
+      stateVar = "running",
+      badgeVar = "remaining",
+      accent = "emerald",
+      confirm = true,
+      confirmTitle = "Start Pomodoro?",
+      confirmBody = "Begin 25m focus session",
+      paramsSchema = listOf(
+        HostExtensionParamField(
+          key = "minutes",
+          label = "Minutes",
+          type = HostExtensionParamField.TYPE_INT,
+          required = true,
+          min = 1,
+          max = 120,
+        ),
+      ),
+    )
+    val pomoExt = HostExtensionInfo(
+      id = "pomodoro",
+      name = "Pomodoro",
+      version = "1.0.0",
+      status = HostExtensionInfo.STATUS_RUNNING,
+      iconId = "ext-0123456789abcdef",
+      tileActions = listOf(pomoAction),
+    )
+    val pinnedExtTile = MacroTile(
+      id = "ext:pomodoro:pomo_start:1234abcd",
+      title = "Focus 25m",
+      subtitle = "Start a Pomodoro timer",
+      action = "pomo_start",
+      iconKey = "timer",
+      position = 2,
+      enabled = true,
+      iconId = "ext-0123456789abcdef",
+      extensionId = "pomodoro",
+      paramsJson = """{"minutes":25,"sound":true}""",
+      stateVar = "running",
+      badgeVar = "remaining",
+      accentKey = "emerald",
+      requireConfirm = true,
+      confirmTitle = "Start Pomodoro?",
+      confirmBody = "Begin 25m focus session",
+    )
+    val extIconBytes = byteArrayOf(1, 2, 3, 4)
+
+    extensionsFlow.value = HostExtensionsState(synced = true, extensions = listOf(pomoExt))
+    tilesFlow.value = listOf(
+      MacroTile("macro-lock-screen", "Lock Screen", "Instant lock", "lock_screen", "lock", 0, true),
+      pinnedExtTile,
+    )
+    coEvery { macroRepo.getExtensionIcon("ext-0123456789abcdef") } returns extIconBytes
+    coEvery {
+      macroRepo.pinExtensionTile(any(), any(), any(), any(), any())
+    } returns pinnedExtTile
+    coEvery { macroRepo.sendMacro(any(), any(), any()) } returns MacroResult(success = true)
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    // Custom ext- icon fetched via ext_get_icon and visible in deck.
+    coVerify(exactly = 1) { macroRepo.getExtensionIcon("ext-0123456789abcdef") }
+    assertTrue(vm.uiState.value.hasAvailableExtensionTileActions)
+    assertEquals(listOf(pinnedExtTile.id), vm.uiState.value.pinnedDeckTiles.map { it.id })
+
+    // Pinning an extension tile delegates to MacroRepository with paramsJson.
+    vm.pinExtensionTile(
+      extension = pomoExt,
+      action = pomoAction,
+      customTitle = "Focus 25m",
+      paramsJson = """{"minutes":25}""",
+    )
+    advanceUntilIdle()
+    coVerify(exactly = 1) {
+      macroRepo.pinExtensionTile(
+        extensionId = "pomodoro",
+        action = pomoAction,
+        title = "Focus 25m",
+        paramsJson = """{"minutes":25}""",
+        iconId = "ext-0123456789abcdef",
+      )
+    }
+
+    // Live extension variables update active state and badge text dynamically.
+    extensionVarsFlow.value = mapOf("pomodoro" to mapOf("running" to "true", "remaining" to "24:15"))
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.isExtensionTileActive(pinnedExtTile))
+    assertEquals("24:15", vm.uiState.value.extensionTileBadge(pinnedExtTile))
+
+    // Confirm-gated tile does NOT dispatch immediately on tap.
+    vm.onDeckTileClick(pinnedExtTile)
+    advanceUntilIdle()
+    assertEquals(pinnedExtTile, vm.uiState.value.pendingConfirmExtensionTile)
+    coVerify(exactly = 0) { macroRepo.sendMacro(eq(pinnedExtTile.id), any(), any()) }
+
+    // Dismissing clears pending confirm without sending.
+    vm.dismissExtensionTileConfirmDialog()
+    assertNull(vm.uiState.value.pendingConfirmExtensionTile)
+
+    // Confirming parses paramsJson into typed JsonObject and executes macro.
+    vm.onDeckTileClick(pinnedExtTile)
+    vm.confirmExtensionTileExecution()
+    advanceUntilIdle()
+    val expectedParams = JsonObject(
+      mapOf(
+        "minutes" to JsonPrimitive(25),
+        "sound" to JsonPrimitive(true),
+      ),
+    )
+    coVerify(exactly = 1) {
+      macroRepo.sendMacro(
+        macroId = pinnedExtTile.id,
+        action = "pomo_start",
+        params = expectedParams,
+      )
+    }
+    assertNull(vm.uiState.value.pendingConfirmExtensionTile)
+
+    // Disabling the extension auto-hides the tile WITHOUT deleting it from Room.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(pomoExt.copy(status = HostExtensionInfo.STATUS_DISABLED)),
+    )
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.pinnedDeckTiles.isEmpty())
+    coVerify(exactly = 0) { macroRepo.unpinTileById(any()) }
+
+    // Re-enabling restores the tile immediately in place.
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(pomoExt.copy(status = HostExtensionInfo.STATUS_RUNNING)),
+    )
+    advanceUntilIdle()
+    assertEquals(listOf(pinnedExtTile.id), vm.uiState.value.pinnedDeckTiles.map { it.id })
+  }
+
+  @Test
+  fun dynamicParamFormValidationAndSerializationHandlesAllFieldTypes() {
+    val schema = listOf(
+      HostExtensionParamField(
+        key = "scene",
+        label = "Scene",
+        type = HostExtensionParamField.TYPE_STRING,
+        required = true,
+        maxLength = 16,
+      ),
+      HostExtensionParamField(
+        key = "delay",
+        label = "Delay",
+        type = HostExtensionParamField.TYPE_INT,
+        required = true,
+        defaultValue = "5",
+        min = 1,
+        max = 60,
+      ),
+      HostExtensionParamField(
+        key = "muted",
+        label = "Muted",
+        type = HostExtensionParamField.TYPE_BOOL,
+        defaultValue = "true",
+      ),
+      HostExtensionParamField(
+        key = "quality",
+        label = "Quality",
+        type = HostExtensionParamField.TYPE_ENUM,
+        required = true,
+        options = listOf("720p", "1080p"),
+      ),
+    )
+
+    val defaults = parseInitialExtensionParams(schema)
+    assertEquals("", defaults["scene"])
+    assertEquals("5", defaults["delay"])
+    assertEquals("true", defaults["muted"])
+    assertEquals("720p", defaults["quality"])
+
+    // Missing required string & out-of-range int fail validation.
+    val invalidErrors = validateExtensionParams(
+      schema,
+      mapOf("scene" to "   ", "delay" to "999", "muted" to "false", "quality" to "4k"),
+    )
+    assertTrue("scene" in invalidErrors)
+    assertTrue("delay" in invalidErrors)
+    assertTrue("quality" in invalidErrors)
+
+    val validValues = mapOf("scene" to "Gaming", "delay" to "10", "muted" to "false", "quality" to "1080p")
+    assertTrue(validateExtensionParams(schema, validValues).isEmpty())
+
+    val serialized = buildExtensionParamsJson(schema, validValues)
+    val parsedBack = parseInitialExtensionParams(schema, serialized)
+    assertEquals("Gaming", parsedBack["scene"])
+    assertEquals("10", parsedBack["delay"])
+    assertEquals("false", parsedBack["muted"])
+    assertEquals("1080p", parsedBack["quality"])
   }
 }

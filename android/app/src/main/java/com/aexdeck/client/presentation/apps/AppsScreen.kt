@@ -659,6 +659,8 @@ fun NativeAppIconBox(
   contentDescription: String,
   isLoading: Boolean = false,
   containerSize: Dp = 44.dp,
+  fallbackTint: Color = AexDeckColors.UbuntuCoral,
+  fallbackContainerColor: Color = AexDeckColors.UbuntuOrange.copy(alpha = 0.18f),
 ) {
   val cachedBitmap = remember(iconId) {
     if (iconId.isNotBlank()) AppIconBitmapCache.get(iconId) else null
@@ -702,7 +704,7 @@ fun NativeAppIconBox(
       .size(containerSize)
       .clip(RoundedCornerShape(14.dp))
       .background(
-        if (resolvedBitmap != null) AexDeckColors.SlateBg else AexDeckColors.UbuntuOrange.copy(alpha = 0.18f),
+        if (resolvedBitmap != null) AexDeckColors.SlateBg else fallbackContainerColor,
       ),
     contentAlignment = Alignment.Center,
   ) {
@@ -710,7 +712,7 @@ fun NativeAppIconBox(
       isLoading -> {
         CircularProgressIndicator(
           modifier = Modifier.size(20.dp),
-          color = AexDeckColors.UbuntuCoral,
+          color = fallbackTint,
           strokeWidth = 2.2.dp,
         )
       }
@@ -728,7 +730,7 @@ fun NativeAppIconBox(
         Icon(
           imageVector = fallbackIcon,
           contentDescription = contentDescription,
-          tint = AexDeckColors.UbuntuCoral,
+          tint = fallbackTint,
           modifier = Modifier.size(22.dp),
         )
       }

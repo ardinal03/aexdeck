@@ -9,13 +9,53 @@
     "power_get",
     "power_refresh",
     "power_set_profile",
+    "power_cycle_profile",
     "fan_set_mode",
+    "fan_toggle_boost",
     "power_suspend",
     "power_restart",
     "power_shutdown"
   ],
   "state_types": [
     "power_state"
+  ],
+  "tile_actions": [
+    {
+      "action": "fan_toggle_boost",
+      "label": "Fan Boost",
+      "description": "Toggle laptop cooling fan between Auto and Max Boost",
+      "icon": "fan",
+      "kind": "toggle",
+      "state_var": "fan_boost_active",
+      "badge_var": "fan_label",
+      "accent": "sky"
+    },
+    {
+      "action": "power_cycle_profile",
+      "label": "Power Profile",
+      "description": "Cycle GNOME power mode (Power Saver / Balanced / Performance)",
+      "icon": "power",
+      "kind": "trigger",
+      "badge_var": "profile_label",
+      "accent": "emerald"
+    }
+  ],
+  "variables": [
+    {
+      "key": "fan_boost_active",
+      "label": "Fan Boost Active",
+      "type": "bool"
+    },
+    {
+      "key": "fan_label",
+      "label": "Fan Status",
+      "type": "string"
+    },
+    {
+      "key": "profile_label",
+      "label": "Power Profile",
+      "type": "string"
+    }
   ],
   "doctor_hint": "Optional Fan Boost setup: sudo /usr/share/aexdeck/scripts/setup-fan-control.sh"
 }

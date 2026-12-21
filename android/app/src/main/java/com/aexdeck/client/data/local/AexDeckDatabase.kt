@@ -9,6 +9,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "saved_hosts")
@@ -33,6 +35,14 @@ data class MacroTileEntity(
   val enabled: Boolean,
   val desktopId: String = "",
   val iconId: String = "",
+  val extensionId: String = "",
+  val paramsJson: String = "",
+  val stateVar: String = "",
+  val badgeVar: String = "",
+  val accentKey: String = "",
+  val requireConfirm: Boolean = false,
+  val confirmTitle: String = "",
+  val confirmBody: String = "",
 )
 
 @Entity(tableName = "web_links")
@@ -171,7 +181,7 @@ interface WebLinkDao {
 
 @Database(
   entities = [SavedHostEntity::class, MacroTileEntity::class, WebLinkEntity::class],
-  version = 1,
+  version = 2,
   exportSchema = true,
 )
 abstract class AexDeckDatabase : RoomDatabase() {
@@ -182,6 +192,19 @@ abstract class AexDeckDatabase : RoomDatabase() {
   companion object {
     const val DB_NAME = "aexdeck_client.db"
 
+    val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN extensionId TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN paramsJson TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN stateVar TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN badgeVar TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN accentKey TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN requireConfirm INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN confirmTitle TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE macro_tiles ADD COLUMN confirmBody TEXT NOT NULL DEFAULT ''")
+      }
+    }
+
     const val OBSOLETE_MEDIA_TILE_ID = "slot-media"
     const val OBSOLETE_CUSTOM_TILE_ID = "slot-custom"
     const val DISPLAY_TILE_ID = "slot-display"
@@ -191,6 +214,11 @@ abstract class AexDeckDatabase : RoomDatabase() {
     const val ACTION_APP_LAUNCH = "app_launch"
 
     fun pinnedAppTileId(desktopId: String): String = "app:$desktopId"
+
+    fun pinnedExtensionTileId(extensionId: String, action: String, suffix: String = ""): String {
+      val base = "ext:$extensionId:$action"
+      return if (suffix.isBlank()) base else "$base:$suffix"
+    }
 
     fun presetWebLinks(nowMs: Long = System.currentTimeMillis()): List<WebLinkEntity> = listOf(
       WebLinkEntity(
