@@ -947,6 +947,22 @@ func TestConnectDeviceViaUDPWake(t *testing.T) {
 	}
 }
 
+func waitForActiveSession(t *testing.T, mgr *Manager, deviceID string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		for _, s := range mgr.ListActiveSessions() {
+			if s.DeviceID == deviceID {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for active session for device %s", deviceID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func dialAndCompleteTrustedHandshake(t *testing.T, addr string, pub ed25519.PublicKey, priv ed25519.PrivateKey, name string) (transport.Conn, transport.HandshakeResponse) {
 	t.Helper()
 	netConn, err := net.Dial("tcp", addr)
@@ -954,6 +970,8 @@ func dialAndCompleteTrustedHandshake(t *testing.T, addr string, pub ed25519.Publ
 		t.Fatalf("dial failed: %v", err)
 	}
 	clientConn := transport.NewFrameConn(netConn, transport.TransportWiFi)
+	setConnDeadline(clientConn, time.Now().Add(5*time.Second))
+	defer setConnDeadline(clientConn, time.Time{})
 
 	req := transport.HandshakeRequest{
 		ProtocolVersion: transport.ProtocolVersion,
@@ -1429,11 +1447,13 @@ func TestDisconnectSessionSendsManualReasonAndSuppressesReconnect(t *testing.T) 
 
 	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
 	defer conn.Close()
+	waitForActiveSession(t, mgr, clientID)
 
 	if err := mgr.DisconnectSession(clientID); err != nil {
 		t.Fatalf("DisconnectSession failed: %v", err)
 	}
 
+	setConnDeadline(conn, time.Now().Add(3*time.Second))
 	raw, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("expected disconnect frame before close, got err: %v", err)
@@ -1480,9 +1500,11 @@ func TestManagerCloseSendsHostShutdownDisconnect(t *testing.T) {
 
 	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
 	defer conn.Close()
+	waitForActiveSession(t, mgr, clientID)
 
 	mgr.Close()
 
+	setConnDeadline(conn, time.Now().Add(3*time.Second))
 	raw, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("expected host_shutdown disconnect frame, got err: %v", err)
@@ -1614,6 +1636,7 @@ func TestClientManualDisconnectSuppressesHostReconnect(t *testing.T) {
 
 	conn, _ := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Client")
 	defer conn.Close()
+	waitForActiveSession(t, mgr, clientID)
 
 	payload, _ := json.Marshal(transport.DisconnectPayload{Reason: transport.DisconnectReasonManual})
 	msg, _ := json.Marshal(transport.Message{Type: transport.TypeDisconnect, Payload: payload})

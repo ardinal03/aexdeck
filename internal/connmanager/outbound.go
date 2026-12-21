@@ -204,11 +204,19 @@ func (m *Manager) OnNetworkChanged() {
 	}
 	now := time.Now()
 	if !m.lastNetWakeAt.IsZero() && now.Sub(m.lastNetWakeAt) < m.effectiveNetWakeCooldown() {
-		m.mu.Unlock()
+		var reconnectIDs []string
 		for id, shouldReconnect := range staleReconnectable {
 			if shouldReconnect {
-				m.reconnectSession(id)
+				reconnectIDs = append(reconnectIDs, id)
+				m.wg.Add(1)
 			}
+		}
+		m.mu.Unlock()
+		for _, id := range reconnectIDs {
+			go func(devID string) {
+				defer m.wg.Done()
+				m.reconnectSession(devID)
+			}(id)
 		}
 		return
 	}
