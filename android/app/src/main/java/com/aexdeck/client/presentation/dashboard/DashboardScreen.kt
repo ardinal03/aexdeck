@@ -98,6 +98,7 @@ import com.aexdeck.client.presentation.common.DiagnosticSnapshot
 import com.aexdeck.client.presentation.common.SettingsDiagnosticsSheet
 import com.aexdeck.client.presentation.common.AexDeckFloatingBannerHost
 import com.aexdeck.client.presentation.common.AexDeckScrollbarOverlay
+import com.aexdeck.client.presentation.common.LockScreenConfirmationDialog
 import com.aexdeck.client.presentation.common.aexDeckAmbientBackdrop
 import com.aexdeck.client.presentation.common.aexDeckGlassSurface
 import com.aexdeck.client.presentation.theme.UbuntuMonoFontFamily
@@ -253,7 +254,7 @@ fun DashboardScreen(
           onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
           onOpenDisplay = navigateToDisplay,
-          onLockScreen = viewModel::lockScreen,
+          onLockScreen = viewModel::requestLockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
           onToggleFanMode = handleFanQuickClick,
           onCyclePowerProfile = handlePowerProfileQuickClick,
@@ -286,7 +287,7 @@ fun DashboardScreen(
           onOpenPower = navigateToPower,
           onRefreshBattery = viewModel::refreshBattery,
           onOpenDisplay = navigateToDisplay,
-          onLockScreen = viewModel::lockScreen,
+          onLockScreen = viewModel::requestLockScreen,
           onToggleMicMute = viewModel::toggleMicMute,
           onToggleFanMode = handleFanQuickClick,
           onCyclePowerProfile = handlePowerProfileQuickClick,
@@ -322,6 +323,14 @@ fun DashboardScreen(
       )
     }
   }
+
+    if (state.pendingLockScreenConfirm) {
+      LockScreenConfirmationDialog(
+        isExecuting = state.isLockScreenExecuting,
+        onConfirm = viewModel::confirmLockScreen,
+        onDismiss = viewModel::dismissLockScreenDialog,
+      )
+    }
 
     if (showDiagnosticsSheet) {
       SettingsDiagnosticsSheet(

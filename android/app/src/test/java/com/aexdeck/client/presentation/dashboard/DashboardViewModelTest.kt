@@ -1911,4 +1911,33 @@ class DashboardViewModelTest {
     assertTrue(vm.uiState.value.windowsState.windows.isEmpty())
     coVerify(exactly = 0) { appsRepo.getAppIcon("icon-focused-win") }
   }
+
+  @Test
+  fun lockScreenConfirmationGatesMacroExecutionAndClearsAfterConfirm() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.requestLockScreen()
+    assertTrue(vm.uiState.value.pendingLockScreenConfirm)
+    coVerify(exactly = 0) { macroRepo.sendMacro(any(), eq(DashboardViewModel.LOCK_SCREEN_ACTION), any()) }
+
+    vm.dismissLockScreenDialog()
+    assertFalse(vm.uiState.value.pendingLockScreenConfirm)
+    coVerify(exactly = 0) { macroRepo.sendMacro(any(), eq(DashboardViewModel.LOCK_SCREEN_ACTION), any()) }
+
+    vm.requestLockScreen()
+    assertTrue(vm.uiState.value.pendingLockScreenConfirm)
+    vm.confirmLockScreen()
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) {
+      macroRepo.sendMacro(
+        macroId = "t1",
+        action = DashboardViewModel.LOCK_SCREEN_ACTION,
+        params = null,
+      )
+    }
+    assertFalse(vm.uiState.value.pendingLockScreenConfirm)
+    assertFalse(vm.uiState.value.isLockScreenExecuting)
+  }
 }

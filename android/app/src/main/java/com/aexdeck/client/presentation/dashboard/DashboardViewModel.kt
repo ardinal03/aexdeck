@@ -276,6 +276,7 @@ class DashboardViewModel @Inject constructor(
             isCyclingPowerProfile = if (state is ConnectionState.Connected) current.isCyclingPowerProfile else false,
             isTogglingNightLight = if (state is ConnectionState.Connected) current.isTogglingNightLight else false,
             executingTileId = if (state is ConnectionState.Connected) current.executingTileId else null,
+            pendingLockScreenConfirm = if (state is ConnectionState.Connected) current.pendingLockScreenConfirm else false,
             appIconBytesById = if (state is ConnectionState.Connected) current.appIconBytesById else emptyMap(),
             appWindowsSheetTile = if (state is ConnectionState.Connected) current.appWindowsSheetTile else null,
             isEditDeckMode = if (state is ConnectionState.Connected) current.isEditDeckMode else false,
@@ -1088,6 +1089,7 @@ class DashboardViewModel @Inject constructor(
           isCyclingPowerProfile = false,
           isRefreshingBattery = false,
           executingTileId = null,
+          pendingLockScreenConfirm = false,
           appIconBytesById = emptyMap(),
           appWindowsSheetTile = null,
         )
@@ -1168,14 +1170,35 @@ class DashboardViewModel @Inject constructor(
       } finally {
         if (macroTileJob === coroutineContext[Job]) {
           macroTileJob = null
+          val isLockTile = tile.action == LOCK_SCREEN_ACTION || tile.id == LOCK_SCREEN_TILE_ID
           _uiState.update { current ->
-            if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+            val next = if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+            if (isLockTile) next.copy(pendingLockScreenConfirm = false) else next
           }
         }
       }
     }
     macroTileJob = job
     job.start()
+  }
+
+  fun requestLockScreen() {
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+    _uiState.update { it.copy(pendingLockScreenConfirm = true) }
+  }
+
+  fun dismissLockScreenDialog() {
+    if (_uiState.value.isLockScreenExecuting) return
+    _uiState.update { it.copy(pendingLockScreenConfirm = false) }
+  }
+
+  fun confirmLockScreen() {
+    if (!_uiState.value.pendingLockScreenConfirm) return
+    if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
+    lockScreen()
+    if (macroTileJob?.isActive != true) {
+      _uiState.update { it.copy(pendingLockScreenConfirm = false) }
+    }
   }
 
   fun lockScreen() {
@@ -1242,8 +1265,10 @@ class DashboardViewModel @Inject constructor(
       } finally {
         if (macroTileJob === coroutineContext[Job]) {
           macroTileJob = null
+          val isLockTile = tile.action == LOCK_SCREEN_ACTION || tile.id == LOCK_SCREEN_TILE_ID
           _uiState.update { current ->
-            if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+            val next = if (current.executingTileId == tile.id) current.copy(executingTileId = null) else current
+            if (isLockTile) next.copy(pendingLockScreenConfirm = false) else next
           }
         }
       }

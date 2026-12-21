@@ -82,6 +82,7 @@ import com.aexdeck.client.domain.model.ThermalSensor
 import com.aexdeck.client.domain.model.ThermalState
 import com.aexdeck.client.presentation.common.AexDeckFloatingBannerHost
 import com.aexdeck.client.presentation.common.AexDeckScrollbarOverlay
+import com.aexdeck.client.presentation.common.LockScreenConfirmationDialog
 import com.aexdeck.client.presentation.common.aexDeckAmbientBackdrop
 import com.aexdeck.client.presentation.common.aexDeckGlassSurface
 import com.aexdeck.client.presentation.dashboard.BatteryDeviceDetailPanel
@@ -192,7 +193,7 @@ fun PowerScreen(
                   actions = state.powerState.actions,
                   isLockExecuting = state.isLockExecuting,
                   executingAction = state.executingPowerAction,
-                  onLockScreen = viewModel::lockScreen,
+                  onLockScreen = viewModel::requestLockScreen,
                   onRequestAction = viewModel::requestPowerAction,
                 )
               }
@@ -263,7 +264,7 @@ fun PowerScreen(
                   actions = state.powerState.actions,
                   isLockExecuting = state.isLockExecuting,
                   executingAction = state.executingPowerAction,
-                  onLockScreen = viewModel::lockScreen,
+                  onLockScreen = viewModel::requestLockScreen,
                   onRequestAction = viewModel::requestPowerAction,
                 )
               }
@@ -301,6 +302,14 @@ fun PowerScreen(
         isExecuting = state.executingPowerAction == confirmAction,
         onConfirm = viewModel::confirmPowerAction,
         onDismiss = viewModel::dismissPowerActionDialog,
+      )
+    }
+
+    if (state.pendingLockConfirm) {
+      LockScreenConfirmationDialog(
+        isExecuting = state.isLockExecuting,
+        onConfirm = viewModel::confirmLockScreen,
+        onDismiss = viewModel::dismissLockScreenDialog,
       )
     }
   }
@@ -862,7 +871,7 @@ private fun SystemPowerActionsCard(
         enabled = !isLockExecuting && !anyExecuting,
         isLoading = isLockExecuting,
         onClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
           onLockScreen()
         },
         modifier = Modifier.weight(1f),

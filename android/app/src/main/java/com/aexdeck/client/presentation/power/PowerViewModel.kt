@@ -45,6 +45,7 @@ data class PowerUiState(
   val isSettingProfile: Boolean = false,
   val isTogglingFan: Boolean = false,
   val isLockExecuting: Boolean = false,
+  val pendingLockConfirm: Boolean = false,
   val executingPowerAction: SystemPowerAction? = null,
   val pendingConfirmAction: SystemPowerAction? = null,
   val banner: InAppBanner? = null,
@@ -186,6 +187,7 @@ class PowerViewModel @Inject constructor(
             isTogglingFan = if (nextPowerEnabled) current.isTogglingFan else false,
             executingPowerAction = if (nextPowerEnabled) current.executingPowerAction else null,
             pendingConfirmAction = if (nextPowerEnabled) current.pendingConfirmAction else null,
+            pendingLockConfirm = if (nextPowerEnabled) current.pendingLockConfirm else false,
           )
         }
 
@@ -219,6 +221,7 @@ class PowerViewModel @Inject constructor(
           _uiState.update {
             it.copy(
               pendingConfirmAction = null,
+              pendingLockConfirm = false,
               executingPowerAction = null,
               isRefreshing = false,
               isSettingProfile = false,
@@ -496,6 +499,22 @@ class PowerViewModel @Inject constructor(
     job.start()
   }
 
+  fun requestLockScreen() {
+    if (_uiState.value.isLockExecuting || _uiState.value.executingPowerAction != null) return
+    _uiState.update { it.copy(pendingLockConfirm = true) }
+  }
+
+  fun dismissLockScreenDialog() {
+    if (_uiState.value.isLockExecuting) return
+    _uiState.update { it.copy(pendingLockConfirm = false) }
+  }
+
+  fun confirmLockScreen() {
+    if (!_uiState.value.pendingLockConfirm) return
+    if (_uiState.value.isLockExecuting || lockJob?.isActive == true) return
+    lockScreen()
+  }
+
   fun lockScreen() {
     if (_uiState.value.isLockExecuting || lockJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -507,8 +526,10 @@ class PowerViewModel @Inject constructor(
         )
         if (connectionRepository.connectionState.value !is ConnectionState.Connected) return@launch
         if (res.success) {
+          _uiState.update { it.copy(pendingLockConfirm = false) }
           bannerController.show("Ubuntu screen locked", BannerSeverity.SUCCESS)
         } else {
+          _uiState.update { it.copy(pendingLockConfirm = false) }
           bannerController.show(
             message = res.error.ifBlank { "Lock screen failed" },
             severity = BannerSeverity.ERROR,
@@ -517,7 +538,7 @@ class PowerViewModel @Inject constructor(
       } finally {
         if (lockJob === coroutineContext[Job]) {
           lockJob = null
-          _uiState.update { it.copy(isLockExecuting = false) }
+          _uiState.update { it.copy(isLockExecuting = false, pendingLockConfirm = false) }
         }
       }
     }

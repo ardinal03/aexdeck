@@ -26,6 +26,7 @@ import com.aexdeck.client.domain.usecase.SendMacroUseCase
 import com.aexdeck.client.domain.usecase.SetFanModeUseCase
 import com.aexdeck.client.domain.usecase.SetPowerProfileUseCase
 import com.aexdeck.client.presentation.common.BannerSeverity
+import com.aexdeck.client.presentation.dashboard.DashboardViewModel
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -414,5 +415,34 @@ class PowerViewModelTest {
     advanceUntilIdle()
     assertEquals(false, vm.uiState.value.batteryState.synced)
     assertEquals(0, vm.uiState.value.batteryState.devices.size)
+  }
+
+  @Test
+  fun lockScreenRequiresConfirmationBeforeExecutingMacro() = runTest(testDispatcher) {
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.requestLockScreen()
+    assertEquals(true, vm.uiState.value.pendingLockConfirm)
+    coVerify(exactly = 0) { macroRepo.sendMacro(any(), any(), any()) }
+
+    vm.dismissLockScreenDialog()
+    assertEquals(false, vm.uiState.value.pendingLockConfirm)
+    coVerify(exactly = 0) { macroRepo.sendMacro(any(), any(), any()) }
+
+    vm.requestLockScreen()
+    assertEquals(true, vm.uiState.value.pendingLockConfirm)
+    vm.confirmLockScreen()
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) {
+      macroRepo.sendMacro(
+        macroId = DashboardViewModel.LOCK_SCREEN_TILE_ID,
+        action = DashboardViewModel.LOCK_SCREEN_ACTION,
+        params = null,
+      )
+    }
+    assertEquals(false, vm.uiState.value.pendingLockConfirm)
+    assertEquals(false, vm.uiState.value.isLockExecuting)
   }
 }
