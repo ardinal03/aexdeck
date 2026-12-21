@@ -15,8 +15,10 @@ import com.aexdeck.client.domain.usecase.DisconnectHostUseCase
 import com.aexdeck.client.domain.usecase.DiscoverHostsUseCase
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -394,10 +396,14 @@ class PairingViewModelTest {
     coVerify(exactly = 0) { connectionRepo.disconnect() }
     coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.99", 8443) }
 
-    // Forgetting the active endpoint must disconnect first and remove the saved host.
+    // Forgetting the active endpoint must mark manual disconnect, remove the saved host, then disconnect.
     vm.forgetSavedHost("192.168.1.10", 8443)
     advanceUntilIdle()
-    coVerify(exactly = 1) { connectionRepo.disconnect() }
-    coVerify(exactly = 1) { savedHostRepo.removeSavedHost("192.168.1.10", 8443) }
+    verify(exactly = 1) { connectionRepo.markManualDisconnect() }
+    coVerifyOrder {
+      prefsRepo.setManualDisconnect(true)
+      savedHostRepo.removeSavedHost("192.168.1.10", 8443)
+      connectionRepo.disconnect()
+    }
   }
 }

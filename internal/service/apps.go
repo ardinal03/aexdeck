@@ -73,11 +73,12 @@ type AppsController struct {
 
 	refreshMu      sync.Mutex
 	mu             sync.Mutex
-	catalogLoaded  bool
-	catalogUpdated time.Time
-	catalog        transport.AppsCatalogPayload
-	appsByID       map[string]DiscoveredDesktopApp
-	iconSources    map[string]string
+	catalogLoaded         bool
+	catalogUpdated        time.Time
+	catalog               transport.AppsCatalogPayload
+	appsByID              map[string]DiscoveredDesktopApp
+	windowMatchCandidates []DiscoveredDesktopApp
+	iconSources           map[string]string
 	iconCache      map[string]appIconCacheEntry
 	iconCacheOrder []string
 	iconFailed     map[string]bool
@@ -211,6 +212,25 @@ func (c *AppsController) refreshLocked(ctx context.Context) (transport.AppsCatal
 		return a.DesktopID < b.DesktopID
 	})
 
+	favSet := make(map[string]bool, len(payloadApps))
+	for _, entry := range payloadApps {
+		if entry.IsFavorite {
+			favSet[entry.DesktopID] = true
+		}
+	}
+	windowMatchCandidates := make([]DiscoveredDesktopApp, 0, len(appsByID))
+	for _, app := range appsByID {
+		windowMatchCandidates = append(windowMatchCandidates, app)
+	}
+	sort.Slice(windowMatchCandidates, func(i, j int) bool {
+		favI := favSet[windowMatchCandidates[i].DesktopID]
+		favJ := favSet[windowMatchCandidates[j].DesktopID]
+		if favI != favJ {
+			return favI
+		}
+		return windowMatchCandidates[i].DesktopID < windowMatchCandidates[j].DesktopID
+	})
+
 	catalog := transport.AppsCatalogPayload{
 		Available: true,
 		UpdatedAt: now.Unix(),
@@ -222,6 +242,7 @@ func (c *AppsController) refreshLocked(ctx context.Context) (transport.AppsCatal
 	c.catalogUpdated = now
 	c.catalog = catalog
 	c.appsByID = appsByID
+	c.windowMatchCandidates = windowMatchCandidates
 	c.iconSources = iconSources
 	c.iconFailed = make(map[string]bool)
 	out := cloneAppsCatalog(c.catalog)
@@ -532,38 +553,33 @@ func (c *AppsController) ResolveWindowApp(ctx context.Context, appID, wmClass, w
 	if c == nil {
 		return ResolvedWindowApp{}
 	}
+	c.ensureCatalogLoaded(ctx)
+	return c.resolveWindowAppFromCache(appID, wmClass, wmClassInstance)
+}
+
+func (c *AppsController) ensureCatalogLoaded(ctx context.Context) {
+	if c == nil || c.backend == nil || ctx.Err() != nil {
+		return
+	}
 	c.mu.Lock()
 	loaded := c.catalogLoaded
 	c.mu.Unlock()
-	if !loaded && c.backend != nil {
+	if !loaded {
 		_, _ = c.GetCatalog(ctx)
 	}
+}
 
+func (c *AppsController) resolveWindowAppFromCache(appID, wmClass, wmClassInstance string) ResolvedWindowApp {
+	if c == nil {
+		return ResolvedWindowApp{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.appsByID) == 0 {
 		return ResolvedWindowApp{}
 	}
 
-	favSet := make(map[string]bool)
-	for _, entry := range c.catalog.Apps {
-		if entry.IsFavorite {
-			favSet[entry.DesktopID] = true
-		}
-	}
-
-	candidates := make([]DiscoveredDesktopApp, 0, len(c.appsByID))
-	for _, app := range c.appsByID {
-		candidates = append(candidates, app)
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		favI := favSet[candidates[i].DesktopID]
-		favJ := favSet[candidates[j].DesktopID]
-		if favI != favJ {
-			return favI
-		}
-		return candidates[i].DesktopID < candidates[j].DesktopID
-	})
+	candidates := c.windowMatchCandidates
 
 	normAppID := strings.TrimSpace(appID)
 	if normAppID != "" && !strings.HasSuffix(strings.ToLower(normAppID), ".desktop") {

@@ -358,4 +358,55 @@ class AppSessionViewModelTest {
     verify(atLeast = 1) { appsRepo.clearSessionCache() }
     verify(atLeast = 1) { webLinksRepo.clearSessionCache() }
   }
+
+  @Test
+  fun externalFgsManualDisconnectSuppressesUnexpectedDropAutoReconnectAndConnectClearsPref() = runTest(testDispatcher) {
+    val host = DiscoveredHost("host-1", "192.168.1.10", 18443, "udp", "Ubuntu")
+    val saved = SavedHost("host-1", "Ubuntu", "192.168.1.10", 18443, "udp", 1_000L)
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    every { connectionRepo.isAutoReconnectAllowed() } returns true
+    networkFlow.value = true
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+
+    createViewModel()
+    advanceUntilIdle()
+
+    // Simulate FGS ACTION_DISCONNECT: marks repository manual disconnect, persists pref, disconnects.
+    every { connectionRepo.isAutoReconnectAllowed() } returns false
+    prefsFlow.value = AppPreferences(devMode = true, manualDisconnect = true)
+    connectionFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    // Unexpected-drop loop must NOT fire.
+    coVerify(exactly = 0) { connectionRepo.connect(any(), any()) }
+
+    // Subsequent manual connection must clear persisted manualDisconnect = false.
+    every { connectionRepo.isAutoReconnectAllowed() } returns true
+    connectionFlow.value = ConnectionState.Connected(host, "host-1")
+    advanceUntilIdle()
+
+    coVerify(atLeast = 1) { prefsRepo.setManualDisconnect(false) }
+  }
+
+  @Test
+  fun externalManualDisconnectPreferenceCancelsInFlightSmartReconnect() = runTest(testDispatcher) {
+    val saved = SavedHost("host-1", "Ubuntu", "192.168.1.10", 18443, "udp", 1_000L)
+    coEvery { savedHostRepo.getMostRecentHost() } returns saved
+    coEvery { discoveryRepo.discoverHosts(any(), any()) } returns emptyList()
+    coEvery { connectionRepo.connect(any(), true) } coAnswers {
+      connectionFlow.value = ConnectionState.Disconnected
+    }
+    networkFlow.value = true
+
+    createViewModel()
+    // Let first attempt complete and enter backoff delay.
+    advanceTimeBy(500L)
+    coVerify(exactly = 1) { connectionRepo.connect(saved.toDiscoveredHost(), true) }
+
+    // External manual disconnect arrives via DataStore -> cancels reconnect backoff immediately.
+    prefsFlow.value = AppPreferences(devMode = true, manualDisconnect = true)
+    advanceUntilIdle()
+
+    coVerify(exactly = 1) { connectionRepo.connect(saved.toDiscoveredHost(), true) }
+  }
 }

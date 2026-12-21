@@ -14,6 +14,7 @@ const STRUCTURAL_DEBOUNCE_MS = 80;
 const TITLE_THROTTLE_MS = 400;
 const MAX_WINDOWS = 64;
 const MAX_TITLE_CHARS = 160;
+const MAX_META_FIELD_CHARS = 256;
 
 const WINDOW_BRIDGE_IFACE_XML = `
 <node>
@@ -37,19 +38,27 @@ const WINDOW_BRIDGE_IFACE_XML = `
  * Strips ASCII control characters, collapses whitespace, and caps length by code points.
  *
  * @param {string | null | undefined} raw
+ * @param {number} [maxChars=MAX_TITLE_CHARS]
  * @returns {string}
  */
-function sanitizeTitle(raw) {
+function sanitizeTitle(raw, maxChars = MAX_TITLE_CHARS) {
     if (typeof raw !== 'string' || raw.length === 0)
         return '';
+    const maxCodeUnits = maxChars * 4;
+    let bounded = raw;
+    if (bounded.length > maxCodeUnits) {
+        const lastCode = bounded.charCodeAt(maxCodeUnits - 1);
+        const cut = (lastCode >= 0xD800 && lastCode <= 0xDBFF) ? maxCodeUnits - 1 : maxCodeUnits;
+        bounded = bounded.slice(0, cut);
+    }
     // eslint-disable-next-line no-control-regex
-    const cleaned = raw.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleaned = bounded.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (cleaned.length === 0)
         return '';
     const chars = [...cleaned];
-    if (chars.length <= MAX_TITLE_CHARS)
+    if (chars.length <= maxChars)
         return cleaned;
-    return chars.slice(0, MAX_TITLE_CHARS).join('');
+    return chars.slice(0, maxChars).join('');
 }
 
 /**
@@ -75,29 +84,40 @@ function compareWindowIds(a, b) {
 
 export default class AexDeckWindowBridgeExtension extends Extension {
     enable() {
-        this._windowTracker = Shell.WindowTracker.get_default();
+        this._windowTracker = null;
         this._windowSignals = new Map();
         this._globalSignals = [];
         this._structuralTimerId = 0;
         this._titleTimerId = 0;
         this._lastEmitMs = 0;
         this._busNameId = 0;
+        this._dbusImpl = null;
 
-        this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(WINDOW_BRIDGE_IFACE_XML, this);
-        this._dbusImpl.export(Gio.DBus.session, OBJECT_PATH);
-        this._busNameId = Gio.bus_own_name_on_connection(
-            Gio.DBus.session,
-            BUS_NAME,
-            Gio.BusNameOwnerFlags.REPLACE,
-            null,
-            null
-        );
+        try {
+            this._windowTracker = Shell.WindowTracker.get_default();
+            this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(WINDOW_BRIDGE_IFACE_XML, this);
+            this._dbusImpl.export(Gio.DBus.session, OBJECT_PATH);
+            this._busNameId = Gio.bus_own_name_on_connection(
+                Gio.DBus.session,
+                BUS_NAME,
+                Gio.BusNameOwnerFlags.REPLACE,
+                null,
+                null
+            );
 
-        this._connectGlobalSignals();
-        for (const actor of global.get_window_actors()) {
-            const win = actor?.meta_window;
-            if (win)
-                this._attachWindowSignals(win);
+            this._connectGlobalSignals();
+            for (const actor of global.get_window_actors()) {
+                try {
+                    const win = actor?.meta_window;
+                    if (win)
+                        this._attachWindowSignals(win);
+                } catch {
+                    // Ignore transiently disposed window actors during enable.
+                }
+            }
+        } catch (err) {
+            this.disable();
+            throw err;
         }
     }
 
@@ -137,10 +157,14 @@ export default class AexDeckWindowBridgeExtension extends Extension {
             const serialized = [];
 
             for (const actor of global.get_window_actors()) {
-                const win = actor?.meta_window;
-                if (!this._isTrackableWindow(win))
-                    continue;
-                serialized.push(this._serializeWindow(win, focusWin));
+                try {
+                    const win = actor?.meta_window;
+                    if (!this._isTrackableWindow(win))
+                        continue;
+                    serialized.push(this._serializeWindow(win, focusWin));
+                } catch {
+                    // Isolate disposed/invalid window actor errors so one bad window cannot abort snapshot.
+                }
             }
 
             serialized.sort((a, b) => {
@@ -185,12 +209,16 @@ export default class AexDeckWindowBridgeExtension extends Extension {
         try {
             let target = null;
             for (const actor of global.get_window_actors()) {
-                const win = actor?.meta_window;
-                if (!this._isTrackableWindow(win))
-                    continue;
-                if (String(win.get_id()) === windowId) {
-                    target = win;
-                    break;
+                try {
+                    const win = actor?.meta_window;
+                    if (!this._isTrackableWindow(win))
+                        continue;
+                    if (String(win.get_id()) === windowId) {
+                        target = win;
+                        break;
+                    }
+                } catch {
+                    // Skip transiently disposed window actors while locating target.
                 }
             }
 
@@ -235,9 +263,9 @@ export default class AexDeckWindowBridgeExtension extends Extension {
 
     _serializeWindow(win, focusWin) {
         const app = this._windowTracker?.get_window_app?.(win) ?? null;
-        const wmClass = win.get_wm_class?.() ?? '';
-        const wmClassInstance = win.get_wm_class_instance?.() ?? '';
-        const appId = app?.get_id?.() ?? '';
+        const wmClass = sanitizeTitle(win.get_wm_class?.() ?? '', MAX_META_FIELD_CHARS);
+        const wmClassInstance = sanitizeTitle(win.get_wm_class_instance?.() ?? '', MAX_META_FIELD_CHARS);
+        const appId = sanitizeTitle(app?.get_id?.() ?? '', MAX_META_FIELD_CHARS);
         const appName = app?.get_name?.() ?? wmClass;
         const monitorIndex = win.get_monitor?.() ?? 0;
 
@@ -274,46 +302,53 @@ export default class AexDeckWindowBridgeExtension extends Extension {
         };
     }
 
+    _safeSignalCallback(handler) {
+        return (...args) => {
+            try {
+                handler(...args);
+            } catch {
+                // Never propagate signal errors to GNOME Shell.
+            }
+        };
+    }
+
+    _connectGlobalSignal(obj, signalName, handler) {
+        if (!obj)
+            return;
+        try {
+            const id = obj.connect(signalName, this._safeSignalCallback(handler));
+            if (id > 0)
+                this._globalSignals.push({obj, id});
+        } catch {
+            // Ignore unsupported signals across GNOME Shell versions.
+        }
+    }
+
     _connectGlobalSignals() {
         const display = global.display;
         if (display) {
-            this._globalSignals.push({
-                obj: display,
-                id: display.connect('window-created', (_d, win) => {
-                    try {
-                        if (win) {
-                            this._attachWindowSignals(win);
-                            this._scheduleStructuralEmit();
-                        }
-                    } catch {
-                        // Never propagate signal errors to GNOME Shell.
-                    }
-                }),
+            this._connectGlobalSignal(display, 'window-created', (_d, win) => {
+                if (win) {
+                    this._attachWindowSignals(win);
+                    this._scheduleStructuralEmit();
+                }
             });
-            this._globalSignals.push({
-                obj: display,
-                id: display.connect('notify::focus-window', () => this._scheduleStructuralEmit()),
-            });
-            this._globalSignals.push({
-                obj: display,
-                id: display.connect('window-entered-monitor', () => this._scheduleStructuralEmit()),
-            });
+            this._connectGlobalSignal(display, 'notify::focus-window', () => this._scheduleStructuralEmit());
+            this._connectGlobalSignal(display, 'window-entered-monitor', () => this._scheduleStructuralEmit());
         }
 
         const wsManager = global.workspace_manager;
         if (wsManager) {
-            this._globalSignals.push({
-                obj: wsManager,
-                id: wsManager.connect('active-workspace-changed', () => this._scheduleStructuralEmit()),
-            });
-            this._globalSignals.push({
-                obj: wsManager,
-                id: wsManager.connect('notify::n-workspaces', () => this._scheduleStructuralEmit()),
-            });
+            this._connectGlobalSignal(wsManager, 'active-workspace-changed', () => this._scheduleStructuralEmit());
+            this._connectGlobalSignal(wsManager, 'notify::n-workspaces', () => this._scheduleStructuralEmit());
         }
     }
 
     _disconnectGlobalSignals() {
+        if (!Array.isArray(this._globalSignals)) {
+            this._globalSignals = [];
+            return;
+        }
         for (const entry of this._globalSignals) {
             try {
                 entry.obj.disconnect(entry.id);
@@ -325,27 +360,43 @@ export default class AexDeckWindowBridgeExtension extends Extension {
     }
 
     _attachWindowSignals(win) {
-        if (!win || this._windowSignals.has(win))
+        if (!win || !this._windowSignals || this._windowSignals.has(win))
             return;
-        if (win.get_window_type() !== Meta.WindowType.NORMAL)
+        try {
+            if (win.get_window_type() !== Meta.WindowType.NORMAL)
+                return;
+        } catch {
             return;
+        }
 
-        const ids = [
-            win.connect('unmanaged', () => {
+        const specs = [
+            ['unmanaged', () => {
                 this._detachWindowSignals(win);
                 this._scheduleStructuralEmit();
-            }),
-            win.connect('notify::minimized', () => this._scheduleStructuralEmit()),
-            win.connect('notify::urgent', () => this._scheduleStructuralEmit()),
-            win.connect('notify::demands-attention', () => this._scheduleStructuralEmit()),
-            win.connect('workspace-changed', () => this._scheduleStructuralEmit()),
-            win.connect('notify::title', () => this._scheduleTitleEmit()),
+            }],
+            ['notify::minimized', () => this._scheduleStructuralEmit()],
+            ['notify::urgent', () => this._scheduleStructuralEmit()],
+            ['notify::demands-attention', () => this._scheduleStructuralEmit()],
+            ['workspace-changed', () => this._scheduleStructuralEmit()],
+            ['notify::title', () => this._scheduleTitleEmit()],
         ];
-        this._windowSignals.set(win, ids);
+
+        const ids = [];
+        for (const [signalName, handler] of specs) {
+            try {
+                const id = win.connect(signalName, this._safeSignalCallback(handler));
+                if (id > 0)
+                    ids.push(id);
+            } catch {
+                // Ignore unsupported or disposed window signal connection errors.
+            }
+        }
+        if (ids.length > 0)
+            this._windowSignals.set(win, ids);
     }
 
     _detachWindowSignals(win) {
-        const ids = this._windowSignals.get(win);
+        const ids = this._windowSignals?.get(win);
         if (!ids)
             return;
         for (const id of ids) {
@@ -359,6 +410,8 @@ export default class AexDeckWindowBridgeExtension extends Extension {
     }
 
     _disconnectAllWindowSignals() {
+        if (!this._windowSignals)
+            return;
         for (const [win, ids] of this._windowSignals.entries()) {
             for (const id of ids) {
                 try {

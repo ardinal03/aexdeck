@@ -93,7 +93,7 @@ class AppSessionViewModel @Inject constructor(
         macroRepository.ensureDefaultTiles()
         prefs
       }.getOrNull()
-      if (initialPrefs != null) {
+      if (initialPrefs != null && connectionState.value !is ConnectionState.Connected) {
         manualDisconnectFlag = initialPrefs.manualDisconnect
       }
       _isReady.value = true
@@ -106,6 +106,21 @@ class AppSessionViewModel @Inject constructor(
       }
     }
 
+    // Keep manualDisconnectFlag synced with external disconnect triggers (e.g., FGS notification).
+    viewModelScope.launch {
+      preferencesRepository.preferences
+        .map { it.manualDisconnect }
+        .distinctUntilChanged()
+        .collect { manualDisconnect ->
+          manualDisconnectFlag = manualDisconnect
+          if (manualDisconnect) {
+            smartReconnectJob?.cancel()
+            smartReconnectJob = null
+            _reconnectingState.value = ReconnectingState()
+          }
+        }
+    }
+
     // Bind Connected-only Foreground Service, SavedHost persistence, and drop-recovery auto-reconnect.
     viewModelScope.launch {
       connectionRepository.connectionState.collect { state ->
@@ -116,7 +131,10 @@ class AppSessionViewModel @Inject constructor(
             smartReconnectJob?.cancel()
             smartReconnectJob = null
             _reconnectingState.value = ReconnectingState()
-            if (manualDisconnectFlag) {
+            val persistedManualDisconnect = runCatching {
+              preferencesRepository.preferences.first().manualDisconnect
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
+            if (manualDisconnectFlag || preferences.value.manualDisconnect || persistedManualDisconnect) {
               manualDisconnectFlag = false
               try {
                 preferencesRepository.setManualDisconnect(false)
@@ -151,7 +169,11 @@ class AppSessionViewModel @Inject constructor(
                 reason == AexDeckProtocol.DISCONNECT_REASON_TRUST_REVOKED
               ) {
                 markManualDisconnect()
-              } else if (!manualDisconnectFlag && connectionRepository.isLocalNetworkAvailable.value) {
+              } else if (
+                !manualDisconnectFlag &&
+                connectionRepository.isAutoReconnectAllowed() &&
+                connectionRepository.isLocalNetworkAvailable.value
+              ) {
                 startAutoReconnectLoop("unexpected_drop")
               }
             }

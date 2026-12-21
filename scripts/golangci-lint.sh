@@ -31,7 +31,7 @@ if [ ! -x "$LINT_BIN" ] || [ ! -f "$LINT_BIN_SHA" ] || ! sha256sum -c "$LINT_BIN
   TMP_DIR="$(mktemp -d "${CACHE_DIR}/golangci-lint.XXXXXX")"
   trap 'rm -rf "$TMP_DIR"' EXIT
   TARBALL="${TMP_DIR}/golangci-lint.tar.gz"
-  curl --fail --show-error --silent --location \
+  curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
     "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${ARCH}.tar.gz" \
     -o "$TARBALL"
   printf '%s  %s\n' "$TARBALL_SHA256" "$TARBALL" | sha256sum -c -
@@ -39,7 +39,8 @@ if [ ! -x "$LINT_BIN" ] || [ ! -f "$LINT_BIN_SHA" ] || ! sha256sum -c "$LINT_BIN
     "golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${ARCH}/golangci-lint"
   chmod 0755 "${TMP_DIR}/golangci-lint"
   mv -f "${TMP_DIR}/golangci-lint" "$LINT_BIN"
-  sha256sum "$LINT_BIN" > "$LINT_BIN_SHA"
+  sha256sum "$LINT_BIN" > "${TMP_DIR}/bin.sha256"
+  mv -f "${TMP_DIR}/bin.sha256" "$LINT_BIN_SHA"
   rm -rf "$TMP_DIR"
   trap - EXIT
 fi

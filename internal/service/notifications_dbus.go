@@ -300,6 +300,7 @@ func (g *GSettingsDNDChecker) IsDoNotDisturb(ctx context.Context) bool {
 // HostConnectionNotifier emits non-intrusive Freedesktop desktop toast notifications
 // when a trusted client connects, replacing any previous toast for the same deviceID.
 type HostConnectionNotifier struct {
+	sendMu           sync.Mutex
 	mu               sync.Mutex
 	replacesByDevice map[string]uint32
 	sendFn           func(ctx context.Context, replacesID uint32, summary, body string) (uint32, error)
@@ -317,6 +318,13 @@ func (n *HostConnectionNotifier) NotifyConnected(ctx context.Context, deviceID, 
 		return
 	}
 	summary, body := formatDeviceConnectedNotification(deviceName, activeTransport)
+
+	n.sendMu.Lock()
+	defer n.sendMu.Unlock()
+
+	if ctx.Err() != nil {
+		return
+	}
 
 	n.mu.Lock()
 	replacesID := n.replacesByDevice[deviceID]

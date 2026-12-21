@@ -269,7 +269,9 @@ class AexDeckTlsClient internal constructor(
       FrameCodec.writeFrame(tlsSocket.outputStream, handshakeReq)
 
       // 2. Read challenge_req
-      val chEnv = AexDeckProtocol.decodeEnvelope(FrameCodec.readFrame(tlsSocket.inputStream))
+      val chEnv = AexDeckProtocol.decodeEnvelope(
+        FrameCodec.readFrame(tlsSocket.inputStream, FrameCodec.PRE_AUTH_MAX_FRAME_BYTES),
+      )
       val chDto = AexDeckProtocol.decodePayload<AexDeckProtocol.ChallengeRequestDto>(chEnv.payload)
       if (chEnv.type != AexDeckProtocol.TYPE_CHALLENGE_REQ || chDto == null) {
         val err = chDto?.error?.takeIf { it.isNotBlank() } ?: "Expected challenge_req, got ${chEnv.type}"
@@ -923,7 +925,9 @@ class AexDeckTlsClient internal constructor(
     challengeHostSig: String,
     expectedHostId: String = "",
   ): VerifiedHandshakeResponse {
-    val env = AexDeckProtocol.decodeEnvelope(FrameCodec.readFrame(socket.inputStream))
+    val env = AexDeckProtocol.decodeEnvelope(
+      FrameCodec.readFrame(socket.inputStream, FrameCodec.PRE_AUTH_MAX_FRAME_BYTES),
+    )
     val dto = AexDeckProtocol.decodePayload<AexDeckProtocol.HandshakeResponseDto>(env.payload)
     if (env.type != AexDeckProtocol.TYPE_HANDSHAKE_RESP || dto == null) {
       throw IOException("Expected handshake_resp, got ${env.type}")

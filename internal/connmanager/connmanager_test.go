@@ -1777,3 +1777,157 @@ func TestOnNetworkChangedCooldownAndDeterministicStaleSessionClose(t *testing.T)
 		t.Fatalf("expected cooldown to cap wake dials at 1, got %d", gotDials)
 	}
 }
+
+func TestOnNetworkChangedEvictsSameDeviceStaleSessionBeforeDial(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := identity.DeviceID(clientPub)
+	if err := store.AddOrUpdate(identity.Device{
+		ID:              clientID,
+		Name:            "Phone",
+		PublicKeyBase64: identity.EncodePublicKey(clientPub),
+		Trusted:         true,
+		EndpointAddress: "127.0.0.1",
+		EndpointPort:    19997,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	endedCh := make(chan string, 2)
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnSessionEnd: func(id string) {
+			endedCh <- id
+		},
+	})
+	defer mgr.Close()
+	mgr.netWakeCooldown = 2 * time.Second
+	mgr.localIPsFn = func() map[string]bool {
+		return map[string]bool{"10.0.0.5": true}
+	}
+
+	// Put the SAME trusted clientID into activeSessions on a disappeared local IP.
+	staleConn := &localAddrTestConn{localAddr: "192.168.1.10:8443"}
+	mgr.mu.Lock()
+	mgr.activeSessions[clientID] = &Session{DeviceID: clientID, Conn: staleConn, Reconnectable: false}
+	mgr.mu.Unlock()
+
+	dialCh := make(chan struct{}, 2)
+	mgr.AddDialer(testDialerFunc(func(_ context.Context, _ string) (transport.Conn, error) {
+		dialCh <- struct{}{}
+		return nil, errors.New("unreachable")
+	}))
+
+	mgr.OnNetworkChanged()
+
+	if !staleConn.isClosed() {
+		t.Fatalf("expected stale session conn to be closed")
+	}
+	select {
+	case id := <-endedCh:
+		if id != clientID {
+			t.Fatalf("OnSessionEnd id = %q, want %q", id, clientID)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected OnSessionEnd to fire for evicted stale session")
+	}
+	select {
+	case <-dialCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected OnNetworkChanged to evict stale activeSession before ConnectDevice so dial runs immediately")
+	}
+}
+
+func TestPendingPairingReplaceCooldownAndApproveActiveRollbackGuard(t *testing.T) {
+	dir := t.TempDir()
+	hostIdent, err := identity.EnsureHostIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pendingCallbacks int
+	var cbMu sync.Mutex
+	mgr := NewManager(hostIdent, store, Callbacks{
+		OnPendingPairing: func(PendingPairing) {
+			cbMu.Lock()
+			pendingCallbacks++
+			cbMu.Unlock()
+		},
+	})
+	defer mgr.Close()
+	mgr.pendingReplaceCooldown = 5 * time.Second
+
+	listener, err := ip.Listen("127.0.0.1:0", nil, transport.TransportWiFi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.AddListener(listener)
+
+	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := identity.DeviceID(clientPub)
+
+	// First inbound pairing enters pendingPairings.
+	cli1, resp1 := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Pixel")
+	defer cli1.Close()
+	if resp1.Status != transport.StatusPendingApproval {
+		t.Fatalf("first pairing status = %q, want pending_approval", resp1.Status)
+	}
+
+	// Wait briefly for host goroutine to finish inserting pending entry & firing OnPendingPairing.
+	deadline := time.Now().Add(1 * time.Second)
+	for len(mgr.ListPendingPairings()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Immediate second reconnect with same DeviceID within cooldown must be rejected with StatusError
+	// and must not re-fire OnPendingPairing.
+	cli2, resp2 := dialAndCompleteTrustedHandshake(t, listener.Addr(), clientPub, clientPriv, "Pixel")
+	defer cli2.Close()
+	if resp2.Status != transport.StatusError {
+		t.Fatalf("immediate repeat pairing status = %q, want error", resp2.Status)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	cbMu.Lock()
+	gotCallbacks := pendingCallbacks
+	cbMu.Unlock()
+	if gotCallbacks != 1 {
+		t.Fatalf("expected exactly 1 OnPendingPairing callback during cooldown, got %d", gotCallbacks)
+	}
+
+	// Simulate a concurrent active session already established for clientID while the stale pending conn is closed.
+	_ = cli1.Close()
+	mgr.mu.Lock()
+	if p := mgr.pendingPairings[clientID]; p != nil && p.Conn != nil {
+		_ = p.Conn.Close()
+	}
+	activeConn := &localAddrTestConn{localAddr: "10.0.0.5:8443"}
+	mgr.activeSessions[clientID] = &Session{DeviceID: clientID, Conn: activeConn}
+	mgr.mu.Unlock()
+
+	if err := mgr.ApprovePairing(clientID); err == nil {
+		t.Fatalf("expected ApprovePairing on closed pending conn to fail")
+	}
+	// Trust must NOT be rolled back because an active session already exists for clientID.
+	dev, ok := store.Get(clientID)
+	if !ok || !dev.Trusted {
+		t.Fatalf("expected ApprovePairing rollback guard to preserve Trusted=true when active session exists; got ok=%v dev=%+v", ok, dev)
+	}
+}

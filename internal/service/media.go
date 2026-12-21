@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -247,7 +248,11 @@ func isPublicArtworkIP(ip net.IP) bool {
 // GetState refreshes active MPRIS sessions and returns the current synchronized snapshot.
 func (c *MediaController) GetState(ctx context.Context) transport.MediaStatePayload {
 	c.mu.Lock()
-	state := c.syncLocked(ctx)
+	state, canceled := c.syncLocked(ctx)
+	if canceled {
+		c.mu.Unlock()
+		return state
+	}
 	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
@@ -258,7 +263,11 @@ func (c *MediaController) GetState(ctx context.Context) transport.MediaStatePayl
 // SyncNow polls MPRIS state and broadcasts onChange only if semantically changed.
 func (c *MediaController) SyncNow(ctx context.Context) transport.MediaStatePayload {
 	c.mu.Lock()
-	state := c.syncLocked(ctx)
+	state, canceled := c.syncLocked(ctx)
+	if canceled {
+		c.mu.Unlock()
+		return state
+	}
 	seq := c.nextSeqLocked()
 	c.mu.Unlock()
 
@@ -411,7 +420,7 @@ func (c *MediaController) SelectPlayer(ctx context.Context, busName string) (tra
 	}
 
 	c.mu.Lock()
-	_ = c.syncLocked(ctx)
+	_, _ = c.syncLocked(ctx)
 	tp, exists := c.players[target]
 	if !exists {
 		state := c.buildPayloadLocked()
@@ -617,7 +626,7 @@ func (c *MediaController) publishIfLatest(seq uint64, state transport.MediaState
 }
 
 func (c *MediaController) requireActivePlayerLocked(ctx context.Context) (MediaPlayerSnapshot, error) {
-	_ = c.syncLocked(ctx)
+	_, _ = c.syncLocked(ctx)
 	if !c.available {
 		return MediaPlayerSnapshot{}, fmt.Errorf("media session service unavailable")
 	}
@@ -631,23 +640,29 @@ func (c *MediaController) requireActivePlayerLocked(ctx context.Context) (MediaP
 	return tp.snapshot, nil
 }
 
-func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePayload {
+func (c *MediaController) syncLocked(ctx context.Context) (transport.MediaStatePayload, bool) {
 	if c.backend == nil {
 		c.available = false
 		c.players = make(map[string]*trackedMediaPlayer)
 		c.selectedBusName = ""
 		c.manualSelection = false
 		c.stopGraceTimerLocked()
-		return c.buildPayloadLocked()
+		return c.buildPayloadLocked(), false
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return c.buildPayloadLocked(), true
 	}
 	busNames, err := c.backend.ListPlayers(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			return c.buildPayloadLocked(), true
+		}
 		c.available = false
 		c.players = make(map[string]*trackedMediaPlayer)
 		c.selectedBusName = ""
 		c.manualSelection = false
 		c.stopGraceTimerLocked()
-		return c.buildPayloadLocked()
+		return c.buildPayloadLocked(), false
 	}
 
 	c.available = true
@@ -662,10 +677,16 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 		if busName == "" {
 			continue
 		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return c.buildPayloadLocked(), true
+		}
 		playerCtx, cancel := context.WithTimeout(ctx, mediaPerPlayerSyncTimeout)
 		snap, err := c.backend.GetPlayerSnapshot(playerCtx, busName)
 		cancel()
 		if err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+				return c.buildPayloadLocked(), true
+			}
 			// Skip vanished or unresponsive players without failing the whole sync.
 			continue
 		}
@@ -756,7 +777,7 @@ func (c *MediaController) syncLocked(ctx context.Context) transport.MediaStatePa
 	}
 
 	c.selectSessionLocked(newlyPlaying)
-	return c.buildPayloadLocked()
+	return c.buildPayloadLocked(), false
 }
 
 func (c *MediaController) stopGraceTimerLocked() {

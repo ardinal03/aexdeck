@@ -294,3 +294,47 @@ func TestIsMasterVolumePactlEventExcludesSinkInput(t *testing.T) {
 		t.Errorf("expected source event to be excluded")
 	}
 }
+
+func TestVolumeControllerSyncNowCanceledPreservesCachedState(t *testing.T) {
+	fake := &fakeVolumeBackend{volume: 65, muted: false, sinkName: "Speakers"}
+	var broadcasts []transport.VolumeStatePayload
+	ctrl := NewVolumeController(fake, func(s transport.VolumeStatePayload) {
+		broadcasts = append(broadcasts, s)
+	})
+
+	initial := ctrl.SyncNow(context.Background())
+	if !initial.Available || initial.Volume != 65 || initial.SinkName != "Speakers" {
+		t.Fatalf("expected healthy volume state, got %+v", initial)
+	}
+	beforeCount := len(broadcasts)
+
+	// 1. Pre-canceled context preserves cached state and does not broadcast.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gotPre := ctrl.SyncNow(canceledCtx)
+	if !gotPre.Available || gotPre.Volume != 65 || gotPre.SinkName != "Speakers" {
+		t.Fatalf("expected pre-canceled SyncNow to preserve cached state, got %+v", gotPre)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on canceled SyncNow, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+
+	// 2. Backend returning context.Canceled preserves cached state and hasCachedState.
+	fake.mu.Lock()
+	fake.err = context.Canceled
+	fake.mu.Unlock()
+	gotErr := ctrl.SyncNow(context.Background())
+	if !gotErr.Available || gotErr.Volume != 65 || gotErr.SinkName != "Speakers" {
+		t.Fatalf("expected backend context.Canceled to preserve cached state, got %+v", gotErr)
+	}
+	if len(broadcasts) != beforeCount {
+		t.Fatalf("expected no broadcast on backend context.Canceled, count went %d -> %d", beforeCount, len(broadcasts))
+	}
+
+	ctrl.mu.Lock()
+	stillCached := ctrl.hasCachedState
+	ctrl.mu.Unlock()
+	if !stillCached {
+		t.Fatalf("expected hasCachedState to remain true after context.Canceled")
+	}
+}

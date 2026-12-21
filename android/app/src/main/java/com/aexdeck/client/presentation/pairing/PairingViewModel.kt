@@ -397,12 +397,17 @@ class PairingViewModel @Inject constructor(
       activeHost.address.equals(address, ignoreCase = true) &&
       activeHost.tcpPort == tcpPort
     if (matchesActive) {
+      connectionRepository.markManualDisconnect()
       connectJob?.cancel()
       connectJob = null
       userInitiatedConnect = false
       fallbackInProgress = false
     }
     viewModelScope.launch {
+      if (matchesActive) {
+        preferencesRepository.setManualDisconnect(true)
+      }
+      savedHostRepository.removeSavedHost(address, tcpPort)
       if (matchesActive) {
         disconnectHostUseCase()
         _uiState.update {
@@ -413,7 +418,6 @@ class PairingViewModel @Inject constructor(
           )
         }
       }
-      savedHostRepository.removeSavedHost(address, tcpPort)
     }
   }
 

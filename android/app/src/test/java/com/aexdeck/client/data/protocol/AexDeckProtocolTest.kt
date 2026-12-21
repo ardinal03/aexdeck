@@ -615,4 +615,78 @@ class AexDeckProtocolTest {
     assertEquals("1", parsed.windows.first().id)
     assertEquals(160, parsed.windows.first().title.length)
   }
+
+  @Test
+  fun windowsStateParserNormalizesNullDeduplicatesIdsAndClampsFields() {
+    val nullWindows = AexDeckProtocol.parseWindowsStateJson(
+      """
+      {
+        "available": true,
+        "active_workspace": 99,
+        "workspace_count": 999,
+        "focused_window_id": "${"f".repeat(200)}",
+        "windows": null
+      }
+      """.trimIndent(),
+    )
+    assertNotNull(nullWindows)
+    assertTrue(nullWindows!!.windows.isEmpty())
+    assertEquals(32, nullWindows.workspaceCount)
+    assertEquals(31, nullWindows.activeWorkspace)
+    assertEquals(128, nullWindows.focusedWindowId.length)
+
+    val longId = "w".repeat(180)
+    val longDesktop = "d".repeat(180)
+    val longIcon = "i".repeat(180)
+    val dupJson = """
+      {
+        "available": true,
+        "active_workspace": 5,
+        "workspace_count": 3,
+        "windows": [
+          {"id": "dup-1", "title": "First", "desktop_id": "$longDesktop", "icon_id": "$longIcon"},
+          {"id": " dup-1 ", "title": "Duplicate"},
+          {"id": "$longId", "title": "Long ID 1"},
+          {"id": "${longId}extra", "title": "Long ID 2 (collides after 128-char cap)"}
+        ]
+      }
+    """.trimIndent()
+    val parsed = AexDeckProtocol.parseWindowsStateJson(dupJson)
+    assertNotNull(parsed)
+    assertEquals(3, parsed!!.workspaceCount)
+    assertEquals(2, parsed.activeWorkspace)
+    assertEquals(2, parsed.windows.size)
+    assertEquals("dup-1", parsed.windows[0].id)
+    assertEquals("First", parsed.windows[0].title)
+    assertEquals(128, parsed.windows[0].desktopId.length)
+    assertEquals(128, parsed.windows[0].iconId.length)
+    assertEquals(128, parsed.windows[1].id.length)
+  }
+
+  @Test
+  fun frameCodecRejectsOversizedPreAuthFrameAndAcceptsWithinLimit() {
+    val atLimitPayload = ByteArray(FrameCodec.PRE_AUTH_MAX_FRAME_BYTES) { 0x2A }
+    val atLimitOut = ByteArrayOutputStream()
+    FrameCodec.writeFrame(atLimitOut, atLimitPayload)
+    val decoded = FrameCodec.readFrame(
+      ByteArrayInputStream(atLimitOut.toByteArray()),
+      FrameCodec.PRE_AUTH_MAX_FRAME_BYTES,
+    )
+    assertEquals(FrameCodec.PRE_AUTH_MAX_FRAME_BYTES, decoded.size)
+
+    val oversizedPayload = ByteArray(FrameCodec.PRE_AUTH_MAX_FRAME_BYTES + 1) { 0x2A }
+    val oversizedOut = ByteArrayOutputStream()
+    FrameCodec.writeFrame(oversizedOut, oversizedPayload)
+    val wire = oversizedOut.toByteArray()
+
+    // Rejected under pre-auth 64 KiB cap.
+    val thrown = runCatching {
+      FrameCodec.readFrame(ByteArrayInputStream(wire), FrameCodec.PRE_AUTH_MAX_FRAME_BYTES)
+    }.exceptionOrNull()
+    assertTrue(thrown is java.io.IOException)
+
+    // Still accepted under default post-auth 10 MiB cap.
+    val postAuthDecoded = FrameCodec.readFrame(ByteArrayInputStream(wire))
+    assertEquals(oversizedPayload.size, postAuthDecoded.size)
+  }
 }

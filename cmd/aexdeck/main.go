@@ -221,6 +221,23 @@ func run(args []string) int {
 		return runDoctor(os.Stdout, cfg, defaultDoctorDeps())
 	}
 
+	// Check/acquire single-instance lock BEFORE setupLogging so a repeat launch
+	// never rotates application.log out from under an already-running daemon.
+	if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
+		return 0
+	}
+
+	instance, err := singleinstance.Acquire(cfg.ConfigDir, cfg.RuntimeName)
+	if err != nil {
+		// One final repeat-launch check handles a race between two processes.
+		if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "could not acquire single-instance lock: %v\n", err)
+		return 1
+	}
+	defer instance.Close()
+
 	debug := opts.debug || cfg.Development || os.Getenv("AEXDECK_DEBUG") == "1"
 	logCloser := setupLogging(cfg.LogFile, debug)
 	var closeLogOnce sync.Once
@@ -240,21 +257,6 @@ func run(args []string) int {
 		"background", opts.background,
 		"https_port", cfg.HTTPSPort,
 	)
-
-	if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
-		return 0
-	}
-
-	instance, err := singleinstance.Acquire(cfg.ConfigDir, cfg.RuntimeName)
-	if err != nil {
-		// One final repeat-launch check handles a race between two processes.
-		if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
-			return 0
-		}
-		slog.Error("could not acquire single-instance lock", "error", err)
-		return 1
-	}
-	defer instance.Close()
 
 	background, err := service.Start(cfg.DataDir, cfg.HTTPSPort, cfg.MDNSPort, cfg.Development)
 	if err != nil {

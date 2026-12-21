@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -85,6 +86,14 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 	if c.backend == nil {
 		return unavailableAudioState()
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.hasCached {
+			return cloneAudioState(c.cachedPayload)
+		}
+		return unavailableAudioState()
+	}
 	c.mu.Lock()
 	c.refreshSeq++
 	gen := c.refreshSeq
@@ -92,6 +101,14 @@ func (c *AudioController) Refresh(ctx context.Context) transport.AudioStatePaylo
 
 	snap, err := c.backend.GetSnapshot(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.hasCached {
+				return cloneAudioState(c.cachedPayload)
+			}
+			return unavailableAudioState()
+		}
 		unavail := unavailableAudioState()
 		c.mu.Lock()
 		if gen < c.appliedSeq {

@@ -81,8 +81,20 @@ class ConnectionRepositoryImpl @Inject constructor(
 
   override suspend fun handleHostWake(host: DiscoveredHost): Boolean {
     if (host.hostId.isBlank()) return false
+    val previous = autoReconnectAllowed
     autoReconnectAllowed = true
-    return tlsClient.handleHostWake(host)
+    val accepted = try {
+      tlsClient.handleHostWake(host)
+    } catch (e: Throwable) {
+      if (tlsClient.state.value !is ConnectionState.Connected) {
+        autoReconnectAllowed = previous
+      }
+      throw e
+    }
+    if (!accepted && tlsClient.state.value !is ConnectionState.Connected) {
+      autoReconnectAllowed = previous
+    }
+    return accepted
   }
 
   override suspend fun dropStaleConnectionForNetworkChange() =

@@ -161,4 +161,47 @@ class QuickFocusViewModelTest {
     assertTrue(vm.uiState.value.appIconBytesById.isEmpty())
     coVerify(exactly = 1) { windowsRepo.focusWindow("2") }
   }
+
+  @Test
+  fun searchQueryIsCappedAt100CharsAndUnsyncedRefreshErrorOmitsRedundantBanner() = runTest(testDispatcher) {
+    windowsFlow.value = WindowsState(available = false, synced = false)
+    coEvery { windowsRepo.getWindows() } returns MacroResult(success = false, error = "Host timeout")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertEquals("Host timeout", vm.uiState.value.loadError)
+    assertNull(vm.uiState.value.banner)
+
+    vm.onSearchQueryChange("x".repeat(250))
+    assertEquals(100, vm.uiState.value.searchQuery.length)
+  }
+
+  @Test
+  fun prunedWindowIconIsNotReinsertedWhenSlowFetchCompletes() = runTest(testDispatcher) {
+    coEvery { appsRepo.getAppIcon("icon-stale") } coAnswers {
+      delay(300)
+      byteArrayOf(1, 2, 3, 4)
+    }
+    windowsFlow.value = WindowsState(
+      available = true,
+      windows = listOf(
+        DesktopWindow(id = "1", title = "Old Window", appName = "Old", iconId = "icon-stale"),
+      ),
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceTimeBy(50)
+
+    // Window closes while its icon RPC is still in-flight.
+    windowsFlow.value = WindowsState(
+      available = true,
+      windows = emptyList(),
+      synced = true,
+    )
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.appIconBytesById.isEmpty())
+  }
 }

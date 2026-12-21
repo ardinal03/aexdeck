@@ -942,31 +942,38 @@ object AexDeckProtocol {
       return null
     }
     return runCatching {
-      val raw = json.decodeFromJsonElement(WindowsStateDto.serializer(), payload)
+      val normalized = if (payload["windows"] is JsonNull) {
+        JsonObject(payload + ("windows" to JsonArray(emptyList())))
+      } else {
+        payload
+      }
+      val raw = json.decodeFromJsonElement(WindowsStateDto.serializer(), normalized)
+      val boundedWorkspaceCount = raw.workspaceCount.coerceIn(1, 32)
       val boundedWindows = raw.windows
         .asSequence()
         .mapNotNull { w ->
-          val cleanId = w.id.trim()
+          val cleanId = w.id.trim().take(128)
           if (cleanId.isEmpty()) return@mapNotNull null
           w.copy(
             id = cleanId,
             title = w.title.trim().take(160),
             appName = w.appName.trim().take(80),
-            desktopId = w.desktopId.trim(),
-            iconId = w.iconId.trim(),
+            desktopId = w.desktopId.trim().take(128),
+            iconId = w.iconId.trim().take(128),
             workspaceIndex = w.workspaceIndex.coerceAtLeast(-1),
             monitorIndex = w.monitorIndex.coerceAtLeast(0),
             monitorName = w.monitorName.trim().take(64),
           )
         }
+        .distinctBy { it.id }
         .take(64)
         .toList()
       raw.copy(
         setupHint = raw.setupHint.trim().take(240),
         bridgeVersion = raw.bridgeVersion.trim().take(32),
-        activeWorkspace = raw.activeWorkspace.coerceAtLeast(0),
-        workspaceCount = raw.workspaceCount.coerceAtLeast(1),
-        focusedWindowId = raw.focusedWindowId.trim(),
+        activeWorkspace = raw.activeWorkspace.coerceIn(0, boundedWorkspaceCount - 1),
+        workspaceCount = boundedWorkspaceCount,
+        focusedWindowId = raw.focusedWindowId.trim().take(128),
         windows = boundedWindows,
       )
     }.getOrNull()

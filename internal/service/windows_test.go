@@ -320,3 +320,278 @@ func TestWindowsMacroDispatch(t *testing.T) {
 		t.Fatalf("expected window 55 focused, got %+v", focused)
 	}
 }
+
+type trackingDisplaySystemBackend struct {
+	fakeDisplaySystemBackend
+	getMonitorsCalls int
+	hadDeadline      bool
+	monitorsErr      error
+}
+
+func (b *trackingDisplaySystemBackend) GetMonitors(ctx context.Context) ([]MonitorDescriptor, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.getMonitorsCalls++
+	if _, ok := ctx.Deadline(); ok {
+		b.hadDeadline = true
+	}
+	if b.monitorsErr != nil {
+		return nil, b.monitorsErr
+	}
+	return nil, nil
+}
+
+type trackingAppsBackend struct {
+	fakeAppsBackend
+	mu          sync.Mutex
+	hadDeadline bool
+}
+
+func (b *trackingAppsBackend) DiscoverApps(ctx context.Context) ([]DiscoveredDesktopApp, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.discoverCalls++
+	if _, ok := ctx.Deadline(); ok {
+		b.hadDeadline = true
+	}
+	return nil, b.discoverErr
+}
+
+type ctxAwareWindowBackend struct {
+	fakeWindowBackend
+	onList func(ctx context.Context) (RawWindowsSnapshot, error)
+}
+
+func (b *ctxAwareWindowBackend) ListWindows(ctx context.Context) (RawWindowsSnapshot, error) {
+	if b.onList != nil {
+		return b.onList(ctx)
+	}
+	return b.fakeWindowBackend.ListWindows(ctx)
+}
+
+func TestWindowsControllerPublishCurrentStatePreventsOutOfOrderBroadcast(t *testing.T) {
+	backend := &fakeWindowBackend{
+		snap: RawWindowsSnapshot{
+			BridgeVersion:  "1",
+			WorkspaceCount: 1,
+			Windows: []RawDesktopWindow{
+				{ID: "1", Title: "First", AppName: "App1", Focused: true, UserTime: 10},
+				{ID: "2", Title: "Second", AppName: "App2", Focused: false, UserTime: 5},
+			},
+		},
+	}
+
+	firstInCB := make(chan struct{})
+	releaseFirstCB := make(chan struct{})
+	var pubMu sync.Mutex
+	var published []string
+
+	ctrl := NewWindowsController(backend, nil, nil, true, func(s transport.WindowsStatePayload) {
+		pubMu.Lock()
+		n := len(published)
+		published = append(published, s.FocusedWindowID)
+		pubMu.Unlock()
+		if n == 0 {
+			close(firstInCB)
+			<-releaseFirstCB
+		}
+	})
+
+	// Initial state: window 1 focused.
+	_ = ctrl.GetState(context.Background())
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ctrl.publishCurrentState()
+	}()
+
+	<-firstInCB
+
+	// While first callback holds cbMu, state advances to window 2 focused, then window 3 focused.
+	backend.mu.Lock()
+	backend.snap.Windows = []RawDesktopWindow{
+		{ID: "2", Title: "Second", AppName: "App2", Focused: true, UserTime: 20},
+	}
+	backend.mu.Unlock()
+	_ = ctrl.GetState(context.Background())
+
+	// Start a publisher that would have carried stale "2" under the old publishIfChanged(state) pattern.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ctrl.publishCurrentState()
+	}()
+
+	// Before the first callback finishes, advance state again to window 3 focused.
+	backend.mu.Lock()
+	backend.snap.Windows = []RawDesktopWindow{
+		{ID: "3", Title: "Third", AppName: "App3", Focused: true, UserTime: 30},
+	}
+	backend.mu.Unlock()
+	_ = ctrl.GetState(context.Background())
+
+	close(releaseFirstCB)
+	wg.Wait()
+
+	pubMu.Lock()
+	got := append([]string(nil), published...)
+	pubMu.Unlock()
+
+	if len(got) < 2 {
+		t.Fatalf("expected at least 2 broadcasts, got %v", got)
+	}
+	if got[0] != "1" || got[len(got)-1] != "3" {
+		t.Fatalf("expected monotonic broadcasts ending at newest window 3, got %v", got)
+	}
+}
+
+func TestWindowsControllerContextCancellationPreservesCachedState(t *testing.T) {
+	backend := &ctxAwareWindowBackend{
+		fakeWindowBackend: fakeWindowBackend{
+			snap: RawWindowsSnapshot{
+				BridgeVersion:  "1",
+				WorkspaceCount: 2,
+				Windows: []RawDesktopWindow{
+					{ID: "11", Title: "Editor", AppName: "Code", Focused: true, UserTime: 100},
+				},
+			},
+		},
+	}
+
+	ctrl := NewWindowsController(backend, nil, nil, true, nil)
+
+	// 1. Warm healthy cached state.
+	initial := ctrl.GetState(context.Background())
+	if !initial.Available || initial.SetupRequired || len(initial.Windows) != 1 {
+		t.Fatalf("expected healthy initial state, got %+v", initial)
+	}
+
+	// 2. Pre-canceled context must preserve cached state without overwriting SetupRequired.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gotPre := ctrl.GetState(canceledCtx)
+	if !gotPre.Available || gotPre.SetupRequired || len(gotPre.Windows) != 1 || gotPre.Windows[0].ID != "11" {
+		t.Fatalf("expected pre-canceled GetState to preserve cached state, got %+v", gotPre)
+	}
+
+	// 3. Mid-call cancellation must also preserve cached state.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	backend.onList = func(ctx context.Context) (RawWindowsSnapshot, error) {
+		midCancel()
+		<-ctx.Done()
+		return RawWindowsSnapshot{}, ctx.Err()
+	}
+	gotMid := ctrl.GetState(midCtx)
+	if !gotMid.Available || gotMid.SetupRequired || len(gotMid.Windows) != 1 || gotMid.Windows[0].ID != "11" {
+		t.Fatalf("expected mid-call canceled GetState to preserve cached state, got %+v", gotMid)
+	}
+
+	// 4. Real non-canceled backend error must still degrade to unavailable.
+	backend.onList = func(_ context.Context) (RawWindowsSnapshot, error) {
+		return RawWindowsSnapshot{}, errors.New("ServiceUnknown")
+	}
+	degraded := ctrl.GetState(context.Background())
+	if degraded.Available || !degraded.SetupRequired {
+		t.Fatalf("expected real backend error to degrade state, got %+v", degraded)
+	}
+}
+
+func TestWindowsControllerSinglePreWarmNoNxStorm(t *testing.T) {
+	appsBackend := &trackingAppsBackend{
+		fakeAppsBackend: fakeAppsBackend{discoverErr: errors.New("xdg scan failed")},
+	}
+	appsCtrl := NewAppsController(appsBackend)
+
+	dispBackend := &trackingDisplaySystemBackend{
+		monitorsErr: errors.New("mutter unavailable"),
+	}
+	dispCtrl := NewDisplayController(dispBackend, nil, t.TempDir(), nil)
+
+	rawWindows := make([]RawDesktopWindow, 0, 40)
+	for i := 1; i <= 40; i++ {
+		rawWindows = append(rawWindows, RawDesktopWindow{
+			ID:           fmt.Sprintf("%d", i),
+			Title:        fmt.Sprintf("Win %d", i),
+			AppName:      "App",
+			AppID:        "unknown.desktop",
+			WMClass:      "unknown",
+			MonitorIndex: 0,
+			UserTime:     uint64(i),
+		})
+	}
+	winBackend := &fakeWindowBackend{
+		snap: RawWindowsSnapshot{
+			BridgeVersion:  "1",
+			WorkspaceCount: 1,
+			Windows:        rawWindows,
+		},
+	}
+
+	ctrl := NewWindowsController(winBackend, appsCtrl, dispCtrl, true, nil)
+	state := ctrl.GetState(context.Background())
+	if !state.Available || len(state.Windows) != 40 {
+		t.Fatalf("expected 40 windows, got avail=%v len=%d", state.Available, len(state.Windows))
+	}
+
+	appsBackend.mu.Lock()
+	discCalls := appsBackend.discoverCalls
+	appsDeadline := appsBackend.hadDeadline
+	appsBackend.mu.Unlock()
+	if discCalls != 1 {
+		t.Fatalf("expected DiscoverApps to be called once per refresh, got %d", discCalls)
+	}
+	if !appsDeadline {
+		t.Fatalf("expected DiscoverApps to receive bounded context with deadline")
+	}
+
+	dispBackend.mu.Lock()
+	monCalls := dispBackend.getMonitorsCalls
+	dispDeadline := dispBackend.hadDeadline
+	dispBackend.mu.Unlock()
+	if monCalls != 1 {
+		t.Fatalf("expected GetMonitors to be called once per refresh, got %d", monCalls)
+	}
+	if !dispDeadline {
+		t.Fatalf("expected GetMonitors to receive bounded context with deadline")
+	}
+}
+
+func TestWindowsControllerSanitizesDesktopIDFallbackAndBridgeVersion(t *testing.T) {
+	winBackend := &fakeWindowBackend{
+		snap: RawWindowsSnapshot{
+			BridgeVersion:  "1.2\n\t" + strings.Repeat("v", 50),
+			WorkspaceCount: 1,
+			Windows: []RawDesktopWindow{
+				{ID: "1", Title: "Traversal", AppName: "Evil", AppID: "../../etc/evil.desktop", UserTime: 50},
+				{ID: "2", Title: "LeadingDash", AppName: "Evil2", AppID: "-flag.desktop", UserTime: 40},
+				{ID: "3", Title: "ControlChar", AppName: "Evil3", AppID: "foo\x00bar.desktop", UserTime: 30},
+				{ID: "4", Title: "TooLong", AppName: "Evil4", AppID: strings.Repeat("a", 260) + ".desktop", UserTime: 20},
+				{ID: "5", Title: "ValidFallback", AppName: "Good", AppID: "org.example.Good.desktop", UserTime: 10},
+			},
+		},
+	}
+
+	ctrl := NewWindowsController(winBackend, nil, nil, true, nil)
+	state := ctrl.GetState(context.Background())
+	if !state.Available || len(state.Windows) != 5 {
+		t.Fatalf("expected 5 windows, got %+v", state)
+	}
+	if len([]rune(state.BridgeVersion)) > 32 || strings.ContainsAny(state.BridgeVersion, "\n\t") {
+		t.Fatalf("expected sanitized BridgeVersion <= 32 runes, got %q", state.BridgeVersion)
+	}
+
+	byID := make(map[string]transport.DesktopWindowPayload, len(state.Windows))
+	for _, w := range state.Windows {
+		byID[w.ID] = w
+	}
+	for _, badID := range []string{"1", "2", "3", "4"} {
+		if byID[badID].DesktopID != "" {
+			t.Fatalf("expected invalid AppID fallback on window %s to be rejected, got %q", badID, byID[badID].DesktopID)
+		}
+	}
+	if byID["5"].DesktopID != "org.example.Good.desktop" {
+		t.Fatalf("expected valid AppID fallback on window 5, got %q", byID["5"].DesktopID)
+	}
+}

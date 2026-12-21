@@ -1465,4 +1465,73 @@ class DashboardViewModelTest {
     assertNull(vm.uiState.value.appWindowsSheetTile)
     coVerify(exactly = 1) { windowsRepo.focusWindow("202") }
   }
+
+  @Test
+  fun syncWindowsSummaryTransientErrorDoesNotMarkSetupRequired() = runTest(testDispatcher) {
+    windowsFlow.value = WindowsState(available = false, setupRequired = false, synced = false)
+    coEvery { windowsRepo.getWindows() } returns MacroResult(success = false, error = "Macro dispatch timed out")
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.windowsState.available)
+    assertFalse(vm.uiState.value.windowsState.setupRequired)
+    assertTrue(vm.uiState.value.windowsState.synced)
+  }
+
+  @Test
+  fun disconnectCancelsInFlightPingAndMediaNextPreviousAndSuppressesErrorBanners() = runTest(testDispatcher) {
+    coEvery { connectionRepo.ping() } coAnswers {
+      delay(300)
+      Result.failure(IllegalStateException("Disconnected"))
+    }
+    coEvery { mediaRepo.next() } coAnswers {
+      delay(300)
+      MacroResult(success = false, error = "Disconnected")
+    }
+    coEvery { mediaRepo.previous() } coAnswers {
+      delay(300)
+      MacroResult(success = false, error = "Disconnected")
+    }
+    mediaFlow.value = MediaState(
+      available = true,
+      hasActivePlayer = true,
+      playerId = "p1",
+      title = "Song",
+      canGoNext = true,
+      canGoPrevious = true,
+      synced = true,
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    vm.ping()
+    vm.mediaNext()
+    vm.mediaPrevious()
+    advanceTimeBy(50)
+
+    connectionStateFlow.value = ConnectionState.Disconnected
+    advanceUntilIdle()
+
+    assertNull(vm.uiState.value.banner)
+    assertEquals("", vm.uiState.value.lastMessage)
+
+    // Disconnected pinned tile updates must not trigger app icon RPC fetches.
+    tilesFlow.value = listOf(
+      MacroTile(
+        id = "app:code.desktop",
+        title = "VS Code",
+        subtitle = "Dev",
+        action = "app_launch",
+        iconKey = "app_dev",
+        position = 0,
+        enabled = true,
+        desktopId = "code.desktop",
+        iconId = "icon-code-offline",
+      ),
+    )
+    advanceUntilIdle()
+    coVerify(exactly = 0) { appsRepo.getAppIcon("icon-code-offline") }
+  }
 }

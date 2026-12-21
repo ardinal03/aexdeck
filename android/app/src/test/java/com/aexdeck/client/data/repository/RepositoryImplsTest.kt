@@ -63,7 +63,13 @@ class RepositoryImplsTest {
     assertFalse(repo.handleHostWake(blankHost))
     assertFalse(repo.isAutoReconnectAllowed())
 
-    // Valid host wake re-enables auto-reconnect.
+    // Rejected host wake must preserve autoReconnectAllowed = false.
+    coEvery { tlsClient.handleHostWake(validHost) } returns false
+    assertFalse(repo.handleHostWake(validHost))
+    assertFalse(repo.isAutoReconnectAllowed())
+
+    // Valid accepted host wake re-enables auto-reconnect.
+    coEvery { tlsClient.handleHostWake(validHost) } returns true
     assertTrue(repo.handleHostWake(validHost))
     assertTrue(repo.isAutoReconnectAllowed())
   }

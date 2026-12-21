@@ -3,6 +3,7 @@ package service
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,14 +60,15 @@ func (c *VolumeController) GetState(ctx context.Context) transport.VolumeStatePa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return c.cachedOrUnavailableStateLocked()
+	}
 	state, err := c.readStateLocked(ctx)
 	if err != nil {
-		return transport.VolumeStatePayload{
-			Volume:            0,
-			Muted:             true,
-			Available:         false,
-			LastNonZeroVolume: c.lastNonZeroVolume,
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			return c.cachedOrUnavailableStateLocked()
 		}
+		return c.unavailableStateLocked()
 	}
 	return state
 }
@@ -280,8 +282,18 @@ func (c *VolumeController) applyMuteLocked(
 // SyncNow polls the current system audio state and notifies onChange only if changed.
 func (c *VolumeController) SyncNow(ctx context.Context) transport.VolumeStatePayload {
 	c.mu.Lock()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		state := c.cachedOrUnavailableStateLocked()
+		c.mu.Unlock()
+		return state
+	}
 	state, err := c.readStateLocked(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			state = c.cachedOrUnavailableStateLocked()
+			c.mu.Unlock()
+			return state
+		}
 		state = c.unavailableStateLocked()
 	}
 	seq := c.nextSeqLocked()
@@ -374,7 +386,9 @@ func (c *VolumeController) readStateLocked(ctx context.Context) (transport.Volum
 	}
 	vol, muted, sinkName, err := c.backend.GetState(ctx)
 	if err != nil {
-		c.hasCachedState = false
+		if !errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, context.Canceled) {
+			c.hasCachedState = false
+		}
 		return transport.VolumeStatePayload{}, err
 	}
 	vol = clampVolume(vol)
@@ -426,6 +440,19 @@ func (c *VolumeController) markUnavailableLocked() (transport.VolumeStatePayload
 	c.hasCachedState = false
 	unavail := c.unavailableStateLocked()
 	return unavail, c.nextSeqLocked()
+}
+
+func (c *VolumeController) cachedOrUnavailableStateLocked() transport.VolumeStatePayload {
+	if c.hasCachedState {
+		return transport.VolumeStatePayload{
+			Volume:            c.cachedVolume,
+			Muted:             c.cachedMuted,
+			Available:         true,
+			SinkName:          c.cachedSinkName,
+			LastNonZeroVolume: c.lastNonZeroVolume,
+		}
+	}
+	return c.unavailableStateLocked()
 }
 
 func (c *VolumeController) unavailableStateLocked() transport.VolumeStatePayload {

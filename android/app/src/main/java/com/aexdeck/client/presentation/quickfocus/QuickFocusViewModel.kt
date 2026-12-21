@@ -117,8 +117,7 @@ class QuickFocusViewModel @Inject constructor(
                 },
               )
             }
-          }
-          if (res.error.isNotBlank()) {
+          } else if (res.error.isNotBlank()) {
             bannerController.show(
               message = res.error,
               severity = BannerSeverity.ERROR,
@@ -171,7 +170,7 @@ class QuickFocusViewModel @Inject constructor(
   }
 
   fun onSearchQueryChange(query: String) {
-    _uiState.update { it.copy(searchQuery = query) }
+    _uiState.update { it.copy(searchQuery = query.take(MAX_SEARCH_QUERY_LEN)) }
   }
 
   fun selectWorkspace(workspaceIndex: Int?) {
@@ -220,26 +219,35 @@ class QuickFocusViewModel @Inject constructor(
       val cached = appsRepository.getCachedAppIconSync(iconId)
       if (cached != null) {
         _uiState.update { current ->
-          current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
+          if (current.windowsState.windows.any { it.iconId.trim() == iconId }) {
+            current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to cached)))
+          } else {
+            current
+          }
         }
         continue
       }
       if (activeIconJobs[iconId]?.isActive == true) continue
-      val job = viewModelScope.launch {
+      val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
         try {
           val bytes = getAppIconUseCase(iconId)
           if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
             _uiState.update { current ->
-              current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
+              if (current.windowsState.windows.any { it.iconId.trim() == iconId }) {
+                current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))
+              } else {
+                current
+              }
             }
           }
         } finally {
-          activeIconJobs.remove(iconId)
+          if (activeIconJobs[iconId] === coroutineContext[Job]) {
+            activeIconJobs.remove(iconId)
+          }
         }
       }
-      if (job.isActive) {
-        activeIconJobs[iconId] = job
-      }
+      activeIconJobs[iconId] = job
+      job.start()
     }
   }
 
@@ -249,6 +257,7 @@ class QuickFocusViewModel @Inject constructor(
   }
 
   companion object {
+    private const val MAX_SEARCH_QUERY_LEN = 100
     private const val MAX_UI_ICON_ENTRIES = 64
   }
 }
