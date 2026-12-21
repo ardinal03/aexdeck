@@ -222,6 +222,7 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
 ) : NotificationMirrorRepository {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val mirrorLock = Any()
 
   private val _history = MutableStateFlow<List<DesktopNotification>>(emptyList())
   override val history: StateFlow<List<DesktopNotification>> = _history.asStateFlow()
@@ -255,11 +256,14 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
 
     scope.launch {
       tlsClient.extensionsState.collect { state ->
-        latestExtensionsState = state
-        if (state.synced && !state.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
-          _hasUnread.value = false
-          _pendingOpenHistorySheet.value = false
-          poster.cancelAll()
+        synchronized(mirrorLock) {
+          latestExtensionsState = state
+          if (state.synced && !state.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+            _history.value = emptyList()
+            _hasUnread.value = false
+            _pendingOpenHistorySheet.value = false
+            poster.cancelAll()
+          }
         }
       }
     }
@@ -268,9 +272,6 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
       tlsClient.notificationEvents.collect { incoming ->
         preferencesReady.await()
         val extState = runCatching { tlsClient.extensionsState.value }.getOrDefault(latestExtensionsState)
-        if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
-          return@collect
-        }
         handleIncoming(incoming, latestPreferences, extState)
       }
     }
@@ -280,42 +281,59 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
     incoming: DesktopNotification,
     prefs: AppPreferences,
     extensionsState: HostExtensionsState = latestExtensionsState,
-  ): Boolean {
+  ): Boolean = synchronized(mirrorLock) {
     if (extensionsState.synced && !extensionsState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
-      return false
+      return@synchronized false
     }
-    if (!prefs.notificationsEnabled) return false
-    if (isAppMuted(incoming.appName, prefs.mutedNotificationApps)) return false
+    val liveExtState = latestExtensionsState
+    if (liveExtState.synced && !liveExtState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+      return@synchronized false
+    }
+    val clientExtState = runCatching { tlsClient.extensionsState.value }.getOrNull()
+    if (clientExtState != null &&
+      clientExtState.synced &&
+      !clientExtState.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)
+    ) {
+      return@synchronized false
+    }
+    if (!prefs.notificationsEnabled) return@synchronized false
+    if (isAppMuted(incoming.appName, prefs.mutedNotificationApps)) return@synchronized false
 
     _history.update { current ->
       upsertNotificationHistory(current, incoming, MAX_HISTORY_ITEMS)
     }
     _hasUnread.value = true
     poster.post(incoming)
-    return true
+    true
   }
 
   override fun markAllRead() {
-    _hasUnread.value = false
+    synchronized(mirrorLock) {
+      _hasUnread.value = false
+    }
   }
 
   override fun clearHistory() {
-    _history.value = emptyList()
-    _hasUnread.value = false
-    poster.cancelAll()
+    synchronized(mirrorLock) {
+      _history.value = emptyList()
+      _hasUnread.value = false
+      poster.cancelAll()
+    }
   }
 
   override fun removeAppFromHistory(appName: String) {
     val clean = appName.trim()
     if (clean.isEmpty()) return
-    var isEmpty = false
-    _history.update { list ->
-      val next = list.filterNot { it.appName.equals(clean, ignoreCase = true) }
-      isEmpty = next.isEmpty()
-      next
-    }
-    if (isEmpty) {
-      _hasUnread.value = false
+    synchronized(mirrorLock) {
+      var isEmpty = false
+      _history.update { list ->
+        val next = list.filterNot { it.appName.equals(clean, ignoreCase = true) }
+        isEmpty = next.isEmpty()
+        next
+      }
+      if (isEmpty) {
+        _hasUnread.value = false
+      }
     }
   }
 
@@ -324,11 +342,15 @@ class NotificationMirrorRepositoryImpl @Inject constructor(
   }
 
   override fun requestOpenHistorySheet() {
-    _pendingOpenHistorySheet.value = true
+    synchronized(mirrorLock) {
+      _pendingOpenHistorySheet.value = true
+    }
   }
 
   override fun consumeOpenHistorySheetRequest() {
-    _pendingOpenHistorySheet.value = false
+    synchronized(mirrorLock) {
+      _pendingOpenHistorySheet.value = false
+    }
   }
 
   companion object {

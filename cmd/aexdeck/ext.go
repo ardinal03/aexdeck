@@ -25,7 +25,7 @@ func runExtCommand(w io.Writer, cfg config.Config, args []string) int {
 		fmt.Fprintf(w, "Error loading extensions config: %v\n", err)
 		return 1
 	}
-	discovered := extmanager.ScanDirs(sysDir, userDir, cfg.Development)
+	discovered, scanWarnings := extmanager.ScanDirsWithWarnings(sysDir, userDir, cfg.Development)
 	byID := make(map[string]extmanager.DiscoveredExtension, len(discovered))
 	for _, d := range discovered {
 		byID[d.Manifest.ID] = d
@@ -37,18 +37,21 @@ func runExtCommand(w io.Writer, cfg config.Config, args []string) int {
 		if len(discovered) == 0 {
 			fmt.Fprintln(w, "No extensions installed.")
 			fmt.Fprintf(w, "System dir: %s\nUser dir:   %s\n", sysDir, userDir)
-			return 0
+		} else {
+			fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n", "ID", "NAME", "VERSION", "SOURCE", "STATE")
+			for _, d := range discovered {
+				state := computeStaticExtState(d, prefs)
+				fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n",
+					extsdk.SanitizeText(d.Manifest.ID, 64),
+					extsdk.SanitizeText(d.Manifest.Name, 80),
+					extsdk.SanitizeText(d.Manifest.Version, 32),
+					extsdk.SanitizeText(d.Source, 16),
+					extsdk.SanitizeText(state, 200),
+				)
+			}
 		}
-		fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n", "ID", "NAME", "VERSION", "SOURCE", "STATE")
-		for _, d := range discovered {
-			state := computeStaticExtState(d, prefs)
-			fmt.Fprintf(w, "%-16s %-22s %-10s %-8s %s\n",
-				extsdk.SanitizeText(d.Manifest.ID, 64),
-				extsdk.SanitizeText(d.Manifest.Name, 80),
-				extsdk.SanitizeText(d.Manifest.Version, 32),
-				extsdk.SanitizeText(d.Source, 16),
-				extsdk.SanitizeText(state, 200),
-			)
+		for _, warn := range scanWarnings {
+			fmt.Fprintf(w, "Warning: %s\n", extsdk.SanitizeText(warn, 240))
 		}
 		return 0
 
@@ -64,14 +67,14 @@ func runExtCommand(w io.Writer, cfg config.Config, args []string) int {
 			return 1
 		}
 		if d.ValidationErr != "" {
-			fmt.Fprintf(w, "Extension %q failed validation: %s\n", id, d.ValidationErr)
+			fmt.Fprintf(w, "Extension %q failed validation: %s\n", id, extsdk.SanitizeText(d.ValidationErr, 200))
 			return 1
 		}
-		approvedHash := ""
+		approvedDigest := ""
 		if d.Source == extmanager.SourceUser {
-			approvedHash = d.BinarySHA256
+			approvedDigest = d.ApprovalDigest
 		}
-		if err := prefs.Set(id, true, approvedHash); err != nil {
+		if err := prefs.Set(id, true, approvedDigest); err != nil {
 			fmt.Fprintf(w, "Failed to save preference: %v\n", err)
 			return 1
 		}
@@ -151,7 +154,7 @@ func computeStaticExtState(d extmanager.DiscoveredExtension, prefs *extmanager.P
 		if hasPref && pref.Enabled != nil && !*pref.Enabled {
 			return transport.ExtensionStatusDisabled
 		}
-		if !hasPref || pref.Enabled == nil || !*pref.Enabled || pref.ApprovedSHA256 != d.BinarySHA256 {
+		if !hasPref || pref.Enabled == nil || !*pref.Enabled || pref.ApprovedSHA256 != d.ApprovalDigest {
 			return transport.ExtensionStatusPendingApproval
 		}
 		return "enabled"

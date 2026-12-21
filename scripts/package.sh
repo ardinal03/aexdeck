@@ -8,6 +8,8 @@ if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+~-]+$ ]]; then
   echo "Invalid VERSION: ${VERSION}" >&2
   exit 1
 fi
+# Map first SemVer prerelease hyphen to Debian '~' so 2.2.0~rc.1 < 2.2.0 in dpkg.
+DEB_VERSION="${VERSION/-/~}"
 export AEXDECK_VERSION="${VERSION}"
 
 ./scripts/build.sh
@@ -78,19 +80,42 @@ EOF
 cat > packaging/root/DEBIAN/prerm <<'EOF'
 #!/bin/sh
 set -e
+stop_by_exe() {
+  target="$1"
+  pids=""
+  for exe in /proc/[0-9]*/exe; do
+    [ -L "$exe" ] || continue
+    dest="$(readlink "$exe" 2>/dev/null || true)"
+    case "$dest" in
+      "$target"|"$target (deleted)")
+        pid="${exe#/proc/}"
+        pid="${pid%/exe}"
+        pids="${pids} ${pid}"
+        ;;
+    esac
+  done
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 20 ]; do
+      alive=0
+      for pid in $pids; do
+        if kill -0 "$pid" 2>/dev/null; then
+          alive=1
+          break
+        fi
+      done
+      [ "$alive" -eq 0 ] && break
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+}
 case "$1" in
   remove|upgrade|deconfigure)
-    # Gracefully stop any running packaged daemon instances during package removal or upgrade.
-    if command -v pgrep >/dev/null 2>&1 && command -v pkill >/dev/null 2>&1; then
-      if pgrep -f '^/usr/bin/aexdeck([[:space:]]|$)' >/dev/null 2>&1; then
-        pkill -TERM -f '^/usr/bin/aexdeck([[:space:]]|$)' || true
-        i=0
-        while pgrep -f '^/usr/bin/aexdeck([[:space:]]|$)' >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
-          sleep 0.1
-          i=$((i + 1))
-        done
-      fi
-    fi
+    # Gracefully stop any running packaged daemon instances (whether invoked as 'aexdeck' or '/usr/bin/aexdeck').
+    stop_by_exe "/usr/bin/aexdeck"
     ;;
 esac
 exit 0
@@ -118,12 +143,12 @@ chmod 0755 \
   packaging/root/DEBIAN/postrm
 
 sed \
-  -e "s/^Version: .*/Version: ${VERSION}/" \
+  -e "s/^Version: .*/Version: ${DEB_VERSION}/" \
   -e "s/^Architecture: .*/Architecture: ${ARCH}/" \
   packaging/debian/control > packaging/root/DEBIAN/control
 chmod 0644 packaging/root/DEBIAN/control
 
-DEB_PATH="dist/aexdeck_${VERSION}_${ARCH}.deb"
+DEB_PATH="dist/aexdeck_${DEB_VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group --build packaging/root "${DEB_PATH}"
 echo "Built package: ${DEB_PATH}"
 
@@ -138,6 +163,50 @@ prepare_ext_root() {
   cp "build/extensions/${id}/manifest.json" "${root}/usr/lib/aexdeck/extensions/${id}/manifest.json"
   chmod 0755 "${root}/usr/lib/aexdeck/extensions/${id}/aexdeck-ext-${id}"
   chmod 0644 "${root}/usr/lib/aexdeck/extensions/${id}/manifest.json"
+
+  cat > "${root}/DEBIAN/prerm" <<EOF
+#!/bin/sh
+set -e
+stop_ext_by_exe() {
+  target="/usr/lib/aexdeck/extensions/${id}/aexdeck-ext-${id}"
+  pids=""
+  for exe in /proc/[0-9]*/exe; do
+    [ -L "\$exe" ] || continue
+    dest="\$(readlink "\$exe" 2>/dev/null || true)"
+    case "\$dest" in
+      "\$target"|"\$target (deleted)")
+        pid="\${exe#/proc/}"
+        pid="\${pid%/exe}"
+        pids="\${pids} \${pid}"
+        ;;
+    esac
+  done
+  if [ -n "\$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -TERM \$pids 2>/dev/null || true
+    i=0
+    while [ "\$i" -lt 20 ]; do
+      alive=0
+      for pid in \$pids; do
+        if kill -0 "\$pid" 2>/dev/null; then
+          alive=1
+          break
+        fi
+      done
+      [ "\$alive" -eq 0 ] && break
+      sleep 0.1
+      i=\$((i + 1))
+    done
+  fi
+}
+case "\$1" in
+  remove|upgrade|deconfigure)
+    stop_ext_by_exe
+    ;;
+esac
+exit 0
+EOF
+  chmod 0755 "${root}/DEBIAN/prerm"
 }
 
 write_ext_control() {
@@ -149,14 +218,14 @@ write_ext_control() {
   local replaces_monolith="${6:-}"
   {
     printf 'Package: %s\n' "${pkg}"
-    printf 'Version: %s\n' "${VERSION}"
+    printf 'Version: %s\n' "${DEB_VERSION}"
     printf 'Section: utils\n'
     printf 'Priority: optional\n'
     printf 'Architecture: %s\n' "${ARCH}"
-    printf 'Depends: aexdeck (= %s)\n' "${VERSION}"
-    if [ "${replaces_monolith}" = "yes" ] && dpkg --compare-versions "${VERSION}" ge "2.2.0~"; then
-      printf 'Breaks: aexdeck (<< 2.2.0~)\n'
-      printf 'Replaces: aexdeck (<< 2.2.0~)\n'
+    printf 'Depends: aexdeck (= %s)\n' "${DEB_VERSION}"
+    if [ "${replaces_monolith}" = "yes" ] && dpkg --compare-versions "${DEB_VERSION}" gt "2.1.0"; then
+      printf 'Breaks: aexdeck (<= 2.1.0)\n'
+      printf 'Replaces: aexdeck (<= 2.1.0)\n'
     fi
     if [ -n "${recommends}" ]; then
       printf 'Recommends: %s\n' "${recommends}"
@@ -173,7 +242,7 @@ finalize_ext_deb() {
   local id="$1"
   local root="packaging/root-ext-${id}"
   find "${root}" -type d -exec chmod 0755 {} +
-  local deb="dist/aexdeck-ext-${id}_${VERSION}_${ARCH}.deb"
+  local deb="dist/aexdeck-ext-${id}_${DEB_VERSION}_${ARCH}.deb"
   dpkg-deb --root-owner-group --build "${root}" "${deb}"
   echo "Built package: ${deb}"
 }
@@ -392,11 +461,11 @@ META_ROOT="packaging/root-ext-meta"
 mkdir -p "${META_ROOT}/DEBIAN"
 cat > "${META_ROOT}/DEBIAN/control" <<EOF
 Package: aexdeck-extensions
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: metapackages
 Priority: optional
 Architecture: all
-Depends: aexdeck (= ${VERSION}), aexdeck-ext-quickfocus (= ${VERSION}), aexdeck-ext-notifications (= ${VERSION}), aexdeck-ext-display (= ${VERSION}), aexdeck-ext-power (= ${VERSION}), aexdeck-ext-battery (= ${VERSION}), aexdeck-ext-web (= ${VERSION})
+Depends: aexdeck (= ${DEB_VERSION}), aexdeck-ext-quickfocus (= ${DEB_VERSION}), aexdeck-ext-notifications (= ${DEB_VERSION}), aexdeck-ext-display (= ${DEB_VERSION}), aexdeck-ext-power (= ${DEB_VERSION}), aexdeck-ext-battery (= ${DEB_VERSION}), aexdeck-ext-web (= ${DEB_VERSION})
 Maintainer: ardinal03 <ardinal.arif.s@gmail.com>
 Homepage: https://github.com/ardinal03/aexdeck
 Description: AEXDeck Official Extensions Bundle (Metapackage)
@@ -406,6 +475,6 @@ Description: AEXDeck Official Extensions Bundle (Metapackage)
 EOF
 chmod 0644 "${META_ROOT}/DEBIAN/control"
 find "${META_ROOT}" -type d -exec chmod 0755 {} +
-META_DEB="dist/aexdeck-extensions_${VERSION}_all.deb"
+META_DEB="dist/aexdeck-extensions_${DEB_VERSION}_all.deb"
 dpkg-deb --root-owner-group --build "${META_ROOT}" "${META_DEB}"
 echo "Built package: ${META_DEB}"

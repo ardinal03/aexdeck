@@ -228,8 +228,8 @@ class AexDeckTlsClient internal constructor(
     suppressUnreachableError: Boolean = false,
   ) {
     disconnectInternal(intentional = true, updateStateOnClose = false)
-    _lastDisconnectReason.value = null
     synchronized(socketStateLock) {
+      _lastDisconnectReason.value = null
       intentionalDisconnect = false
       networkResetAbort = false
       lastSuppressedError = null
@@ -433,6 +433,12 @@ class AexDeckTlsClient internal constructor(
     startReaderLoop(tlsSocket)
   }
 
+  internal fun setActiveSocketForTest(tlsSocket: SSLSocket?) {
+    synchronized(socketStateLock) {
+      socket = tlsSocket
+    }
+  }
+
   private fun startReaderLoop(tlsSocket: SSLSocket) {
     val job = clientScope.launch {
       var loopError: Throwable? = null
@@ -440,79 +446,8 @@ class AexDeckTlsClient internal constructor(
         while (socket === tlsSocket && !tlsSocket.isClosed) {
           val frame = FrameCodec.readFrame(tlsSocket.inputStream)
           val env = AexDeckProtocol.decodeEnvelope(frame)
-          when (env.type) {
-            AexDeckProtocol.TYPE_PONG -> {
-              val pong = synchronized(socketStateLock) {
-                if (socket === tlsSocket) pendingPong else null
-              }
-              pong?.complete(Unit)
-            }
-            AexDeckProtocol.TYPE_MACRO_RESP -> {
-              val dto = AexDeckProtocol.decodePayload<AexDeckProtocol.MacroCommandResponseDto>(env.payload)
-              val result = MacroResult(
-                success = dto?.success ?: false,
-                output = dto?.output.orEmpty(),
-                error = dto?.error.orEmpty(),
-              )
-              if (result.success && result.output.isNotBlank()) {
-                publishMacroOutputState(result.output)
-              }
-              val macro = synchronized(socketStateLock) {
-                if (socket === tlsSocket) pendingMacro else null
-              }
-              macro?.complete(result)
-            }
-            AexDeckProtocol.TYPE_VOLUME_STATE -> {
-              AexDeckProtocol.parseVolumeState(env.payload)?.let(::publishVolumeDto)
-            }
-            AexDeckProtocol.TYPE_MEDIA_STATE -> {
-              AexDeckProtocol.parseMediaState(env.payload)?.let(::publishMediaDto)
-            }
-            AexDeckProtocol.TYPE_DISPLAY_STATE -> {
-              AexDeckProtocol.parseDisplayState(env.payload)?.let(::publishDisplayDto)
-            }
-            AexDeckProtocol.TYPE_BATTERY_STATE -> {
-              AexDeckProtocol.parseBatteryState(env.payload)?.let(::publishBatteryDto)
-            }
-            AexDeckProtocol.TYPE_AUDIO_STATE -> {
-              AexDeckProtocol.parseAudioState(env.payload)?.let(::publishAudioDto)
-            }
-            AexDeckProtocol.TYPE_POWER_STATE -> {
-              AexDeckProtocol.parsePowerState(env.payload)?.let(::publishPowerDto)
-            }
-            AexDeckProtocol.TYPE_WINDOWS_STATE -> {
-              AexDeckProtocol.parseWindowsState(env.payload)?.let(::publishWindowsDto)
-            }
-            AexDeckProtocol.TYPE_EXTENSIONS_STATE -> {
-              val payload = env.payload
-              if (payload == null || payload is JsonNull || payload is JsonObject) {
-                val parsed = AexDeckProtocol.parseExtensionsState(payload)
-                _extensionsState.value = parsed
-                if (parsed.synced) {
-                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
-                    _displayState.value = DisplayState()
-                  }
-                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
-                    _batteryState.value = BatteryState()
-                  }
-                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
-                    _powerState.value = PowerState()
-                  }
-                  if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
-                    _windowsState.value = WindowsState()
-                  }
-                }
-              }
-            }
-            AexDeckProtocol.TYPE_NOTIFICATION_EVENT -> {
-              AexDeckProtocol.parseNotificationEvent(env.payload)?.let(::publishNotificationDto)
-            }
-            AexDeckProtocol.TYPE_DISCONNECT -> {
-              val reason = AexDeckProtocol.parseDisconnectPayload(env.payload)?.reason.orEmpty()
-              _lastDisconnectReason.value = reason
-              Timber.i("Host sent disconnect notice (reason=%s)", reason)
-              break
-            }
+          if (handleReaderEnvelope(tlsSocket, env)) {
+            break
           }
         }
       } catch (e: Exception) {
@@ -559,24 +494,118 @@ class AexDeckTlsClient internal constructor(
     previousJob?.cancel()
   }
 
-  private fun publishMacroOutputState(output: String) {
+  internal fun handleReaderEnvelope(
+    tlsSocket: SSLSocket,
+    env: AexDeckProtocol.EnvelopeDto,
+  ): Boolean {
+    when (env.type) {
+      AexDeckProtocol.TYPE_PONG -> {
+        val pong = synchronized(socketStateLock) {
+          if (socket === tlsSocket) pendingPong else null
+        }
+        pong?.complete(Unit)
+      }
+      AexDeckProtocol.TYPE_MACRO_RESP -> {
+        val dto = AexDeckProtocol.decodePayload<AexDeckProtocol.MacroCommandResponseDto>(env.payload)
+        val result = MacroResult(
+          success = dto?.success ?: false,
+          output = dto?.output.orEmpty(),
+          error = dto?.error.orEmpty(),
+        )
+        if (result.success && result.output.isNotBlank()) {
+          publishMacroOutputState(result.output, expectedSocket = tlsSocket)
+        }
+        val macro = synchronized(socketStateLock) {
+          if (socket === tlsSocket) pendingMacro else null
+        }
+        macro?.complete(result)
+      }
+      AexDeckProtocol.TYPE_VOLUME_STATE -> {
+        AexDeckProtocol.parseVolumeState(env.payload)?.let { publishVolumeDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_MEDIA_STATE -> {
+        AexDeckProtocol.parseMediaState(env.payload)?.let { publishMediaDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_DISPLAY_STATE -> {
+        AexDeckProtocol.parseDisplayState(env.payload)?.let { publishDisplayDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_BATTERY_STATE -> {
+        AexDeckProtocol.parseBatteryState(env.payload)?.let { publishBatteryDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_AUDIO_STATE -> {
+        AexDeckProtocol.parseAudioState(env.payload)?.let { publishAudioDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_POWER_STATE -> {
+        AexDeckProtocol.parsePowerState(env.payload)?.let { publishPowerDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_WINDOWS_STATE -> {
+        AexDeckProtocol.parseWindowsState(env.payload)?.let { publishWindowsDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_EXTENSIONS_STATE -> {
+        val payload = env.payload
+        if (payload == null || payload is JsonNull || payload is JsonObject) {
+          val parsed = AexDeckProtocol.parseExtensionsState(payload)
+          synchronized(socketStateLock) {
+            if (socket === tlsSocket) {
+              _extensionsState.value = parsed
+              if (parsed.synced) {
+                if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+                  _displayState.value = DisplayState()
+                }
+                if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+                  _batteryState.value = BatteryState()
+                }
+                if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+                  _powerState.value = PowerState()
+                }
+                if (!parsed.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+                  _windowsState.value = WindowsState()
+                }
+              }
+            }
+          }
+        }
+      }
+      AexDeckProtocol.TYPE_NOTIFICATION_EVENT -> {
+        AexDeckProtocol.parseNotificationEvent(env.payload)?.let { publishNotificationDto(tlsSocket, it) }
+      }
+      AexDeckProtocol.TYPE_DISCONNECT -> {
+        val reason = AexDeckProtocol.parseDisconnectPayload(env.payload)?.reason.orEmpty()
+        val isActiveSocket = synchronized(socketStateLock) {
+          if (socket === tlsSocket) {
+            _lastDisconnectReason.value = reason
+            true
+          } else {
+            false
+          }
+        }
+        if (isActiveSocket) {
+          Timber.i("Host sent disconnect notice (reason=%s)", reason)
+        }
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun publishMacroOutputState(output: String, expectedSocket: SSLSocket) {
     if (output.length > MAX_STATE_PAYLOAD_CHARS) return
     val trimmed = output.trimStart()
     if (!trimmed.startsWith('{')) return
     val element = runCatching { AexDeckProtocol.json.parseToJsonElement(trimmed) }.getOrNull() ?: return
     when {
-      AexDeckProtocol.parseVolumeState(element)?.let { publishVolumeDto(it); true } == true -> return
-      AexDeckProtocol.parseMediaState(element)?.let { publishMediaDto(it); true } == true -> return
-      AexDeckProtocol.parseDisplayState(element)?.let { publishDisplayDto(it); true } == true -> return
-      AexDeckProtocol.parseBatteryState(element)?.let { publishBatteryDto(it); true } == true -> return
-      AexDeckProtocol.parseAudioState(element)?.let { publishAudioDto(it); true } == true -> return
-      AexDeckProtocol.parsePowerState(element)?.let { publishPowerDto(it); true } == true -> return
-      AexDeckProtocol.parseWindowsState(element)?.let { publishWindowsDto(it); true } == true -> return
+      AexDeckProtocol.parseVolumeState(element)?.let { publishVolumeDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parseMediaState(element)?.let { publishMediaDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parseDisplayState(element)?.let { publishDisplayDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parseBatteryState(element)?.let { publishBatteryDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parseAudioState(element)?.let { publishAudioDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parsePowerState(element)?.let { publishPowerDto(expectedSocket, it); true } == true -> return
+      AexDeckProtocol.parseWindowsState(element)?.let { publishWindowsDto(expectedSocket, it); true } == true -> return
     }
   }
 
-  private fun publishVolumeDto(dto: AexDeckProtocol.VolumeStateDto) {
-    _volumeState.value = VolumeState(
+  private fun publishVolumeDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.VolumeStateDto) {
+    val state = VolumeState(
       volume = dto.volume,
       muted = dto.muted,
       available = dto.available,
@@ -584,10 +613,15 @@ class AexDeckTlsClient internal constructor(
       lastNonZeroVolume = dto.lastNonZeroVolume,
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket) {
+        _volumeState.value = state
+      }
+    }
   }
 
-  private fun publishMediaDto(dto: AexDeckProtocol.MediaStateDto) {
-    _mediaState.value = MediaState(
+  private fun publishMediaDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.MediaStateDto) {
+    val state = MediaState(
       available = dto.available,
       hasActivePlayer = dto.hasActivePlayer,
       playerId = dto.playerId,
@@ -614,10 +648,15 @@ class AexDeckTlsClient internal constructor(
       },
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket) {
+        _mediaState.value = state
+      }
+    }
   }
 
-  private fun publishDisplayDto(dto: AexDeckProtocol.DisplayStateDto) {
-    _displayState.value = DisplayState(
+  private fun publishDisplayDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.DisplayStateDto) {
+    val state = DisplayState(
       available = dto.available,
       displays = dto.displays.map { d ->
         DisplayInfo(
@@ -641,10 +680,15 @@ class AexDeckTlsClient internal constructor(
       ),
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket && _extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+        _displayState.value = state
+      }
+    }
   }
 
-  private fun publishBatteryDto(dto: AexDeckProtocol.BatteryStateDto) {
-    _batteryState.value = BatteryState(
+  private fun publishBatteryDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.BatteryStateDto) {
+    val state = BatteryState(
       available = dto.available,
       devices = dto.devices.map { d ->
         BatteryDevice(
@@ -684,10 +728,15 @@ class AexDeckTlsClient internal constructor(
       ),
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket && _extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+        _batteryState.value = state
+      }
+    }
   }
 
-  private fun publishAudioDto(dto: AexDeckProtocol.AudioStateDto) {
-    _audioState.value = AudioState(
+  private fun publishAudioDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.AudioStateDto) {
+    val state = AudioState(
       available = dto.available,
       defaultSinkName = dto.defaultSinkName,
       defaultSourceName = dto.defaultSourceName,
@@ -733,10 +782,15 @@ class AexDeckTlsClient internal constructor(
       },
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket) {
+        _audioState.value = state
+      }
+    }
   }
 
-  private fun publishPowerDto(dto: AexDeckProtocol.PowerStateDto) {
-    _powerState.value = PowerState(
+  private fun publishPowerDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.PowerStateDto) {
+    val state = PowerState(
       available = dto.available,
       profileAvailable = dto.profileAvailable,
       activeProfile = PowerProfile.fromWire(dto.activeProfile),
@@ -799,24 +853,32 @@ class AexDeckTlsClient internal constructor(
       },
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket && _extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+        _powerState.value = state
+      }
+    }
   }
 
-  private fun publishNotificationDto(dto: AexDeckProtocol.NotificationEventDto) {
-    _notificationEvents.tryEmit(
-      DesktopNotification(
-        id = dto.id,
-        appName = dto.appName,
-        summary = dto.summary,
-        body = dto.body,
-        replacesId = dto.replacesId,
-        urgency = dto.urgency,
-        timestampSec = dto.timestamp,
-      ),
+  private fun publishNotificationDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.NotificationEventDto) {
+    val notification = DesktopNotification(
+      id = dto.id,
+      appName = dto.appName,
+      summary = dto.summary,
+      body = dto.body,
+      replacesId = dto.replacesId,
+      urgency = dto.urgency,
+      timestampSec = dto.timestamp,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket && _extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_NOTIFICATIONS)) {
+        _notificationEvents.tryEmit(notification)
+      }
+    }
   }
 
-  private fun publishWindowsDto(dto: AexDeckProtocol.WindowsStateDto) {
-    _windowsState.value = WindowsState(
+  private fun publishWindowsDto(expectedSocket: SSLSocket, dto: AexDeckProtocol.WindowsStateDto) {
+    val state = WindowsState(
       available = dto.available,
       setupRequired = dto.setupRequired,
       setupHint = dto.setupHint,
@@ -841,6 +903,11 @@ class AexDeckTlsClient internal constructor(
       },
       synced = true,
     )
+    synchronized(socketStateLock) {
+      if (socket === expectedSocket && _extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+        _windowsState.value = state
+      }
+    }
   }
 
   suspend fun disconnect() = withContext(Dispatchers.IO) {

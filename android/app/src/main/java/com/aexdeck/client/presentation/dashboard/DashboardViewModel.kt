@@ -117,21 +117,40 @@ class DashboardViewModel @Inject constructor(
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(
-    DashboardUiState(
-      connectionState = connectionRepository.connectionState.value,
-      isLocalNetworkAvailable = connectionRepository.isLocalNetworkAvailable.value,
-      volumeState = macroRepository.volumeState.value,
-      mediaState = mediaRepository.mediaState.value,
-      displayState = displayRepository.displayState.value,
-      batteryState = batteryRepository.batteryState.value,
-      powerState = powerRepository.powerState.value,
-      audioState = audioRepository.audioState.value,
-      appsCatalog = appsRepository.appsCatalog.value,
-      windowsState = windowsRepository.windowsState.value,
-      extensionsState = connectionRepository.extensionsState.value,
-      notificationHistory = notificationMirrorRepository.history.value,
-      hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
-    ),
+    run {
+      val initialExt = connectionRepository.extensionsState.value
+      DashboardUiState(
+        connectionState = connectionRepository.connectionState.value,
+        isLocalNetworkAvailable = connectionRepository.isLocalNetworkAvailable.value,
+        volumeState = macroRepository.volumeState.value,
+        mediaState = mediaRepository.mediaState.value,
+        displayState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+          displayRepository.displayState.value
+        } else {
+          DisplayState()
+        },
+        batteryState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) {
+          batteryRepository.batteryState.value
+        } else {
+          BatteryState()
+        },
+        powerState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) {
+          powerRepository.powerState.value
+        } else {
+          PowerState()
+        },
+        audioState = audioRepository.audioState.value,
+        appsCatalog = appsRepository.appsCatalog.value,
+        windowsState = if (initialExt.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+          windowsRepository.windowsState.value
+        } else {
+          WindowsState()
+        },
+        extensionsState = initialExt,
+        notificationHistory = notificationMirrorRepository.history.value,
+        hasUnreadNotifications = notificationMirrorRepository.hasUnread.value,
+      )
+    },
   )
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
   val pendingOpenNotificationHistory: StateFlow<Boolean> =
@@ -396,6 +415,7 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       displayRepository.displayState.collect { remoteDisplay ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) return@collect
         _uiState.update { current ->
           current.copy(
             displayState = remoteDisplay,
@@ -426,6 +446,7 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       batteryRepository.batteryState.collect { remoteBattery ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_BATTERY)) return@collect
         _uiState.update { current ->
           val nextSelected = current.selectedBatteryDeviceId?.takeIf { selectedId ->
             remoteBattery.devices.any { it.id == selectedId }
@@ -446,12 +467,14 @@ class DashboardViewModel @Inject constructor(
 
     viewModelScope.launch {
       powerRepository.powerState.collect { remotePower ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_POWER)) return@collect
         _uiState.update { it.copy(powerState = remotePower) }
       }
     }
 
     viewModelScope.launch {
       windowsRepository.windowsState.collect { remoteWindows ->
+        if (!isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) return@collect
         _uiState.update { current ->
           val sheetTile = current.appWindowsSheetTile?.takeIf { tile ->
             remoteWindows.available &&
@@ -462,8 +485,10 @@ class DashboardViewModel @Inject constructor(
             appWindowsSheetTile = sheetTile,
           )
         }
-        remoteWindows.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let { iconId ->
-          ensureSingleAppIconLoaded(iconId)
+        if (isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+          remoteWindows.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let { iconId ->
+            ensureSingleAppIconLoaded(iconId)
+          }
         }
       }
     }
@@ -492,6 +517,14 @@ class DashboardViewModel @Inject constructor(
         _uiState.update { it.copy(hasUnreadNotifications = unread) }
       }
     }
+  }
+
+  private fun isExtensionEnabled(id: String): Boolean {
+    val repoExt = connectionRepository.extensionsState.value
+    if (repoExt.synced && !repoExt.isExtensionEnabled(id)) return false
+    val uiExt = _uiState.value.extensionsState
+    if (uiExt.synced && !uiExt.isExtensionEnabled(id)) return false
+    return true
   }
 
   private fun syncDisplaySummary() {
@@ -880,8 +913,10 @@ class DashboardViewModel @Inject constructor(
   private fun ensurePinnedTileIconsLoaded(tiles: List<MacroTile>) {
     val activeIconIds = tiles.filter { it.isPinnedApp }
       .mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
-    _uiState.value.windowsState.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let {
-      activeIconIds.add(it)
+    if (isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+      _uiState.value.windowsState.focusedWindow?.iconId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        activeIconIds.add(it)
+      }
     }
     _uiState.update { current ->
       val pruned = current.appIconBytesById.filterKeys { it in activeIconIds }
@@ -1111,6 +1146,7 @@ class DashboardViewModel @Inject constructor(
   }
 
   private fun focusPinnedAppWindow(tile: MacroTile, window: DesktopWindow) {
+    if (!isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) return
     if (_uiState.value.executingTileId != null || macroTileJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(executingTileId = tile.id) }

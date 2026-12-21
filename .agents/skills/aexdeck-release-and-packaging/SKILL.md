@@ -14,6 +14,7 @@ AEXDeck publishes unified SemVer releases (`vX.Y.Z`) via [`.github/workflows/rel
 
 1. **Bump default versions to `X.Y.Z`:**
    - `packaging/debian/control` → `Version: X.Y.Z`
+   - `extensions/*/manifest.json` (all 6 official extensions) → `"version": "X.Y.Z"`
    - `android/app/build.gradle.kts` → default `aexdeckVersionName = "X.Y.Z"` and `aexdeckVersionCode`
    - `CHANGELOG.md` → add dated `## [X.Y.Z] - YYYY-MM-DD` section
 2. **Verify GitHub Release Signing Secrets (for signed APKs):**
@@ -47,13 +48,13 @@ AEXDeck publishes unified SemVer releases (`vX.Y.Z`) via [`.github/workflows/rel
 
 - Confirm GitHub Actions `Release` workflow attaches:
   - `aexdeck_<X.Y.Z>_amd64.deb`
+  - `aexdeck-ext-{quickfocus,notifications,display,power,battery,web}_<X.Y.Z>_amd64.deb`
+  - `aexdeck-extensions_<X.Y.Z>_all.deb`
   - `aexdeck-android-v<X.Y.Z>.apk`
   - `SHA256SUMS.txt`
 - Optional local system install test on Ubuntu 24.04+:
   ```bash
-  sudo apt install ./dist/aexdeck_<X.Y.Z>_amd64.deb
-  systemctl --user daemon-reload
-  systemctl --user enable --now aexdeck.service
+  sudo apt install ./dist/aexdeck_<X.Y.Z>_amd64.deb ./dist/aexdeck-ext-*_<X.Y.Z>_amd64.deb ./dist/aexdeck-extensions_<X.Y.Z>_all.deb
   aexdeck --version
   aexdeck doctor
   ```

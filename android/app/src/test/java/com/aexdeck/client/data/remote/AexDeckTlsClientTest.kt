@@ -3,13 +3,18 @@ package com.aexdeck.client.data.remote
 import com.aexdeck.client.data.crypto.Ed25519Crypto
 import com.aexdeck.client.data.crypto.Ed25519IdentityManager
 import com.aexdeck.client.data.protocol.AexDeckProtocol
+import com.aexdeck.client.domain.model.DesktopNotification
 import com.aexdeck.client.domain.model.DiscoveredHost
 import io.mockk.every
 import io.mockk.mockk
 import java.io.IOException
+import javax.net.ssl.SSLSocket
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -208,5 +213,181 @@ class AexDeckTlsClientTest {
     val authErr = IOException("Invalid host handshake signature")
     assertFalse(client.isReachabilityError(authErr))
     assertEquals("Invalid host handshake signature", client.formatConnectError(authErr))
+  }
+
+  @Test
+  fun staleSocketFramesCannotOverwriteActiveSessionStateOrDisconnectReason() {
+    val staleSocket = mockk<SSLSocket>(relaxed = true)
+    val activeSocket = mockk<SSLSocket>(relaxed = true)
+    client.setActiveSocketForTest(activeSocket)
+
+    // Active socket publishes volume=42 and synced extensions.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_VOLUME_STATE,
+        payload = Json.parseToJsonElement("""{"volume":42,"muted":false,"available":true}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extensions":[{"id":"display","name":"Display","version":"2.2.0","status":"running"}]}""",
+        ),
+      ),
+    )
+    assertEquals(42, client.volumeState.value.volume)
+    assertTrue(client.extensionsState.value.synced)
+
+    // Stale socket attempts to overwrite volume, extensions, display, macro output, and disconnect reason.
+    client.handleReaderEnvelope(
+      staleSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_VOLUME_STATE,
+        payload = Json.parseToJsonElement("""{"volume":99,"muted":true,"available":true}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      staleSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement("""{"extensions":[]}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      staleSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_MACRO_RESP,
+        payload = Json.parseToJsonElement(
+          """{"success":true,"output":"{\"available\":true,\"displays\":[{\"id\":\"d1\",\"name\":\"Old\",\"brightness\":10,\"available\":true}]}"}""",
+        ),
+      ),
+    )
+    val shouldBreak = client.handleReaderEnvelope(
+      staleSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_DISCONNECT,
+        payload = Json.parseToJsonElement("""{"reason":"trust_revoked"}"""),
+      ),
+    )
+
+    assertTrue(shouldBreak)
+    assertEquals(42, client.volumeState.value.volume)
+    assertTrue(client.extensionsState.value.isExtensionEnabled("display"))
+    assertFalse(client.displayState.value.synced)
+    assertNull(client.lastDisconnectReason.value)
+  }
+
+  @Test
+  fun disabledExtensionsSuppressDirectStatePushesNotificationsAndMacroRespOutputs() = runTest {
+    val activeSocket = mockk<SSLSocket>(relaxed = true)
+    client.setActiveSocketForTest(activeSocket)
+
+    val receivedNotifications = mutableListOf<DesktopNotification>()
+    val collectJob = launch {
+      client.notificationEvents.collect { receivedNotifications += it }
+    }
+
+    // Mark all optional extensions disabled.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement(
+          """{"extensions":[
+            {"id":"display","status":"disabled"},
+            {"id":"battery","status":"disabled"},
+            {"id":"power","status":"disabled"},
+            {"id":"quickfocus","status":"disabled"},
+            {"id":"notifications","status":"disabled"}
+          ]}""",
+        ),
+      ),
+    )
+
+    // Direct pushes must be dropped.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_DISPLAY_STATE,
+        payload = Json.parseToJsonElement("""{"available":true,"displays":[{"id":"eDP-1","brightness":80,"available":true}]}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_BATTERY_STATE,
+        payload = Json.parseToJsonElement("""{"available":true,"devices":[{"id":"bat0","name":"Laptop","percentage":75}]}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_POWER_STATE,
+        payload = Json.parseToJsonElement("""{"available":true,"profile_available":true,"active_profile":"balanced"}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_WINDOWS_STATE,
+        payload = Json.parseToJsonElement("""{"available":true,"windows":[{"id":"1","title":"Code"}]}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_NOTIFICATION_EVENT,
+        payload = Json.parseToJsonElement("""{"id":"n1","app_name":"Slack","summary":"Suppressed"}"""),
+      ),
+    )
+
+    // In-flight macro_resp outputs for disabled extensions must ALSO be dropped.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_MACRO_RESP,
+        payload = Json.parseToJsonElement(
+          """{"success":true,"output":"{\"available\":true,\"displays\":[{\"id\":\"eDP-1\",\"brightness\":90,\"available\":true}]}"}""",
+        ),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_MACRO_RESP,
+        payload = Json.parseToJsonElement(
+          """{"success":true,"output":"{\"available\":true,\"windows\":[{\"id\":\"1\",\"title\":\"Code\"}]}"}""",
+        ),
+      ),
+    )
+
+    assertFalse(client.displayState.value.synced)
+    assertFalse(client.batteryState.value.synced)
+    assertFalse(client.powerState.value.synced)
+    assertFalse(client.windowsState.value.synced)
+    assertTrue(receivedNotifications.isEmpty())
+
+    // Re-enabling display allows subsequent display state to publish normally.
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_EXTENSIONS_STATE,
+        payload = Json.parseToJsonElement("""{"extensions":[{"id":"display","status":"running"}]}"""),
+      ),
+    )
+    client.handleReaderEnvelope(
+      activeSocket,
+      AexDeckProtocol.EnvelopeDto(
+        type = AexDeckProtocol.TYPE_DISPLAY_STATE,
+        payload = Json.parseToJsonElement("""{"available":true,"displays":[{"id":"eDP-1","brightness":80,"available":true}]}"""),
+      ),
+    )
+    assertTrue(client.displayState.value.synced)
+    assertEquals(80, client.displayState.value.displays.single().brightness)
+
+    collectJob.cancel()
   }
 }

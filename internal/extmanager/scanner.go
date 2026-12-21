@@ -76,17 +76,36 @@ func IsCoreReservedStateType(stateType string) bool {
 
 // DiscoveredExtension represents one validated (or failed-validation) extension directory on disk.
 type DiscoveredExtension struct {
-	Manifest      extsdk.Manifest
-	Source        string
-	Dir           string
-	BinaryPath    string
-	BinarySHA256  string
-	ValidationErr string
+	Manifest       extsdk.Manifest
+	Source         string
+	Dir            string
+	BinaryPath     string
+	BinarySHA256   string
+	ManifestSHA256 string
+	ApprovalDigest string
+	ValidationErr  string
+}
+
+// ComputeApprovalDigest binds both the extension binary digest and manifest digest so modifying
+// manifest.json capabilities (actions, state_types, host_services) always requires re-approval.
+func ComputeApprovalDigest(binarySHA256, manifestSHA256 string) string {
+	if binarySHA256 == "" || manifestSHA256 == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("v1:" + binarySHA256 + ":" + manifestSHA256))
+	return hex.EncodeToString(sum[:])
 }
 
 // ScanDirs discovers and validates extensions in systemDir (takes precedence) then userDir.
 func ScanDirs(systemDir, userDir string, development bool) []DiscoveredExtension {
+	results, _ := ScanDirsWithWarnings(systemDir, userDir, development)
+	return results
+}
+
+// ScanDirsWithWarnings discovers extensions and also returns human-readable warnings for skipped roots.
+func ScanDirsWithWarnings(systemDir, userDir string, development bool) ([]DiscoveredExtension, []string) {
 	var results []DiscoveredExtension
+	var warnings []string
 	seenIDs := make(map[string]bool)
 	usedActions := make(map[string]string)
 	usedStates := make(map[string]string)
@@ -100,11 +119,23 @@ func ScanDirs(systemDir, userDir string, development bool) []DiscoveredExtension
 			return
 		}
 		if !rootInfo.IsDir() {
-			log.Printf("Warning: skipping extensions root %s: not a directory", root)
+			msg := fmt.Sprintf("skipped extensions root %s: not a directory", root)
+			log.Printf("Warning: %s", msg)
+			warnings = append(warnings, msg)
 			return
 		}
 		if err := validateOwnershipAndMode(rootInfo, source, development, "extensions root directory"); err != nil {
-			log.Printf("Warning: skipping extensions root %s: %v", root, err)
+			hint := ""
+			if rootInfo.Mode().Perm()&0o022 != 0 {
+				if source == SourceUser {
+					hint = fmt.Sprintf(" (fix: chmod 0700 %s)", root)
+				} else {
+					hint = fmt.Sprintf(" (fix: chmod 0755 %s)", root)
+				}
+			}
+			msg := fmt.Sprintf("skipped extensions root %s: %v%s", root, err, hint)
+			log.Printf("Warning: %s", msg)
+			warnings = append(warnings, msg)
 			return
 		}
 		entries, err := os.ReadDir(root)
@@ -146,7 +177,7 @@ func ScanDirs(systemDir, userDir string, development bool) []DiscoveredExtension
 	scanOneRoot(systemDir, SourceSystem)
 	scanOneRoot(userDir, SourceUser)
 	sort.Slice(results, func(i, j int) bool { return results[i].Manifest.ID < results[j].Manifest.ID })
-	return results
+	return results, warnings
 }
 
 func checkCollisions(m extsdk.Manifest, usedActions, usedStates map[string]string) error {
@@ -241,8 +272,11 @@ func inspectExtensionDir(extDir, source string, development bool) DiscoveredExte
 		return disc
 	}
 
+	manifestSum := sha256.Sum256(rawManifest)
+	disc.ManifestSHA256 = hex.EncodeToString(manifestSum[:])
 	disc.BinaryPath = binPath
 	disc.BinarySHA256 = binHash
+	disc.ApprovalDigest = ComputeApprovalDigest(binHash, disc.ManifestSHA256)
 	return disc
 }
 

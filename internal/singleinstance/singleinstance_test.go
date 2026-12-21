@@ -227,3 +227,36 @@ func TestSingleInstanceReloadExtensionsCommand(t *testing.T) {
 		t.Fatalf("TryReloadExtensions must not trigger onOpen")
 	}
 }
+
+func TestPeerMatchesUIDSecurity(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "uid-check.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			_ = c.Close()
+		}
+		done <- err
+	}()
+
+	srv, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	<-done
+
+	myUID := uint32(os.Getuid())
+	if !peerMatchesUID(srv, myUID) {
+		t.Fatalf("expected peerMatchesUID to accept matching current UID %d", myUID)
+	}
+	if peerMatchesUID(srv, myUID+1) {
+		t.Fatalf("expected peerMatchesUID to reject mismatched UID %d", myUID+1)
+	}
+}

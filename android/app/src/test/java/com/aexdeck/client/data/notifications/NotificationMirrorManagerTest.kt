@@ -234,7 +234,7 @@ class NotificationMirrorManagerTest {
     assertTrue(repo.hasUnread.value)
     assertTrue(repo.pendingOpenHistorySheet.value)
 
-    // Disable notifications extension at runtime -> must clear unread, pending sheet, and shade.
+    // Disable notifications extension at runtime -> must clear history, unread, pending sheet, and shade.
     extensionsFlow.value = HostExtensionsState(
       synced = true,
       extensions = listOf(
@@ -243,7 +243,16 @@ class NotificationMirrorManagerTest {
     )
 
     verify(timeout = 2000, atLeast = 1) { poster.cancelAll() }
+    assertTrue(repo.history.value.isEmpty())
     assertFalse(repo.hasUnread.value)
     assertFalse(repo.pendingOpenHistorySheet.value)
+
+    // A racing/subsequent event arriving with a stale runningState snapshot must be dropped cleanly.
+    val racing = DesktopNotification(id = "n-race", appName = "Slack", summary = "Late ping")
+    assertFalse(repo.handleIncoming(racing, prefs, runningState))
+    assertFalse(repo.handleIncoming(racing, prefs))
+    assertTrue(repo.history.value.isEmpty())
+    assertFalse(repo.hasUnread.value)
+    verify(exactly = 1) { poster.post(any()) }
   }
 }

@@ -195,6 +195,15 @@ class AppSessionViewModel @Inject constructor(
         }
     }
 
+    // Clear cached Chrome profiles when the host disables the Web Links extension.
+    viewModelScope.launch {
+      connectionRepository.extensionsState.collect { extState ->
+        if (extState.synced && !extState.isExtensionEnabled(HostExtensionsState.EXTENSION_WEB)) {
+          webLinksRepository.clearSessionCache()
+        }
+      }
+    }
+
     // Trigger lightweight smart auto-reconnect when Wi-Fi/LAN recovers after an unexpected drop.
     // Wait for initial preferences hydration so persisted manualDisconnect is respected on cold start.
     viewModelScope.launch {

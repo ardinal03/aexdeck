@@ -823,4 +823,47 @@ class AexDeckProtocolTest {
     assertEquals("error", broken.status)
     assertEquals("line1 line2", broken.error)
   }
+
+  @Test
+  fun extensionsStateParserBoundsHugeRawArrayDeduplicatesEarlyAndCapsStringLists() {
+    // 120 duplicates of "quickfocus" followed by 20 unique IDs: raw scan cap is 128,
+    // so only the first 8 unique entries after the 120 duplicates (indices 120..127) are scanned.
+    val dupQuickFocus = (1..120).joinToString(",") { idx ->
+      """{"id":"quickfocus","name":"QF-$idx","version":"1.0.$idx","status":"running"}"""
+    }
+    val tailUnique = (1..20).joinToString(",") { idx ->
+      """{"id":"ext-$idx","name":"Ext $idx","version":"1.0.0","status":"running"}"""
+    }
+    // 140 blank/duplicate entries before a late action -> exceeds maxItems*4 (32*4 = 128) scan cap.
+    val hugeActions = (1..130).joinToString(",") { "\"\"" } + "," + """"action_beyond_cap""""
+    val hugeStateTypes = (1..70).joinToString(",") { "\"\"" } + "," + """"state_beyond_cap""""
+    val raw = """
+      {
+        "extensions": [
+          {
+            "id": "display",
+            "name": "Display",
+            "version": "2.2.0",
+            "status": "running",
+            "actions": [$hugeActions],
+            "state_types": [$hugeStateTypes]
+          },
+          $dupQuickFocus,
+          $tailUnique
+        ]
+      }
+    """.trimIndent()
+
+    val parsed = AexDeckProtocol.parseExtensionsStateJson(raw)
+    assertTrue(parsed.synced)
+    // Index 0 ("display") + indices 1..120 (first "quickfocus" kept, 119 dups skipped) + indices 121..127 ("ext-1".."ext-7").
+    assertEquals(9, parsed.extensions.size)
+    assertEquals("display", parsed.extensions[0].id)
+    assertTrue(parsed.extensions[0].actions.isEmpty())
+    assertTrue(parsed.extensions[0].stateTypes.isEmpty())
+    assertEquals("quickfocus", parsed.extensions[1].id)
+    assertEquals("QF-1", parsed.extensions[1].name)
+    assertEquals("ext-7", parsed.extensions.last().id)
+    assertFalse(parsed.extensions.any { it.id == "ext-8" })
+  }
 }

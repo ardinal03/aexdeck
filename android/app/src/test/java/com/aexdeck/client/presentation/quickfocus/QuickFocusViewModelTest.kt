@@ -3,6 +3,8 @@ package com.aexdeck.client.presentation.quickfocus
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopWindow
 import com.aexdeck.client.domain.model.DiscoveredHost
+import com.aexdeck.client.domain.model.HostExtensionInfo
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.model.MacroResult
 import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.domain.repository.AppsRepository
@@ -29,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -40,6 +43,7 @@ class QuickFocusViewModelTest {
   private val testDispatcher = StandardTestDispatcher()
 
   private lateinit var connectionFlow: MutableStateFlow<ConnectionState>
+  private lateinit var extensionsFlow: MutableStateFlow<HostExtensionsState>
   private lateinit var windowsFlow: MutableStateFlow<WindowsState>
   private lateinit var connectionRepo: ConnectionRepository
   private lateinit var windowsRepo: WindowsRepository
@@ -50,6 +54,7 @@ class QuickFocusViewModelTest {
     Dispatchers.setMain(testDispatcher)
     val host = DiscoveredHost(hostId = "h1", address = "192.168.1.10", tcpPort = 18443, source = "mdns")
     connectionFlow = MutableStateFlow(ConnectionState.Connected(host, "h1"))
+    extensionsFlow = MutableStateFlow(HostExtensionsState())
     windowsFlow = MutableStateFlow(
       WindowsState(
         available = true,
@@ -88,6 +93,7 @@ class QuickFocusViewModelTest {
     appsRepo = mockk(relaxed = true)
 
     every { connectionRepo.connectionState } returns connectionFlow
+    every { connectionRepo.extensionsState } returns extensionsFlow
     every { windowsRepo.windowsState } returns windowsFlow
     every { appsRepo.getCachedAppIconSync(any()) } returns null
     coEvery { appsRepo.getAppIcon(any()) } returns null
@@ -202,6 +208,71 @@ class QuickFocusViewModelTest {
     )
     advanceUntilIdle()
 
+    assertTrue(vm.uiState.value.appIconBytesById.isEmpty())
+  }
+
+  @Test
+  fun disabledQuickFocusExtensionSuppressesRpcsAndCancelsInFlightJobs() = runTest(testDispatcher) {
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "disabled"),
+      ),
+    )
+
+    val vm = createViewModel()
+    advanceUntilIdle()
+
+    coVerify(exactly = 0) { windowsRepo.getWindows() }
+    vm.focusWindow(DesktopWindow(id = "2", title = "Telegram", appName = "Telegram"))
+    advanceUntilIdle()
+    coVerify(exactly = 0) { windowsRepo.focusWindow(any()) }
+
+    // Enable -> triggers refresh; start in-flight focus + icon load, then disable -> cancels all.
+    var focusCompleted = false
+    var iconCompleted = false
+    coEvery { windowsRepo.focusWindow("2") } coAnswers {
+      delay(300)
+      focusCompleted = true
+      MacroResult(success = true)
+    }
+    coEvery { appsRepo.getAppIcon("icon-2") } coAnswers {
+      delay(300)
+      iconCompleted = true
+      byteArrayOf(1, 2, 3)
+    }
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "running"),
+      ),
+    )
+    runCurrent()
+    coVerify(exactly = 1) { windowsRepo.getWindows() }
+
+    windowsFlow.value = WindowsState(
+      available = true,
+      windows = listOf(DesktopWindow(id = "2", title = "Telegram", appName = "Telegram", iconId = "icon-2")),
+      synced = true,
+    )
+    runCurrent()
+    vm.focusWindow(vm.uiState.value.windowsState.windows.single())
+    advanceTimeBy(50)
+    assertEquals("2", vm.uiState.value.focusingWindowId)
+
+    extensionsFlow.value = HostExtensionsState(
+      synced = true,
+      extensions = listOf(
+        HostExtensionInfo(id = "quickfocus", name = "Quick Focus", version = "2.2.0", status = "disabled"),
+      ),
+    )
+    advanceUntilIdle()
+
+    assertFalse(focusCompleted)
+    assertFalse(iconCompleted)
+    assertNull(vm.uiState.value.focusingWindowId)
+    assertFalse(vm.uiState.value.windowsState.synced)
     assertTrue(vm.uiState.value.appIconBytesById.isEmpty())
   }
 }

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DesktopWindow
+import com.aexdeck.client.domain.model.HostExtensionsState
+import com.aexdeck.client.domain.model.WindowsState
 import com.aexdeck.client.domain.repository.AppsRepository
 import com.aexdeck.client.domain.repository.ConnectionRepository
 import com.aexdeck.client.domain.repository.WindowsRepository
@@ -35,7 +37,11 @@ class QuickFocusViewModel @Inject constructor(
   private val _uiState = MutableStateFlow(
     QuickFocusUiState(
       connectionState = connectionRepository.connectionState.value,
-      windowsState = windowsRepository.windowsState.value,
+      windowsState = if (connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+        windowsRepository.windowsState.value
+      } else {
+        WindowsState()
+      },
     ),
   )
   val uiState: StateFlow<QuickFocusUiState> = _uiState.asStateFlow()
@@ -52,13 +58,7 @@ class QuickFocusViewModel @Inject constructor(
     viewModelScope.launch {
       connectionRepository.connectionState.collect { conn ->
         if (conn !is ConnectionState.Connected) {
-          refreshJob?.cancel()
-          refreshJob = null
-          focusJob?.cancel()
-          focusJob = null
-          activeIconJobs.values.forEach { it.cancel() }
-          activeIconJobs.clear()
-          bannerController.dismiss()
+          cancelAllJobs()
         }
         _uiState.update { current ->
           current.copy(
@@ -73,7 +73,32 @@ class QuickFocusViewModel @Inject constructor(
     }
 
     viewModelScope.launch {
+      var wasEnabled = connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+      connectionRepository.extensionsState.collect { extState ->
+        val isEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+        if (extState.synced && !isEnabled) {
+          cancelAllJobs()
+          _uiState.update { current ->
+            current.copy(
+              windowsState = WindowsState(),
+              focusingWindowId = null,
+              isRefreshing = false,
+              loadError = "",
+              appIconBytesById = emptyMap(),
+            )
+          }
+        } else if (!wasEnabled && isEnabled && connectionRepository.connectionState.value is ConnectionState.Connected) {
+          refreshWindows()
+        }
+        wasEnabled = isEnabled
+      }
+    }
+
+    viewModelScope.launch {
       windowsRepository.windowsState.collect { remote ->
+        if (!connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)) {
+          return@collect
+        }
         _uiState.update { current ->
           val validWs = current.selectedWorkspace?.takeIf { ws ->
             remote.hasMultipleWorkspaces && ws in 0 until remote.workspaceCount
@@ -92,19 +117,33 @@ class QuickFocusViewModel @Inject constructor(
       }
     }
 
-    if (connectionRepository.connectionState.value is ConnectionState.Connected) {
+    if (isQuickFocusEnabled()) {
       refreshWindows()
     }
   }
 
+  private fun isQuickFocusEnabled(): Boolean =
+    connectionRepository.connectionState.value is ConnectionState.Connected &&
+      connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_QUICK_FOCUS)
+
+  private fun cancelAllJobs() {
+    refreshJob?.cancel()
+    refreshJob = null
+    focusJob?.cancel()
+    focusJob = null
+    activeIconJobs.values.forEach { it.cancel() }
+    activeIconJobs.clear()
+    bannerController.dismiss()
+  }
+
   fun refreshWindows() {
-    if (_uiState.value.connectionState !is ConnectionState.Connected) return
+    if (!isQuickFocusEnabled()) return
     if (refreshJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshing = true, loadError = "") }
       try {
         val res = getWindowsUseCase()
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (!isQuickFocusEnabled()) return@launch
         if (!res.success) {
           val isUnsupported = res.error.contains("not allowlisted", ignoreCase = true)
           if (!_uiState.value.windowsState.synced) {
@@ -136,14 +175,14 @@ class QuickFocusViewModel @Inject constructor(
   }
 
   fun focusWindow(window: DesktopWindow) {
-    if (_uiState.value.connectionState !is ConnectionState.Connected) return
+    if (!isQuickFocusEnabled()) return
     if (_uiState.value.focusingWindowId != null || focusJob?.isActive == true) return
 
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(focusingWindowId = window.id) }
       try {
         val res = focusWindowUseCase(window.id)
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+        if (!isQuickFocusEnabled()) return@launch
         if (res.success) {
           val label = window.appName.ifBlank { window.title.ifBlank { "Window" } }
           bannerController.show(
@@ -203,7 +242,7 @@ class QuickFocusViewModel @Inject constructor(
   }
 
   private fun ensureWindowIconsLoaded(windows: List<DesktopWindow>) {
-    if (_uiState.value.connectionState !is ConnectionState.Connected) return
+    if (!isQuickFocusEnabled()) return
     val activeIconIds = windows.mapNotNullTo(HashSet()) { it.iconId.trim().takeIf { id -> id.isNotEmpty() } }
     _uiState.update { current ->
       val pruned = current.appIconBytesById.filterKeys { it in activeIconIds }
@@ -214,7 +253,7 @@ class QuickFocusViewModel @Inject constructor(
       }
     }
     for (iconId in activeIconIds) {
-      if (_uiState.value.connectionState !is ConnectionState.Connected) return
+      if (!isQuickFocusEnabled()) return
       if (_uiState.value.appIconBytesById.containsKey(iconId)) continue
       val cached = appsRepository.getCachedAppIconSync(iconId)
       if (cached != null) {
@@ -231,7 +270,7 @@ class QuickFocusViewModel @Inject constructor(
       val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
         try {
           val bytes = getAppIconUseCase(iconId)
-          if (bytes != null && bytes.isNotEmpty() && _uiState.value.connectionState is ConnectionState.Connected) {
+          if (bytes != null && bytes.isNotEmpty() && isQuickFocusEnabled()) {
             _uiState.update { current ->
               if (current.windowsState.windows.any { it.iconId.trim() == iconId }) {
                 current.copy(appIconBytesById = capIconMap(current.appIconBytesById + (iconId to bytes)))

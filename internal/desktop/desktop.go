@@ -70,6 +70,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -808,22 +809,34 @@ func (d *Desktop) RefreshExtensions() {
 		if d.quitting.Load() || d.extListStore == nil {
 			return false
 		}
+		prevID := d.getSelectedExtensionID()
 		d.extListStore.Clear()
 		if d.extMgr == nil {
 			return false
 		}
+		var reselectIter *gtk.TreeIter
 		for _, ext := range d.extMgr.List() {
 			iter := d.extListStore.Append()
+			cleanID := extsdk.SanitizeText(ext.ID, 64)
 			cleanName := extsdk.SanitizeText(ext.Name, 80)
 			if cleanName == "" {
-				cleanName = extsdk.SanitizeText(ext.ID, 64)
+				cleanName = cleanID
 			}
 			_ = d.extListStore.SetValue(iter, 0, cleanName)
-			_ = d.extListStore.SetValue(iter, 1, extsdk.SanitizeText(ext.ID, 64))
+			_ = d.extListStore.SetValue(iter, 1, cleanID)
 			_ = d.extListStore.SetValue(iter, 2, extsdk.SanitizeText(ext.Version, 32))
 			_ = d.extListStore.SetValue(iter, 3, extsdk.SanitizeText(ext.Source, 16))
 			_ = d.extListStore.SetValue(iter, 4, formatExtStatus(ext.Status, ext.Error))
 			_ = d.extListStore.SetValue(iter, 5, extsdk.SanitizeText(ext.Error, 200))
+			if prevID != "" && cleanID == prevID {
+				iterCopy := *iter
+				reselectIter = &iterCopy
+			}
+		}
+		if reselectIter != nil && d.extTreeView != nil {
+			if sel, err := d.extTreeView.GetSelection(); err == nil && sel != nil {
+				sel.SelectIter(reselectIter)
+			}
 		}
 		return false
 	})
@@ -911,6 +924,9 @@ func (d *Desktop) setExtFeedback(msg string) {
 func (d *Desktop) onRescanExtensions() {
 	d.runExtActionAsync("Rescanning extensions...", func() string {
 		d.extMgr.Rescan()
+		if warnings := d.extMgr.ScanWarnings(); len(warnings) > 0 {
+			return extsdk.SanitizeText("Rescanned with warning: "+warnings[0], 180)
+		}
 		return "Extensions rescanned."
 	})
 }
@@ -924,12 +940,74 @@ func (d *Desktop) onEnableExtensionSelected() {
 		d.setExtFeedback("Select an extension to enable.")
 		return
 	}
-	d.runExtActionAsync(fmt.Sprintf("Enabling %s...", id), func() string {
-		if err := d.extMgr.Enable(id); err != nil {
-			return fmt.Sprintf("Enable failed: %v", err)
+
+	var target *extmanager.ExtensionRecord
+	for _, rec := range d.extMgr.List() {
+		if rec.ID == id {
+			r := rec
+			target = &r
+			break
 		}
-		return fmt.Sprintf("Enabled %s.", id)
-	})
+	}
+
+	enableNow := func() {
+		d.runExtActionAsync(fmt.Sprintf("Enabling %s...", id), func() string {
+			if err := d.extMgr.Enable(id); err != nil {
+				return fmt.Sprintf("Enable failed: %v", err)
+			}
+			return fmt.Sprintf("Enabled %s.", id)
+		})
+	}
+
+	if target != nil && target.Source == extmanager.SourceUser && target.Status == transport.ExtensionStatusPendingApproval {
+		var flags gtk.DialogFlags
+		if d.window != nil && d.window.IsVisible() {
+			flags = gtk.DIALOG_MODAL | gtk.DIALOG_DESTROY_WITH_PARENT
+		}
+		dialog := gtk.MessageDialogNew(
+			d.window,
+			flags,
+			gtk.MESSAGE_WARNING,
+			gtk.BUTTONS_NONE,
+			"Approve User Extension?",
+		)
+		if dialog == nil {
+			return
+		}
+		actionsSummary := "none"
+		if len(target.Actions) > 0 {
+			actionsSummary = extsdk.SanitizeText(strings.Join(target.Actions, ", "), 200)
+		}
+		servicesSummary := "none"
+		if len(target.HostServices) > 0 {
+			servicesSummary = extsdk.SanitizeText(strings.Join(target.HostServices, ", "), 200)
+		}
+		shaShort := extsdk.SanitizeText(target.BinarySHA256, 64)
+		if len(shaShort) > 16 {
+			shaShort = shaShort[:16] + "..."
+		}
+		dialog.FormatSecondaryText(
+			"Extension: %s (%s)\nBinary: %s\nSHA-256: %s\nActions: %s\nHost Services: %s\n\nOnly approve user extensions you trust.",
+			extsdk.SanitizeText(target.Name, 80),
+			extsdk.SanitizeText(target.ID, 64),
+			extsdk.SanitizeText(target.BinaryPath, 200),
+			shaShort,
+			actionsSummary,
+			servicesSummary,
+		)
+		_, _ = dialog.AddButton("Cancel", gtk.RESPONSE_CANCEL)
+		_, _ = dialog.AddButton("Approve & Enable", gtk.RESPONSE_ACCEPT)
+		dialog.Connect("response", func(_ *gtk.MessageDialog, response gtk.ResponseType) {
+			dialog.Destroy()
+			if response == gtk.RESPONSE_ACCEPT {
+				enableNow()
+			}
+		})
+		dialog.ShowAll()
+		return
+	}
+
+	enableNow()
 }
 
 func (d *Desktop) onDisableExtensionSelected() {

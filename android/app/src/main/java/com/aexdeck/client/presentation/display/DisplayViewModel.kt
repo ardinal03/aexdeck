@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aexdeck.client.domain.model.ConnectionState
 import com.aexdeck.client.domain.model.DisplayState
+import com.aexdeck.client.domain.model.HostExtensionsState
 import com.aexdeck.client.domain.repository.ConnectionRepository
 import com.aexdeck.client.domain.repository.DisplayRepository
 import com.aexdeck.client.domain.repository.PreferencesRepository
@@ -64,7 +65,11 @@ class DisplayViewModel @Inject constructor(
 
   private val _uiState = MutableStateFlow(
     DisplayUiState(
-      displayState = displayRepository.displayState.value,
+      displayState = if (connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+        displayRepository.displayState.value
+      } else {
+        DisplayState()
+      },
     ),
   )
   val uiState: StateFlow<DisplayUiState> = _uiState.asStateFlow()
@@ -115,10 +120,36 @@ class DisplayViewModel @Inject constructor(
 
     viewModelScope.launch {
       displayRepository.displayState.collect { remote ->
+        if (!connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)) {
+          return@collect
+        }
         clearUnlockedLastSentCaches()
         _uiState.update { current ->
           current.copy(displayState = mergeRemoteDisplayState(current.displayState, remote))
         }
+      }
+    }
+
+    viewModelScope.launch {
+      var wasEnabled = connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)
+      connectionRepository.extensionsState.collect { extState ->
+        val isEnabled = extState.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)
+        if (extState.synced && !isEnabled) {
+          cancelAllPendingInteractions()
+          refreshJob?.cancel()
+          refreshJob = null
+          bannerController.dismiss()
+          _uiState.update {
+            it.copy(
+              displayState = DisplayState(),
+              isRefreshing = false,
+              isTogglingNightLight = false,
+            )
+          }
+        } else if (!wasEnabled && isEnabled && connectionRepository.connectionState.value is ConnectionState.Connected) {
+          refresh()
+        }
+        wasEnabled = isEnabled
       }
     }
 
@@ -128,27 +159,35 @@ class DisplayViewModel @Inject constructor(
         if (state is ConnectionState.Connected) {
           if (!wasConnected) {
             wasConnected = true
-            refresh()
+            if (isDisplayControlEnabled()) {
+              refresh()
+            }
           }
         } else {
           wasConnected = false
           cancelAllPendingInteractions()
           refreshJob?.cancel()
           refreshJob = null
+          bannerController.dismiss()
           _uiState.update { it.copy(isRefreshing = false) }
         }
       }
     }
   }
 
+  private fun isDisplayControlEnabled(): Boolean =
+    connectionRepository.connectionState.value is ConnectionState.Connected &&
+      connectionRepository.extensionsState.value.isExtensionEnabled(HostExtensionsState.EXTENSION_DISPLAY)
+
   fun refresh() {
+    if (!isDisplayControlEnabled()) return
     if (_uiState.value.isRefreshing || refreshJob?.isActive == true) return
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       _uiState.update { it.copy(isRefreshing = true) }
       bannerController.dismiss()
       try {
         val res = refreshDisplayStateUseCase()
-        if (!res.success && connectionRepository.connectionState.value is ConnectionState.Connected) {
+        if (!res.success && isDisplayControlEnabled()) {
           bannerController.show(
             message = res.error.ifBlank { "Failed to refresh displays" },
             severity = BannerSeverity.ERROR,
@@ -175,6 +214,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun applyPreset(percent: Int) {
+    if (!isDisplayControlEnabled()) return
     if (_uiState.value.displayState.controllableDisplays.isEmpty()) return
     val clamped = percent.coerceIn(0, 100)
     cancelBrightnessJobs()
@@ -190,6 +230,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun onMasterBrightnessChange(level: Int) {
+    if (!isDisplayControlEnabled()) return
     val clamped = level.coerceIn(0, 100)
     val allFast = isAllFastDisplays()
     startOrUpdateBrightnessDrag(
@@ -202,10 +243,12 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun onMasterBrightnessFinished() {
+    if (!isDisplayControlEnabled()) return
     flushBrightnessTarget(key = TARGET_ALL, isBuiltin = isAllFastDisplays())
   }
 
   fun onDisplayBrightnessChange(displayId: String, isBuiltin: Boolean, level: Int) {
+    if (!isDisplayControlEnabled()) return
     val clamped = level.coerceIn(0, 100)
     val fast = isFastDisplay(displayId, isBuiltin)
     startOrUpdateBrightnessDrag(
@@ -218,6 +261,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun onDisplayBrightnessFinished(displayId: String, isBuiltin: Boolean) {
+    if (!isDisplayControlEnabled()) return
     flushBrightnessTarget(key = displayId, isBuiltin = isFastDisplay(displayId, isBuiltin))
   }
 
@@ -250,6 +294,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun toggleNightLight(enabled: Boolean) {
+    if (!isDisplayControlEnabled()) return
     if (nightLightToggleJob?.isActive == true) return
     bannerController.dismiss()
     _uiState.update { current ->
@@ -266,7 +311,7 @@ class DisplayViewModel @Inject constructor(
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         val res = setNightLightUseCase(enabled = enabled)
-        if (!res.success) {
+        if (!res.success && isDisplayControlEnabled()) {
           _uiState.update { current ->
             val remote = displayRepository.displayState.value
             val merged = mergeRemoteDisplayState(current.displayState, remote)
@@ -274,12 +319,10 @@ class DisplayViewModel @Inject constructor(
               displayState = current.displayState.copy(nightLight = merged.nightLight),
             )
           }
-          if (connectionRepository.connectionState.value is ConnectionState.Connected) {
-            bannerController.show(
-              message = res.error.ifBlank { "Failed to toggle Night Light" },
-              severity = BannerSeverity.ERROR,
-            )
-          }
+          bannerController.show(
+            message = res.error.ifBlank { "Failed to toggle Night Light" },
+            severity = BannerSeverity.ERROR,
+          )
         }
       } finally {
         if (nightLightToggleJob === coroutineContext[Job]) {
@@ -293,6 +336,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun onNightLightTemperatureChange(temperature: Int) {
+    if (!isDisplayControlEnabled()) return
     val nl = _uiState.value.displayState.nightLight
     val clamped = temperature.coerceIn(nl.minTemperature, nl.maxTemperature)
     nightLightTempGen += 1L
@@ -314,6 +358,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   fun onNightLightTemperatureFinished() {
+    if (!isDisplayControlEnabled()) return
     isDraggingNightLightTemp = false
     val finalTemp = pendingNightLightTemp ?: _uiState.value.displayState.nightLight.temperature
     if (finalTemp != lastSentNightLightTemp) {
@@ -330,6 +375,7 @@ class DisplayViewModel @Inject constructor(
   }
 
   private fun ensureNightLightTempDispatchLoop() {
+    if (!isDisplayControlEnabled()) return
     if (nightLightTempJob?.isActive == true) return
     nightLightTempJob = viewModelScope.launch {
       try {
@@ -337,10 +383,12 @@ class DisplayViewModel @Inject constructor(
           if (isDraggingNightLightTemp) {
             awaitNightLightThrottleOrRelease(NIGHT_LIGHT_THROTTLE_MS)
           }
+          if (!isDisplayControlEnabled()) break
           val target = pendingNightLightTemp ?: break
           pendingNightLightTemp = null
           if (target != lastSentNightLightTemp) {
             val res = setNightLightUseCase(temperature = target)
+            if (!isDisplayControlEnabled()) break
             if (res.success) {
               lastSentNightLightTemp = target
               lastNightLightTempFailed = false
@@ -360,7 +408,7 @@ class DisplayViewModel @Inject constructor(
         if (nightLightTempJob === coroutineContext[Job]) {
           nightLightTempJob = null
         }
-        if (isActive) {
+        if (isActive && isDisplayControlEnabled()) {
           if (!isDraggingNightLightTemp && pendingNightLightTemp == null && isNightLightTempLocked) {
             scheduleNightLightTempSettle(generation = nightLightTempGen)
           } else if (pendingNightLightTemp != null) {
@@ -415,14 +463,17 @@ class DisplayViewModel @Inject constructor(
   }
 
   private fun ensureBrightnessDispatchLoop(key: String) {
+    if (!isDisplayControlEnabled()) return
     if (brightnessJobs[key]?.isActive == true) return
     brightnessJobs[key] = viewModelScope.launch {
       try {
         while (true) {
+          if (!isDisplayControlEnabled()) break
           val next = pendingBrightness.remove(key) ?: break
           if (next != lastSentBrightness[key]) {
             dispatchBrightness(key = key, level = next)
           }
+          if (!isDisplayControlEnabled()) break
           if (isDraggingBrightness.contains(key)) {
             val throttleMs = brightnessThrottleMs[key] ?: EXTERNAL_THROTTLE_MS
             awaitBrightnessThrottleOrRelease(key, throttleMs)
@@ -433,7 +484,7 @@ class DisplayViewModel @Inject constructor(
         if (brightnessJobs[key] === coroutineContext[Job]) {
           brightnessJobs.remove(key)
         }
-        if (isActive) {
+        if (isActive && isDisplayControlEnabled()) {
           if (!isDraggingBrightness.contains(key) && !pendingBrightness.containsKey(key) && activeBrightnessLocks.contains(key)) {
             val gen = brightnessInteractionGen[key] ?: 0L
             val settleMs = brightnessSettleMs[key] ?: EXTERNAL_SETTLE_MS
@@ -484,11 +535,13 @@ class DisplayViewModel @Inject constructor(
   }
 
   private suspend fun dispatchBrightness(key: String, level: Int) {
+    if (!isDisplayControlEnabled()) return
     val res = if (key == TARGET_ALL) {
       setAllDisplaysBrightnessUseCase(level)
     } else {
       setDisplayBrightnessUseCase(displayId = key, brightness = level)
     }
+    if (!isDisplayControlEnabled()) return
     if (res.success) {
       lastSentBrightness[key] = level
       lastBrightnessFailed[key] = false

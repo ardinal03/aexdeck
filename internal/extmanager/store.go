@@ -118,9 +118,45 @@ func (s *PrefStore) Get(id string) (ExtensionPref, bool) {
 	return p, ok
 }
 
+func (s *PrefStore) lockFilePath() string {
+	return s.path + ".lock"
+}
+
+func (s *PrefStore) acquireFileLock() (func(), error) {
+	lf, err := os.OpenFile(s.lockFilePath(), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open extensions lock file: %w", err)
+	}
+	info, err := lf.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = lf.Close()
+		return nil, errors.New("extensions lock path is not a regular file")
+	}
+	_ = lf.Chmod(0600)
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lf.Close()
+		return nil, fmt.Errorf("lock extensions config: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		_ = lf.Close()
+	}, nil
+}
+
 func (s *PrefStore) Set(id string, enabled bool, approvedSHA256 string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	unlock, err := s.acquireFileLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Reload under cross-process flock so concurrent CLI and daemon updates merge cleanly.
+	if err := s.load(); err != nil {
+		return err
+	}
 
 	prev, hadPrev := s.data.Extensions[id]
 	en := enabled
