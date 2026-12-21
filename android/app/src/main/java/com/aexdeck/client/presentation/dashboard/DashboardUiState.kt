@@ -53,6 +53,7 @@ data class DashboardUiState(
   val appIconBytesById: Map<String, ByteArray> = emptyMap(),
   val lastPingMs: Long? = null,
   val executingTileId: String? = null,
+  val pendingLockScreenConfirm: Boolean = false,
   val lastMessage: String = "",
   val banner: InAppBanner? = null,
 ) {
@@ -130,6 +131,7 @@ data class DashboardUiState(
       mapsContentEquals(appIconBytesById, other.appIconBytesById) &&
       lastPingMs == other.lastPingMs &&
       executingTileId == other.executingTileId &&
+      pendingLockScreenConfirm == other.pendingLockScreenConfirm &&
       lastMessage == other.lastMessage &&
       banner == other.banner
   }
@@ -169,6 +171,7 @@ data class DashboardUiState(
     result = 31 * result + mapContentHashCode(appIconBytesById)
     result = 31 * result + (lastPingMs?.hashCode() ?: 0)
     result = 31 * result + (executingTileId?.hashCode() ?: 0)
+    result = 31 * result + pendingLockScreenConfirm.hashCode()
     result = 31 * result + lastMessage.hashCode()
     result = 31 * result + (banner?.hashCode() ?: 0)
     return result
