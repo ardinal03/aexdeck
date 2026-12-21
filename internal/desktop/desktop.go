@@ -152,7 +152,7 @@ func QuitCurrent() bool {
 	return true
 }
 
-func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func()) {
+func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identity.Store, onQuit func(), openOnStart bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -190,7 +190,7 @@ func Run(runtimeName string, connMgr *connmanager.Manager, identityStore *identi
 
 	currentMu.Lock()
 	current = d
-	shouldOpen := pendingOpen
+	shouldOpen := pendingOpen || openOnStart
 	pendingOpen = false
 	currentMu.Unlock()
 

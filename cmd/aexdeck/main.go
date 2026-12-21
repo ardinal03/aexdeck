@@ -148,8 +148,9 @@ const (
 )
 
 type cliOptions struct {
-	action cliAction
-	debug  bool
+	action     cliAction
+	debug      bool
+	background bool
 }
 
 func parseCLIArgs(args []string) cliOptions {
@@ -164,6 +165,8 @@ func parseCLIArgs(args []string) cliOptions {
 			opts.action = actionHelp
 		case "--debug", "-debug":
 			opts.debug = true
+		case "--background", "-background":
+			opts.background = true
 		}
 	}
 	return opts
@@ -172,12 +175,28 @@ func parseCLIArgs(args []string) cliOptions {
 func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "%s\n\n", buildinfo.Summary())
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  aexdeck [flags]            Start desktop tray daemon")
+	fmt.Fprintln(w, "  aexdeck [flags]            Start desktop app & tray daemon")
 	fmt.Fprintln(w, "  aexdeck doctor             Inspect Ubuntu prerequisites & permissions")
 	fmt.Fprintln(w, "  aexdeck --version          Print version and build metadata")
 	fmt.Fprintln(w, "\nFlags:")
+	fmt.Fprintln(w, "  --background                            Start silently in system tray without opening the window")
 	fmt.Fprintln(w, "  --debug                                 Enable verbose debug logging")
 	fmt.Fprintln(w, "  -h, --help                              Show this help message")
+}
+
+func handleExistingInstance(configDir, runtimeName string, background bool) bool {
+	if background {
+		if singleinstance.IsRunning(configDir, runtimeName) {
+			slog.Info("existing instance already running; skipping background launch")
+			return true
+		}
+		return false
+	}
+	if singleinstance.TryOpen(configDir, runtimeName) {
+		slog.Info("existing instance notified")
+		return true
+	}
+	return false
 }
 
 func main() {
@@ -218,18 +237,18 @@ func run(args []string) int {
 		"version", buildinfo.Version,
 		"commit", buildinfo.Commit,
 		"development", cfg.Development,
+		"background", opts.background,
 		"https_port", cfg.HTTPSPort,
 	)
 
-	if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) {
-		slog.Info("existing instance notified")
+	if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
 		return 0
 	}
 
 	instance, err := singleinstance.Acquire(cfg.ConfigDir, cfg.RuntimeName)
 	if err != nil {
 		// One final repeat-launch check handles a race between two processes.
-		if singleinstance.TryOpen(cfg.ConfigDir, cfg.RuntimeName) {
+		if handleExistingInstance(cfg.ConfigDir, cfg.RuntimeName, opts.background) {
 			return 0
 		}
 		slog.Error("could not acquire single-instance lock", "error", err)
@@ -268,6 +287,6 @@ func run(args []string) int {
 	}()
 
 	slog.Info("background services ready", "https_port", cfg.HTTPSPort)
-	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), shutdown)
+	desktop.Run(cfg.RuntimeName, background.GetConnManager(), background.GetStore(), shutdown, !opts.background)
 	return 0
 }

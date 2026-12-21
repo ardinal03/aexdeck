@@ -199,8 +199,9 @@ jobs:
             ### Ubuntu Host (Ubuntu 24.04 LTS+)
             ```bash
             sudo apt install ./aexdeck_${{ needs.prepare.outputs.version }}_amd64.deb
-            systemctl --user daemon-reload
-            systemctl --user enable --now aexdeck.service
+            aexdeck  # Launch from Applications menu or CLI (opens GUI + tray)
+            # Optional login auto-start:
+            # systemctl --user daemon-reload && systemctl --user enable --now aexdeck.service
             aexdeck doctor
             ```
 
