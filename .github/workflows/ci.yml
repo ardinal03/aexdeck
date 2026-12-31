@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -131,14 +132,20 @@ jobs:
 
       - name: Run unit & protocol contract tests
         working-directory: android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
         working-directory: android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m
         run: ./gradlew lintDebug --no-daemon
 
       - name: Verify R8 minified release build
         working-directory: android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Upload Android Lint report on failure

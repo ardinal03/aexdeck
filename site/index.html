@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AEXDeck v2.1.0 — Local-First Stream Deck for Ubuntu GNOME</title>
+  <title>AEXDeck v2.2.0 — Local-First Control Deck for Ubuntu GNOME</title>
   <meta
     name="description"
-    content="Turn your Android phone or tablet into a local-first Stream Deck–style control surface for Ubuntu 24.04+ GNOME — audio mixer, multi-monitor display, power/fan, MPRIS media & app launcher over LAN TLS + Ed25519."
+    content="Turn a spare Android phone or tablet into a real-time control deck for Ubuntu 24.04+ GNOME. Audio mixer, multi-monitor brightness, power/fan, MPRIS media, Quick Focus, and Extension v2 over local Wi-Fi."
   />
   <meta
     name="keywords"
@@ -18,7 +18,7 @@
 
   <!-- Open Graph / Social -->
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="AEXDeck v2.1.0 — Local-First Stream Deck for Ubuntu GNOME" />
+  <meta property="og:title" content="AEXDeck v2.2.0 — Local-First Control Deck for Ubuntu GNOME" />
   <meta
     property="og:description"
     content="Real-time PipeWire Audio Studio, Multi-Monitor Display & Night Light, Power/Fan Telemetry, MPRIS2 Media & Hybrid XDG App Launcher over mutual Ed25519 LAN TLS."
@@ -29,7 +29,7 @@
   <meta property="og:image:height" content="640" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="AEXDeck v2.1.0" />
+  <meta name="twitter:title" content="AEXDeck v2.2.0" />
   <meta
     name="twitter:description"
     content="Turn your Android phone or tablet into a local-first Stream Deck–style control surface for Ubuntu 24.04+ GNOME."
@@ -51,12 +51,12 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "AEXDeck",
-    "softwareVersion": "2.1.0",
+    "softwareVersion": "2.2.0",
     "operatingSystem": "Ubuntu 24.04+, Android 7.0+",
     "applicationCategory": "UtilitiesApplication",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://ardinal03.github.io/aexdeck/",
-    "downloadUrl": "https://github.com/ardinal03/aexdeck/releases/tag/v2.1.0",
+    "downloadUrl": "https://github.com/ardinal03/aexdeck/releases/tag/v2.2.0",
     "description": "Turn your Android phone or tablet into a local-first Stream Deck–style control surface for Ubuntu 24.04+ GNOME over LAN TLS + Ed25519."
   }
   </script>
@@ -103,6 +103,7 @@
         <a href="#architecture">Architecture</a>
         <a href="#features">Features</a>
         <a href="#quickstart">QuickStart</a>
+        <a href="#ecosystem">Ecosystem</a>
       </nav>
 
       <button
@@ -124,7 +125,7 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <p class="hero-eyebrow"><span>v2.1.0</span></p>
+          <p class="hero-eyebrow"><span>v2.2.0</span></p>
 
           <h1 id="hero-title" class="hero-title">
             Turn your Android
@@ -136,7 +137,7 @@
           </h1>
 
           <p class="hero-subtitle">
-            Control volume, monitor brightness, Night Light, power &amp; fans, media, and your favorite apps in real time—directly over your home Wi-Fi with zero cloud.
+            Control volume, monitor brightness, Night Light, power, fans, media, and your favorite apps over home Wi-Fi. Local-first, no cloud accounts.
           </p>
 
           <div class="hero-actions">
@@ -251,10 +252,10 @@
         <div class="section-head" data-reveal>
           <p class="section-eyebrow">SYSTEM ARCHITECTURE</p>
           <h2 id="arch-title" class="section-title">
-            Engineered for <span class="text-gradient">local-first precision.</span>
+            Built to stay <span class="text-gradient">100% local.</span>
           </h2>
           <p class="section-subtitle">
-            Simple on the surface, engineered cleanly underneath. Here is how your phone and Ubuntu desktop work together over your home Wi-Fi.
+            Simple on the surface, predictable underneath. Here is how your phone and Ubuntu desktop talk over home Wi-Fi.
           </p>
         </div>
 
@@ -766,7 +767,7 @@
               Grab the <code>.deb</code> package from GitHub Releases and install it with one quick command.
             </p>
             <div class="qs-cmd">
-              <pre class="qs-code"><code id="qs-ubuntu-cmd">sudo apt install ./aexdeck_2.1.0_amd64.deb
+              <pre class="qs-code"><code id="qs-ubuntu-cmd">sudo apt install ./aexdeck_2.2.0_amd64.deb ./aexdeck-ext-*_2.2.0_amd64.deb ./aexdeck-extensions_2.2.0_all.deb
 systemctl --user enable --now aexdeck.service</code></pre>
               <button type="button" class="qs-copy-btn" id="qs-copy-btn" aria-label="Copy Ubuntu install commands">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -868,7 +869,7 @@ systemctl --user enable --now aexdeck.service</code></pre>
             </span>
             <h3 class="roadmap-title">Quick Focus · Live in v2.1.0</h3>
             <p class="roadmap-desc">
-              Jump straight to any open app or window on Ubuntu with one tap—complete with workspace/monitor filters and Smart Pinned Apps multi-window switching.
+              Jump straight to any open app or window on Ubuntu with one tap, with workspace/monitor filters and Smart Pinned Apps multi-window switching.
             </p>
           </article>
 
@@ -878,9 +879,9 @@ systemctl --user enable --now aexdeck.service</code></pre>
                 <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
               </svg>
             </span>
-            <h3 class="roadmap-title">Extensions</h3>
+            <h3 class="roadmap-title">Extensions v2 · Live in v2.2.0</h3>
             <p class="roadmap-desc">
-              Expand your deck with modular plugins and community integrations, connecting your favorite desktop tools and workflows while staying 100% local.
+              Out-of-process extension supervisor shipping 6 official split packages (quickfocus, display, power, battery, web, notifications) plus Python &amp; Node SDKs.
             </p>
           </article>
 
@@ -891,11 +892,58 @@ systemctl --user enable --now aexdeck.service</code></pre>
                 <path d="M12 4v16M3 12h9" />
               </svg>
             </span>
-            <h3 class="roadmap-title">Window Management</h3>
+            <h3 class="roadmap-title">Window Management · Next</h3>
             <p class="roadmap-desc">
-              Snap, tile, resize, switch workspaces, and move windows smoothly across multiple monitors right from your phone or tablet.
+              Snap, tile, resize, switch workspaces, and move windows across multiple monitors right from your phone or tablet.
             </p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="ecosystem-section" id="ecosystem" aria-labelledby="ecosystem-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="section-eyebrow">AEX ECOSYSTEM</p>
+          <h2 id="ecosystem-title" class="section-title">
+            More local-first tools <span class="text-gradient">by ardinal03.</span>
+          </h2>
+          <p class="section-subtitle">
+            Small, focused utilities for Linux and Android that stay off the cloud and out of your way.
+          </p>
+        </div>
+
+        <div class="ecosystem-grid" data-reveal>
+          <a class="eco-card eco-card--current" href="https://ardinal03.github.io/aexdeck/">
+            <span class="eco-kicker">THIS PROJECT · GO + KOTLIN</span>
+            <h3 class="eco-title">AEXDeck</h3>
+            <p class="eco-desc">Turn a spare Android phone or tablet into a local Wi-Fi control deck for Ubuntu GNOME.</p>
+          </a>
+          <a class="eco-card" href="https://ardinal03.github.io/aexfan/" target="_blank" rel="noopener">
+            <span class="eco-kicker">LINUX THERMAL · PYTHON + GTK4</span>
+            <h3 class="eco-title">AEXFan</h3>
+            <p class="eco-desc">Linear ACPI EC fan curves, thermal guard daemon, and native GTK4 dashboard for HP OMEN on Linux.</p>
+          </a>
+          <a class="eco-card" href="https://ardinal03.github.io/aexpack/" target="_blank" rel="noopener">
+            <span class="eco-kicker">UBUNTU CLEANUP · PYTHON + GTK4</span>
+            <h3 class="eco-title">AEXPack</h3>
+            <p class="eco-desc">Expose hidden Snap, APT, and Flatpak storage bloat on Ubuntu GNOME and clean it safely.</p>
+          </a>
+          <a class="eco-card" href="https://ardinal03.github.io/aextube/" target="_blank" rel="noopener">
+            <span class="eco-kicker">ANDROID TV · KOTLIN + MEDIA3</span>
+            <h3 class="eco-title">AEXTube</h3>
+            <p class="eco-desc">6 MB client-only IPTV player for Android TV and 1 GB RAM STBs with LAN QR playlist upload.</p>
+          </a>
+          <a class="eco-card" href="https://ardinal03.github.io/aextv/" target="_blank" rel="noopener">
+            <span class="eco-kicker">CUSTOM TV OS · KOTLIN + C</span>
+            <h3 class="eco-title">AEX TV OS</h3>
+            <p class="eco-desc">Fast, ad-free custom Android TV OS built to revive legacy 1 GB RAM set-top boxes (ZTE B860H v1.1).</p>
+          </a>
+          <a class="eco-card" href="https://ardinal03.github.io/gekka/" target="_blank" rel="noopener">
+            <span class="eco-kicker">CAMERA STUDIO · KOTLIN + OPENGL</span>
+            <h3 class="eco-title">Gekka</h3>
+            <p class="eco-desc">100% offline film and digicam camera studio with 17 bundled 3D LUTs for Galaxy flagships.</p>
+          </a>
         </div>
       </div>
     </section>
@@ -951,7 +999,7 @@ systemctl --user enable --now aexdeck.service</code></pre>
           <a href="https://github.com/ardinal03/aexdeck/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
         </nav>
 
-        <span class="footer-copy">v2.1.0 · Released under the MIT License.</span>
+        <span class="footer-copy">v2.2.0 · MIT License · Copyright (c) 2026 ardinal03 (AEX Ecosystem).</span>
       </div>
     </div>
   </footer>

@@ -4,6 +4,7 @@
 
 # Task & AI Agent Artifacts (keep .agents/skills/ tracked in Git)
 .artifacts/
+.antigravity/
 .agents/*
 !.agents/skills/
 .claude/
