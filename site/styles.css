@@ -1742,6 +1742,21 @@ button:focus-visible,
   margin-top: 0.4rem;
 }
 
+.footer-eco-link {
+  margin: 0.5rem 0 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+
+.footer-eco-link a {
+  color: var(--accent-sky);
+  transition: color 0.18s ease;
+}
+
+.footer-eco-link a:hover {
+  color: var(--text-primary);
+}
+
 .footer-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1766,22 +1781,6 @@ button:focus-visible,
   width: 24px;
   height: 24px;
   border-radius: 6px;
-}
-
-.footer-links {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1.35rem;
-}
-
-.footer-links a {
-  color: var(--text-secondary);
-  transition: color 0.18s ease;
-}
-
-.footer-links a:hover {
-  color: var(--text-primary);
 }
 
 .footer-copy {
@@ -2010,6 +2009,13 @@ button:focus-visible,
   .roadmap-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .footer-bar {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.65rem;
+  }
 }
 
 @keyframes packetTravelYForward {
@@ -2182,10 +2188,6 @@ button:focus-visible,
     text-align: center;
   }
 
-  .footer-links {
-    justify-content: center;
-  }
-
   .device-frame {
     padding: 9px;
     border-radius: 20px;
@@ -2244,89 +2246,4 @@ button:focus-visible,
     transition: none !important;
     animation: none !important;
   }
-}
-
-/* AEX Ecosystem 6-Project Symmetrical Grid (3x2 Desktop / 2x3 Tablet / 1x6 Mobile) */
-.ecosystem-section {
-  padding-block: var(--section-space);
-}
-
-.ecosystem-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.15rem;
-  margin-top: 2.25rem;
-}
-
-@media (max-width: 960px) {
-  .ecosystem-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 600px) {
-  .ecosystem-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.eco-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  padding: 1.25rem;
-  border-radius: var(--radius-md);
-  background: var(--surface-glass);
-  border: 1px solid var(--border-subtle);
-  text-decoration: none;
-  color: inherit;
-  transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
-}
-
-.eco-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--border-highlight);
-  background: var(--surface-elevated);
-}
-
-.eco-card--current {
-  border-color: rgba(79, 140, 255, 0.45);
-  background: rgba(79, 140, 255, 0.08);
-}
-
-.eco-card--featured {
-  border-color: rgba(229, 169, 59, 0.56);
-  background: linear-gradient(155deg, rgba(229, 169, 59, 0.14), rgba(17, 22, 35, 0.84));
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42), 0 0 36px rgba(229, 169, 59, 0.12);
-}
-
-.eco-card--featured:hover {
-  border-color: rgba(245, 199, 107, 0.82);
-  background: linear-gradient(155deg, rgba(229, 169, 59, 0.2), rgba(22, 29, 46, 0.9));
-}
-
-.eco-kicker--amber {
-  color: #f5c76b;
-}
-
-.eco-kicker {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--accent-cyan);
-}
-
-.eco-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.eco-desc {
-  margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.55;
-  color: var(--text-secondary);
 }
