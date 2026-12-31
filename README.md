@@ -11,7 +11,7 @@
 [![Stack](https://img.shields.io/badge/Stack-Go%201.26%20%2B%20Kotlin%20Compose-00ADD8?style=flat)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Ubuntu%2024.04%2B%20%C2%B7%20Android%207.0%2B-E95420?style=flat)](https://ubuntu.com/)
 [![CI](https://github.com/ardinal03/aexdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/ardinal03/aexdeck/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-F59E0B?style=flat)](LICENSE)
 
 </div>
 
@@ -97,7 +97,7 @@ If you already run GSConnect or KDE Connect, keep it for SMS and clipboard sync.
 | **Native Ubuntu GNOME** | PipeWire per-app mixer, Mutter/DDC/CI + gamma, Night Light, GNOME mic sync, `hwmon` fan, Quick Focus, XDG app icons | Basic media & volume | Custom scripts / hotkeys | Limited Linux support (3rd-party) |
 | **Extensibility** | Extension v2 host + 6 official `.deb` extensions + Python/Node SDKs (`.aexext`) | Built-in plugins | Plugin marketplace | Proprietary store |
 | **Security & Privacy** | 100% local LAN, mutual Ed25519 TLS, strict allowlist (zero arbitrary shell exec) | Local LAN (KDE Connect TLS) | Proprietary / cloud-optional | Proprietary desktop app |
-| **Hardware & License** | MIT Open Source · Any Android 7.0+ (API 24+) · Zero Play Services | GPL Open Source | Freemium / Closed Source | ~$150+ hardware |
+| **Hardware & License** | GPL-3.0 Open Source · Any Android 7.0+ (API 24+) · Zero Play Services | GPL Open Source | Freemium / Closed Source | ~$150+ hardware |
 
 ---
 
@@ -337,4 +337,4 @@ Small, local-first tools built for daily Linux and Android workflows under [gith
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 **ardinal03** (AEX Ecosystem).
+Released under the [GNU General Public License v3.0](LICENSE). Copyright (c) 2026 **ardinal03** (AEX Ecosystem).
